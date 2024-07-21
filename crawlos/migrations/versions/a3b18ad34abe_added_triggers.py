@@ -5,20 +5,22 @@ Revises: 5c361fc04708
 Create Date: 2024-07-21 13:07:09.814989
 
 """
+
 from typing import Sequence, Union
 
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = 'a3b18ad34abe'
-down_revision: Union[str, None] = '5c361fc04708'
+revision: str = "a3b18ad34abe"
+down_revision: Union[str, None] = "5c361fc04708"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
 
-    op.execute("""
+    op.execute(
+        """
       CREATE OR REPLACE FUNCTION crawlos.notifications_function() RETURNS TRIGGER AS $$
       DECLARE
           payload text := NEW.destination_uuid || '::' || NEW.topic;
@@ -27,13 +29,17 @@ def upgrade() -> None:
           RETURN NEW;
       END;
       $$ LANGUAGE plpgsql;
-               """)
-    op.execute("""
+               """
+    )
+    op.execute(
+        """
       CREATE TRIGGER crawlos_notifications_trigger
       AFTER INSERT ON crawlos.notifications
       FOR EACH ROW EXECUTE FUNCTION crawlos.notifications_function();
-               """)
-    op.execute("""
+               """
+    )
+    op.execute(
+        """
       CREATE OR REPLACE FUNCTION crawlos.workflow_events_function() RETURNS TRIGGER AS $$
       DECLARE
           payload text := NEW.workflow_uuid || '::' || NEW.key;
@@ -42,18 +48,25 @@ def upgrade() -> None:
           RETURN NEW;
       END;
       $$ LANGUAGE plpgsql;
-               """)
-    op.execute("""
+               """
+    )
+    op.execute(
+        """
     CREATE TRIGGER crawlos_workflow_events_trigger
       AFTER INSERT ON crawlos.workflow_events
       FOR EACH ROW EXECUTE FUNCTION crawlos.workflow_events_function();
-               """)
+               """
+    )
     # ### end Alembic commands ###
 
 
 def downgrade() -> None:
-    op.execute('DROP TRIGGER IF EXISTS crawlos_notifications_trigger ON crawlos.notifications;')
-    op.execute('DROP FUNCTION IF EXISTS crawlos.notifications_function;')
-    op.execute('DROP TRIGGER IF EXISTS crawlos_workflow_events_trigger ON crawlos.workflow_events;')
-    op.execute('DROP FUNCTION IF EXISTS crawlos.workflow_events_function;')
+    op.execute(
+        "DROP TRIGGER IF EXISTS crawlos_notifications_trigger ON crawlos.notifications;"
+    )
+    op.execute("DROP FUNCTION IF EXISTS crawlos.notifications_function;")
+    op.execute(
+        "DROP TRIGGER IF EXISTS crawlos_workflow_events_trigger ON crawlos.workflow_events;"
+    )
+    op.execute("DROP FUNCTION IF EXISTS crawlos.workflow_events_function;")
     # ### end Alembic commands ###
