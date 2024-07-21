@@ -1,6 +1,8 @@
 import logging
 from typing import Optional
-from .crawlos_config import load_config, ConfigFile
+
+from .crawlos_config import ConfigFile, load_config
+
 
 class CRAWLOS:
     logger = logging.getLogger("crawlos")
@@ -12,4 +14,4 @@ class CRAWLOS:
         self.config = config
 
     def example(self) -> str:
-        return self.config['database']["username"]
+        return self.config["database"]["username"]
