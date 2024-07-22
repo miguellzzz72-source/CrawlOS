@@ -1,8 +1,5 @@
 from crawlos import CRAWLOS
 
-from . import conftest
 
-
-def test_crawlos():
-    crawlos = CRAWLOS(conftest.defaultConfig)
+def test_crawlos(crawlos):
     assert crawlos.example() == "postgres"
