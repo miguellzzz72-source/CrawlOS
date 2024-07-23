@@ -5,13 +5,13 @@ import sqlalchemy as sa
 from alembic import command
 from alembic.config import Config
 
-from crawlos import CRAWLOS
+from crawlos import CRAWLOS, ConfigFile
 from crawlos.schemas.system_database import SystemSchema
 
 
-def test_systemdb_migration(crawlos):
+def test_systemdb_migration(crawlos: CRAWLOS) -> None:
     # Make sure all tables exist
-    with crawlos.system_database.engine.connect() as connection:
+    with crawlos.sys_db.engine.connect() as connection:
         sql = SystemSchema.workflow_status.select()
         result = connection.execute(sql)
         assert result.fetchall() == []
@@ -38,17 +38,19 @@ def test_systemdb_migration(crawlos):
 
     # Test migrating down
     rollback_system_db(
-        sysdb_url=crawlos.system_database.engine.url.render_as_string(hide_password=False)
+        sysdb_url=crawlos.sys_db.engine.url.render_as_string(hide_password=False)
     )
 
-    with crawlos.system_database.engine.connect() as connection:
+    with crawlos.sys_db.engine.connect() as connection:
         with pytest.raises(sa.exc.ProgrammingError) as exc_info:
             sql = SystemSchema.workflow_status.select()
             result = connection.execute(sql)
         assert "does not exist" in str(exc_info.value)
 
 
-def test_custom_sysdb_name_migration(config, postgres_db_engine):
+def test_custom_sysdb_name_migration(
+    config: ConfigFile, postgres_db_engine: sa.Engine
+) -> None:
     sysdb_name = "custom_sysdb_name"
     config["database"]["sys_db_name"] = sysdb_name
 
@@ -61,17 +63,17 @@ def test_custom_sysdb_name_migration(config, postgres_db_engine):
     crawlos = CRAWLOS(config)
 
     # Make sure all tables exist
-    with crawlos.system_database.engine.connect() as connection:
+    with crawlos.sys_db.engine.connect() as connection:
         sql = SystemSchema.workflow_status.select()
         result = connection.execute(sql)
         assert result.fetchall() == []
 
     # Test migrating down
     rollback_system_db(
-        sysdb_url=crawlos.system_database.engine.url.render_as_string(hide_password=False)
+        sysdb_url=crawlos.sys_db.engine.url.render_as_string(hide_password=False)
     )
 
-    with crawlos.system_database.engine.connect() as connection:
+    with crawlos.sys_db.engine.connect() as connection:
         with pytest.raises(sa.exc.ProgrammingError) as exc_info:
             sql = SystemSchema.workflow_status.select()
             result = connection.execute(sql)
