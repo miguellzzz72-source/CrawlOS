@@ -1,4 +1,5 @@
 import pytest
+import sqlalchemy as sa
 
 from crawlos.crawlos import CRAWLOS
 from crawlos.transaction import TransactionContext
@@ -14,9 +15,10 @@ def test_simple_workflow(crawlos: CRAWLOS) -> None:
 
     @crawlos.transaction()
     def test_transaction(ctx: TransactionContext, var2: str) -> str:
-        return var2
+        rows = ctx.session.execute(sa.text("SELECT 1")).fetchall()
+        return var2 + str(rows[0][0])
 
-    assert test_workflow(crawlos.wf_ctx(), "bob", "bob") == "bobbob"
+    assert test_workflow(crawlos.wf_ctx(), "bob", "bob") == "bob1bob"
 
 
 def test_exception_workflow(crawlos: CRAWLOS) -> None:
