@@ -1,3 +1,4 @@
+from enum import Enum
 from typing import Optional
 
 
@@ -13,11 +14,22 @@ class CRAWLOSException(Exception):
         return f"CRAWLOS Error: {self.message}"
 
 
-ConflictingUUIDError = 1
+class CRAWLOSErrorCode(Enum):
+    ConflictingUUIDError = 1
+    RecoveryError = 2
 
 
 class CRAWLOSWorkflowConflictUUIDError(CRAWLOSException):
     def __init__(self, workflow_uuid: str):
         super().__init__(
-            f"Conflicting UUID {workflow_uuid}", crawlos_error_code=ConflictingUUIDError
+            f"Conflicting workflow UUID {workflow_uuid}",
+            crawlos_error_code=CRAWLOSErrorCode.ConflictingUUIDError.value,
+        )
+
+
+class CRAWLOSRecoveryError(CRAWLOSException):
+    def __init__(self, workflow_uuid: str, message: Optional[str] = None):
+        super().__init__(
+            f"Recovery error for workflow UUID {workflow_uuid}: {message}",
+            crawlos_error_code=CRAWLOSErrorCode.RecoveryError.value,
         )

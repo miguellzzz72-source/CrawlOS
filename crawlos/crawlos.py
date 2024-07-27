@@ -3,7 +3,7 @@ from functools import wraps
 from typing import Any, Callable, Optional, Protocol, TypedDict, TypeVar, cast
 
 import crawlos.utils as utils
-from crawlos.error import CRAWLOSWorkflowConflictUUIDError
+from crawlos.error import CRAWLOSRecoveryError, CRAWLOSWorkflowConflictUUIDError
 from crawlos.transaction import TransactionContext
 from crawlos.workflows import WorkflowContext
 
@@ -44,6 +44,7 @@ class CRAWLOS:
         self.config = config
         self.sys_db = SystemDatabase(config)
         self.app_db = ApplicationDatabase(config)
+        self.workflow_info_map: dict[str, WorkflowProtocol] = {}
 
     def destroy(self) -> None:
         self.sys_db.destroy()
@@ -90,7 +91,9 @@ class CRAWLOS:
                 self.sys_db.update_workflow_status(status)
                 return output
 
-            return cast(Workflow, wrapper)
+            wrapped_func = cast(Workflow, wrapper)
+            self.workflow_info_map[func.__qualname__] = wrapped_func
+            return wrapped_func
 
         return decorator
 
@@ -163,3 +166,36 @@ class CRAWLOS:
             return cast(Transaction, wrapper)
 
         return decorator
+
+    def execute_workflow_uuid(self, workflow_uuid: str) -> None:
+        """
+        This function is used to execute a workflow by a UUID for recovery.
+        """
+        status = self.sys_db.get_workflow_status(workflow_uuid)
+        if not status:
+            raise CRAWLOSRecoveryError(workflow_uuid, "Workflow status not found")
+        inputs = self.sys_db.get_workflow_inputs(workflow_uuid)
+        if not inputs:
+            raise CRAWLOSRecoveryError(workflow_uuid, "Workflow inputs not found")
+        wf_func = self.workflow_info_map[status["name"]]
+        if not wf_func:
+            raise CRAWLOSRecoveryError(workflow_uuid, "Workflow function not found")
+        ctx = self.wf_ctx(workflow_uuid)
+        try:
+            wf_func(ctx, *inputs["args"], **inputs["kwargs"])
+        except Exception as error:
+            # Don't raise the error because it's in recovery mode
+            crawlos_logger.error(f"Error executing workflow by UUID: {error}")
+
+    def recover_pending_workflows(self) -> None:
+        """
+        Find all PENDING workflows and execute them.
+        """
+        # TODO: need to run this in a background thread, after everything is initialized and all functions are properly decorated.
+        # Therefore, cannot run in the constructor
+        workflowIDs = self.sys_db.get_pending_workflows()
+        crawlos_logger.debug(f"Pending workflows: {workflowIDs}")
+        for workflowID in workflowIDs:
+            self.execute_workflow_uuid(workflowID)
+
+        crawlos_logger.info("Recovered pending workflows")
