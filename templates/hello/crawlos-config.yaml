@@ -3,6 +3,9 @@
 
 # yaml-language-server: $schema=https://raw.githubusercontent.com/miguellzzz72-source/CrawlOS/main/crawlos-config.schema.json
 
+appCommands:
+  start:
+    - "fastapi run"
 database:
   hostname: localhost
   port: 5432
