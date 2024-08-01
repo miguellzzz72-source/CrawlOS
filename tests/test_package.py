@@ -56,6 +56,9 @@ def test_package(build_wheel: str, postgres_db_engine: sa.Engine) -> None:
     # Install the crawlos package into the virtual environment
     subprocess.check_call(["pip", "install", build_wheel], env=venv)
 
+    # Run schema migration
+    subprocess.check_call(["crawlos", "migrate"], cwd=template_path, env=venv)
+
     # Launch the application in the virtual environment as a background process
     process = subprocess.Popen(["crawlos", "start"], cwd=template_path, env=venv)
 
