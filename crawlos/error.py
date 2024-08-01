@@ -17,6 +17,7 @@ class CRAWLOSException(Exception):
 class CRAWLOSErrorCode(Enum):
     ConflictingUUIDError = 1
     RecoveryError = 2
+    InitializationError = 3
 
 
 class CRAWLOSWorkflowConflictUUIDError(CRAWLOSException):
@@ -32,4 +33,12 @@ class CRAWLOSRecoveryError(CRAWLOSException):
         super().__init__(
             f"Recovery error for workflow UUID {workflow_uuid}: {message}",
             crawlos_error_code=CRAWLOSErrorCode.RecoveryError.value,
+        )
+
+
+class CRAWLOSInitializationError(CRAWLOSException):
+    def __init__(self, message: str):
+        super().__init__(
+            f"Error initializing CRAWLOS: {message}",
+            CRAWLOSErrorCode.InitializationError.value,
         )
