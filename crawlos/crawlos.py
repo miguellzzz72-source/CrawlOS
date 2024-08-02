@@ -10,6 +10,7 @@ else:
     from typing import ParamSpec, TypeAlias
 
 import crawlos.utils as utils
+from crawlos.admin_sever import AdminServer
 from crawlos.communicator import CommunicatorContext
 from crawlos.error import CRAWLOSRecoveryError, CRAWLOSWorkflowConflictUUIDError
 from crawlos.transaction import TransactionContext
@@ -73,10 +74,12 @@ class CRAWLOS:
         self.app_db = ApplicationDatabase(config)
         self.workflow_info_map: dict[str, WorkflowProtocol[Any, Any]] = {}
         self.executor = ThreadPoolExecutor(max_workers=64)
+        self.admin_server = AdminServer()
 
     def destroy(self) -> None:
         self.sys_db.destroy()
         self.app_db.destroy()
+        self.admin_server.stop()
 
     def workflow(self) -> Callable[[Workflow[P, R]], Workflow[P, R]]:
         def decorator(func: Workflow[P, R]) -> Workflow[P, R]:
