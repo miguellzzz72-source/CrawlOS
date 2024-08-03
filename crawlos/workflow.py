@@ -1,17 +1,20 @@
+import os
 from concurrent.futures import Future
 from typing import Generic, TypeVar, cast
 
 from crawlos.communicator import CommunicatorContext
+from crawlos.context import CRAWLOSContext
 from crawlos.transaction import TransactionContext
 
 R = TypeVar("R")
 
 
-class WorkflowContext:
+class WorkflowContext(CRAWLOSContext):
 
     def __init__(self, workflow_uuid: str):
         self.workflow_uuid = workflow_uuid
         self.function_id = 0
+        super().__init__()
 
     def txn_ctx(self) -> TransactionContext:
         return cast(TransactionContext, self)

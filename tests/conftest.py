@@ -68,7 +68,10 @@ def crawlos(
         connection.execute(sa.text(f"DROP DATABASE IF EXISTS {app_db_name}"))
         connection.execute(sa.text(f"DROP DATABASE IF EXISTS {sys_db_name}"))
 
-    # Don't start the admin server for our tests
+    # Clean up environment variables
+    os.environ.pop("CRAWLOS__VMID") if "CRAWLOS__VMID" in os.environ else None
+    os.environ.pop("CRAWLOS__APPVERSION") if "CRAWLOS__APPVERSION" in os.environ else None
+    os.environ.pop("CRAWLOS__APPID") if "CRAWLOS__APPID" in os.environ else None
     crawlos = CRAWLOS(config)
     yield crawlos
     crawlos.destroy()
