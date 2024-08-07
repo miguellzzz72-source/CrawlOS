@@ -1,3 +1,4 @@
+import time
 import uuid
 
 import pytest
@@ -5,6 +6,7 @@ import sqlalchemy as sa
 
 from crawlos.communicator import CommunicatorContext
 from crawlos.crawlos import CRAWLOS
+from crawlos.crawlos_config import ConfigFile
 from crawlos.transaction import TransactionContext
 from crawlos.workflow import WorkflowContext
 
@@ -153,6 +155,56 @@ def test_recovery_workflow(crawlos: CRAWLOS) -> None:
     assert workflow_handles[0].get_result() == "bob1bob"
     assert wf_counter == 2
     assert txn_counter == 1
+
+
+def test_recovery_thread(config: ConfigFile, crawlos: CRAWLOS) -> None:
+    wf_counter: int = 0
+    test_var = "crawlos"
+
+    @crawlos.workflow()
+    def test_workflow(ctx: WorkflowContext, var: str) -> str:
+        nonlocal wf_counter
+        if var == test_var:
+            wf_counter += 1
+        return var
+
+    wfuuid = str(uuid.uuid4())
+    assert test_workflow(crawlos.wf_ctx(wfuuid), test_var) == test_var
+
+    # Change the workflow status to pending
+    crawlos.sys_db.update_workflow_status(
+        {
+            "workflow_uuid": wfuuid,
+            "status": "PENDING",
+            "name": test_workflow.__qualname__,
+            "output": None,
+            "error": None,
+            "executor_id": None,
+            "app_id": None,
+            "app_version": None,
+        }
+    )
+
+    crawlos.destroy()
+    crawlos.__init__(config)  # type: ignore
+
+    @crawlos.workflow()  # type: ignore
+    def test_workflow(ctx: WorkflowContext, var: str) -> str:
+        nonlocal wf_counter
+        if var == test_var:
+            wf_counter += 1
+        return var
+
+    # Upon re-initialization, the background thread should recover the workflow safely.
+    max_retries = 5
+    success = False
+    for i in range(max_retries):
+        try:
+            assert wf_counter == 2
+            success = True
+        except AssertionError:
+            time.sleep(1)
+    assert success
 
 
 def test_start_workflow(crawlos: CRAWLOS) -> None:

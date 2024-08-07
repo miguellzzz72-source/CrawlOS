@@ -18,6 +18,7 @@ class CRAWLOSErrorCode(Enum):
     ConflictingUUIDError = 1
     RecoveryError = 2
     InitializationError = 3
+    WorkflowFunctionNotFound = 4
 
 
 class CRAWLOSWorkflowConflictUUIDError(CRAWLOSException):
@@ -41,4 +42,12 @@ class CRAWLOSInitializationError(CRAWLOSException):
         super().__init__(
             f"Error initializing CRAWLOS: {message}",
             CRAWLOSErrorCode.InitializationError.value,
+        )
+
+
+class CRAWLOSWorkflowFunctionNotFoundError(CRAWLOSException):
+    def __init__(self, workflow_uuid: str, message: Optional[str] = None):
+        super().__init__(
+            f"Workflow function not found for workflow UUID {workflow_uuid}: {message}",
+            crawlos_error_code=CRAWLOSErrorCode.WorkflowFunctionNotFound.value,
         )
