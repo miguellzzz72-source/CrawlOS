@@ -4,8 +4,7 @@ import uuid
 
 import requests
 
-from crawlos import CRAWLOS
-from crawlos.context import SetWorkflowUUID
+from crawlos import CRAWLOS, SetWorkflowUUID
 
 
 def test_admin_endpoints(crawlos: CRAWLOS) -> None:

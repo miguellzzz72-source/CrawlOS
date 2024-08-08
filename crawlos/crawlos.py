@@ -23,7 +23,7 @@ from crawlos.context import (
     EnterCRAWLOSWorkflow,
     SetWorkflowUUID,
     assertCurrentCRAWLOSContext,
-    getThreadLocalCRAWLOSContext,
+    getLocalCRAWLOSContext,
 )
 from crawlos.error import (
     CRAWLOSRecoveryError,
@@ -166,7 +166,7 @@ class CRAWLOS:
         }
 
         # TODO this is structured quite poorly
-        cur_ctx = getThreadLocalCRAWLOSContext()
+        cur_ctx = getLocalCRAWLOSContext()
         new_wf_ctx = CRAWLOSContext() if cur_ctx is None else cur_ctx.create_child()
         new_wf_ctx.id_assigned_for_next_workflow = new_wf_ctx.assign_workflow_id()
 

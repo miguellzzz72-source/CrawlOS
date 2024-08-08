@@ -4,9 +4,7 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from crawlos.context import SetWorkflowUUID
-from crawlos.crawlos import CRAWLOS
-from crawlos.crawlos_config import ConfigFile
+from crawlos import CRAWLOS, ConfigFile, SetWorkflowUUID
 
 
 def test_simple_workflow(crawlos: CRAWLOS) -> None:

@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import os
-import threading
 import uuid
+from contextvars import ContextVar
 from types import TracebackType
 from typing import Literal, Optional, Type
 
@@ -84,32 +84,37 @@ class CRAWLOSContext:
         self.curr_tx_function_id = -1
 
 
-# The tss code (for synchronous programming model)
-class CRAWLOSThreadLocal(threading.local):
-    def __init__(self) -> None:
-        self.crawlos_ctx: Optional[CRAWLOSContext] = None
+##############################################################
+##### Low-level context management (using contextvars)
+##############################################################
 
 
-# Create a thread-local storage object
-crawlos_thread_local_data = CRAWLOSThreadLocal()
+crawlos_context_var: ContextVar[Optional[CRAWLOSContext]] = ContextVar(
+    "crawlos_context", default=None
+)
 
 
-def setThreadLocalCRAWLOSContext(ctx: Optional[CRAWLOSContext]) -> None:
-    crawlos_thread_local_data.crawlos_ctx = ctx
+def setLocalCRAWLOSContext(ctx: Optional[CRAWLOSContext]) -> None:
+    crawlos_context_var.set(ctx)
 
 
-def clearThreadLocalCRAWLOSContext() -> None:
-    crawlos_thread_local_data.crawlos_ctx = None
+def clearLocalCRAWLOSContext() -> None:
+    crawlos_context_var.set(None)
 
 
-def getThreadLocalCRAWLOSContext() -> Optional[CRAWLOSContext]:
-    return crawlos_thread_local_data.crawlos_ctx
+def getLocalCRAWLOSContext() -> Optional[CRAWLOSContext]:
+    return crawlos_context_var.get()
 
 
 def assertCurrentCRAWLOSContext() -> CRAWLOSContext:
-    rv = getThreadLocalCRAWLOSContext()
+    rv = getLocalCRAWLOSContext()
     assert rv
     return rv
+
+
+##############################################################
+##### High-level context management  (using contextlib)
+##############################################################
 
 
 class CRAWLOSContextEnsure:
@@ -118,10 +123,10 @@ class CRAWLOSContextEnsure:
 
     def __enter__(self) -> CRAWLOSContextEnsure:
         # Code to create a basic context
-        ctx = getThreadLocalCRAWLOSContext()
+        ctx = getLocalCRAWLOSContext()
         if ctx is None:
             self.createdCtx = True
-            setThreadLocalCRAWLOSContext(CRAWLOSContext())
+            setLocalCRAWLOSContext(CRAWLOSContext())
         return self
 
     def __exit__(
@@ -132,7 +137,7 @@ class CRAWLOSContextEnsure:
     ) -> Literal[False]:
         # Code to clean up the basic context if we created it
         if self.createdCtx:
-            clearThreadLocalCRAWLOSContext()
+            clearLocalCRAWLOSContext()
         return False  # Did not handle
 
 
@@ -142,8 +147,8 @@ class CRAWLOSContextSwap:
         self.prev_ctx: Optional[CRAWLOSContext] = None
 
     def __enter__(self) -> CRAWLOSContextSwap:
-        self.prev_ctx = getThreadLocalCRAWLOSContext()
-        setThreadLocalCRAWLOSContext(self.next_ctx)
+        self.prev_ctx = getLocalCRAWLOSContext()
+        setLocalCRAWLOSContext(self.next_ctx)
         return self
 
     def __exit__(
@@ -152,8 +157,8 @@ class CRAWLOSContextSwap:
         exc_value: Optional[BaseException],
         traceback: Optional[TracebackType],
     ) -> Literal[False]:
-        assert getThreadLocalCRAWLOSContext() == self.next_ctx
-        setThreadLocalCRAWLOSContext(self.prev_ctx)
+        assert getLocalCRAWLOSContext() == self.next_ctx
+        setLocalCRAWLOSContext(self.prev_ctx)
         return False  # Did not handle
 
 
@@ -165,10 +170,10 @@ class SetWorkflowUUID:
 
     def __enter__(self) -> SetWorkflowUUID:
         # Code to create a basic context
-        ctx = getThreadLocalCRAWLOSContext()
+        ctx = getLocalCRAWLOSContext()
         if ctx is None:
             self.createdCtx = True
-            setThreadLocalCRAWLOSContext(CRAWLOSContext())
+            setLocalCRAWLOSContext(CRAWLOSContext())
         assertCurrentCRAWLOSContext().id_assigned_for_next_workflow = self.wfid
         return self
 
@@ -180,7 +185,7 @@ class SetWorkflowUUID:
     ) -> Literal[False]:
         # Code to clean up the basic context if we created it
         if self.createdCtx:
-            clearThreadLocalCRAWLOSContext()
+            clearLocalCRAWLOSContext()
         return False  # Did not handle
 
 
@@ -190,11 +195,11 @@ class EnterCRAWLOSWorkflow:
 
     def __enter__(self) -> CRAWLOSContext:
         # Code to create a basic context
-        ctx = getThreadLocalCRAWLOSContext()
+        ctx = getLocalCRAWLOSContext()
         if ctx is None:
             self.createdCtx = True
             ctx = CRAWLOSContext()
-            setThreadLocalCRAWLOSContext(ctx)
+            setLocalCRAWLOSContext(ctx)
         assert not ctx.is_in_workflow()
         ctx.start_workflow(None)  # Will get from the context's next wf uuid
         return ctx
@@ -209,7 +214,7 @@ class EnterCRAWLOSWorkflow:
         assertCurrentCRAWLOSContext().end_workflow()
         # Code to clean up the basic context if we created it
         if self.createdCtx:
-            clearThreadLocalCRAWLOSContext()
+            clearLocalCRAWLOSContext()
         return False  # Did not handle
 
 
