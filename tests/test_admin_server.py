@@ -5,9 +5,7 @@ import uuid
 import requests
 
 from crawlos import CRAWLOS
-from crawlos.communicator import CommunicatorContext
-from crawlos.transaction import TransactionContext
-from crawlos.workflow import WorkflowContext
+from crawlos.context import SetWorkflowUUID
 
 
 def test_admin_endpoints(crawlos: CRAWLOS) -> None:
@@ -43,20 +41,23 @@ def test_admin_recovery(crawlos: CRAWLOS) -> None:
     wf_counter: int = 0
 
     @crawlos.workflow()
-    def test_workflow(ctx: WorkflowContext, var: str, var2: str) -> str:
+    def test_workflow(var: str, var2: str) -> str:
+        CRAWLOS.logger.info("WFID: " + CRAWLOS.workflow_id)
         nonlocal wf_counter
         wf_counter += 1
-        res = test_communicator(ctx.comm_ctx(), var2)
+        res = test_communicator(var2)
         return res + var
 
     @crawlos.communicator()
-    def test_communicator(ctx: CommunicatorContext, var2: str) -> str:
+    def test_communicator(var2: str) -> str:
         nonlocal comm_counter
         comm_counter += 1
         return var2 + "1"
 
     wfuuid = str(uuid.uuid4())
-    assert test_workflow(crawlos.wf_ctx(wfuuid), "bob", "bob") == "bob1bob"
+    CRAWLOS.logger.info("Initiating: " + wfuuid)
+    with SetWorkflowUUID(wfuuid):
+        assert test_workflow("bob", "bob") == "bob1bob"
 
     # Change the workflow status to pending
     crawlos.sys_db.update_workflow_status(

@@ -1,22 +1,20 @@
 import sqlalchemy as sa
 from fastapi import FastAPI
 
-from crawlos import CRAWLOS, WorkflowContext
-from crawlos.transaction import TransactionContext
+from crawlos import CRAWLOS
 
 crawlos = CRAWLOS()
-
 app = FastAPI()
 
 
 @crawlos.workflow()
-def example_workflow(ctx: WorkflowContext, var: str) -> str:
-    return example_transaction(ctx.txn_ctx(), var)
+def example_workflow(var: str) -> str:
+    return example_transaction(var)
 
 
 @crawlos.transaction()
-def example_transaction(ctx: TransactionContext, var: str) -> str:
-    rows = ctx.session.execute(
+def example_transaction(var: str) -> str:
+    rows = CRAWLOS.sql_session.execute(
         sa.text(
             "INSERT INTO crawlos_hello (name, greet_count) VALUES ('crawlos', 1) ON CONFLICT (name) DO UPDATE SET greet_count = crawlos_hello.greet_count + 1 RETURNING greet_count;"
         )
@@ -26,5 +24,5 @@ def example_transaction(ctx: TransactionContext, var: str) -> str:
 
 @app.get("/greeting/{name}")
 def hello_crawlos(name: str):
-    output = example_workflow(crawlos.wf_ctx(), name)
+    output = example_workflow(name)
     return {"name": output}
