@@ -53,6 +53,96 @@ def test_simple_workflow(crawlos: CRAWLOS) -> None:
     assert wf_counter == 4
 
 
+def test_child_workflow(crawlos: CRAWLOS) -> None:
+    txn_counter: int = 0
+    wf_counter: int = 0
+    comm_counter: int = 0
+
+    @crawlos.transaction()
+    def test_transaction(var2: str) -> str:
+        rows = CRAWLOS.sql_session.execute(sa.text("SELECT 1")).fetchall()
+        nonlocal txn_counter
+        txn_counter += 1
+        CRAWLOS.logger.info("I'm test_transaction")
+        return var2 + str(rows[0][0])
+
+    @crawlos.communicator()
+    def test_communicator(var: str) -> str:
+        nonlocal comm_counter
+        comm_counter += 1
+        CRAWLOS.logger.info("I'm test_communicator")
+        return var
+
+    @crawlos.workflow()
+    def test_workflow(var: str, var2: str) -> str:
+        CRAWLOS.logger.info("I'm test_workflow")
+        if len(CRAWLOS.parent_workflow_id):
+            CRAWLOS.logger.info("  This is a child test_workflow")
+            # Note this assertion is only true if child wasn't assigned an ID explicitly
+            assert CRAWLOS.workflow_id.startswith(CRAWLOS.parent_workflow_id)
+        nonlocal wf_counter
+        wf_counter += 1
+        res = test_transaction(var2)
+        res2 = test_communicator(var)
+        return res + res2
+
+    @crawlos.workflow()
+    def test_workflow_child() -> str:
+        nonlocal wf_counter
+        wf_counter += 1
+        res1 = test_workflow("child1", "child1")
+        return res1
+
+    wf_ac_counter: int = 0
+    txn_ac_counter: int = 0
+
+    @crawlos.workflow()
+    def test_workflow_children() -> str:
+        nonlocal wf_counter
+        wf_counter += 1
+        res1 = test_workflow("child1", "child1")
+        wfh1 = crawlos.start_workflow(test_workflow, "child2a", "child2a")
+        wfh2 = crawlos.start_workflow(test_workflow, "child2b", "child2b")
+        res2 = wfh1.get_result()
+        res3 = wfh2.get_result()
+        return res1 + res2 + res3
+
+    @crawlos.transaction()
+    def test_transaction_ac(var2: str) -> str:
+        rows = CRAWLOS.sql_session.execute(sa.text("SELECT 1")).fetchall()
+        nonlocal txn_ac_counter
+        txn_ac_counter += 1
+        return var2 + str(rows[0][0])
+
+    @crawlos.workflow()
+    def test_workflow_ac(var: str, var2: str) -> str:
+        CRAWLOS.logger.info("I'm test_workflow assigned child id")
+        assert CRAWLOS.workflow_id == "run_me_just_once"
+        res = test_transaction_ac(var2)
+        return var + res
+
+    @crawlos.workflow()
+    def test_workflow_assignchild() -> str:
+        nonlocal wf_ac_counter
+        wf_ac_counter += 1
+        with SetWorkflowUUID("run_me_just_once"):
+            res1 = test_workflow_ac("child1", "child1")
+        with SetWorkflowUUID("run_me_just_once"):
+            wfh = crawlos.start_workflow(test_workflow_ac, "child1", "child1")
+            res2 = wfh.get_result()
+        return res1 + res2
+
+    # Test child wf
+    assert test_workflow_child() == "child11child1"
+    assert test_workflow_children() == "child11child1child2a1child2achild2b1child2b"
+
+    # Test child wf with assigned ID
+    assert test_workflow_assignchild() == "child1child11child1child11"
+    assert test_workflow_assignchild() == "child1child11child1child11"
+    assert wf_ac_counter == 2
+    assert txn_ac_counter == 1  # Only ran tx once
+
+
 def test_exception_workflow(crawlos: CRAWLOS) -> None:
     txn_counter: int = 0
     wf_counter: int = 0
