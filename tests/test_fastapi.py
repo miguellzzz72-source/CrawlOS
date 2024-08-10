@@ -1,0 +1,84 @@
+import uuid
+from typing import Tuple
+
+import sqlalchemy as sa
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from crawlos.context import SetWorkflowUUID
+from crawlos.crawlos import CRAWLOS
+
+
+def test_simple_endpoint(crawlos_fastapi: Tuple[CRAWLOS, FastAPI]) -> None:
+    crawlos, app = crawlos_fastapi
+    client = TestClient(app)
+
+    @app.get("/{var1}/{var2}")
+    @crawlos.workflow()
+    def test_workflow(var1: str, var2: str) -> str:
+        assert CRAWLOS.request is not None
+        res1 = test_transaction(var1)
+        res2 = test_communicator(var2)
+        return res1 + res2
+
+    @crawlos.transaction()
+    def test_transaction(var: str) -> str:
+        rows = CRAWLOS.sql_session.execute(sa.text("SELECT 1")).fetchall()
+        return var + str(rows[0][0])
+
+    @crawlos.communicator()
+    def test_communicator(var: str) -> str:
+        return var
+
+    response = client.get("/bob/bob")
+    assert response.status_code == 200
+    assert response.text == '"bob1bob"'
+
+
+def test_endpoint_recovery(crawlos_fastapi: Tuple[CRAWLOS, FastAPI]) -> None:
+    crawlos, app = crawlos_fastapi
+    client = TestClient(app)
+
+    wfuuid = str(uuid.uuid4())
+
+    @crawlos.workflow()
+    def test_workflow(var1: str) -> tuple[str, str]:
+        assert CRAWLOS.request is not None
+        return var1, CRAWLOS.workflow_id
+
+    @app.get("/{var1}/{var2}")
+    def test_endpoint(var1: str, var2: str) -> dict[str, str]:
+        assert (
+            CRAWLOS.request is not None
+            and CRAWLOS.request.headers["crawlos-idempotency-key"] == wfuuid
+        )
+        res1, id1 = test_workflow(var1)
+        res2, id2 = test_workflow(var2)
+        return {"res1": res1, "res2": res2, "id1": id1, "id2": id2}
+
+    response = client.get("/a/b", headers={"crawlos-idempotency-key": wfuuid})
+    assert response.status_code == 200
+    assert response.json().get("res1") == "a"
+    assert response.json().get("res2") == "b"
+    assert response.json().get("id1") == wfuuid
+    assert response.json().get("id2") != wfuuid
+
+    # Change the workflow status to pending
+    crawlos.sys_db.update_workflow_status(
+        {
+            "workflow_uuid": wfuuid,
+            "status": "PENDING",
+            "name": test_workflow.__qualname__,
+            "output": None,
+            "error": None,
+            "executor_id": None,
+            "app_id": None,
+            "app_version": None,
+            "request": None,
+        }
+    )
+
+    # Recovery should execute the workflow again but skip the transaction
+    workflow_handles = crawlos.recover_pending_workflows()
+    assert len(workflow_handles) == 1
+    assert workflow_handles[0].get_result() == ("a", wfuuid)

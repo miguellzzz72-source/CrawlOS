@@ -1,10 +1,11 @@
 import glob
 import os
 import subprocess
-from typing import Any, Generator
+from typing import Any, Generator, Tuple
 
 import pytest
 import sqlalchemy as sa
+from fastapi import FastAPI
 
 from crawlos import CRAWLOS, ConfigFile
 
@@ -57,9 +58,7 @@ def postgres_db_engine() -> sa.Engine:
 
 
 @pytest.fixture()
-def crawlos(
-    config: ConfigFile, postgres_db_engine: sa.Engine
-) -> Generator[CRAWLOS, Any, None]:
+def cleanup_test_databases(config: ConfigFile, postgres_db_engine: sa.Engine) -> None:
     app_db_name = config["database"]["app_db_name"]
     sys_db_name = f"{app_db_name}_crawlos_sys"
 
@@ -72,8 +71,24 @@ def crawlos(
     os.environ.pop("CRAWLOS__VMID") if "CRAWLOS__VMID" in os.environ else None
     os.environ.pop("CRAWLOS__APPVERSION") if "CRAWLOS__APPVERSION" in os.environ else None
     os.environ.pop("CRAWLOS__APPID") if "CRAWLOS__APPID" in os.environ else None
-    crawlos = CRAWLOS(config)
+
+
+@pytest.fixture()
+def crawlos(
+    config: ConfigFile, cleanup_test_databases: None
+) -> Generator[CRAWLOS, Any, None]:
+    crawlos = CRAWLOS(config=config)
     yield crawlos
+    crawlos.destroy()
+
+
+@pytest.fixture()
+def crawlos_fastapi(
+    config: ConfigFile, cleanup_test_databases: None
+) -> Generator[Tuple[CRAWLOS, FastAPI], Any, None]:
+    app = FastAPI()
+    crawlos = CRAWLOS(fastapi=app, config=config)
+    yield crawlos, app
     crawlos.destroy()
 
 

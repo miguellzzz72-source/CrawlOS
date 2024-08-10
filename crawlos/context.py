@@ -4,7 +4,10 @@ import os
 import uuid
 from contextvars import ContextVar
 from types import TracebackType
-from typing import Literal, Optional, Type
+from typing import TYPE_CHECKING, Literal, Optional, Type
+
+if TYPE_CHECKING:
+    from .fastapi import Request
 
 from sqlalchemy.orm import Session
 
@@ -18,6 +21,8 @@ class CRAWLOSContext:
         self.app_id = os.environ.get("CRAWLOS__APPID", "")
 
         self.logger = crawlos_logger
+
+        self.request: Optional["Request"] = None
 
         self.id_assigned_for_next_workflow: str = ""
 
@@ -300,6 +305,3 @@ class EnterCRAWLOSTransaction:
         assert ctx.is_transaction()
         ctx.end_transaction()
         return False  # Did not handle
-
-
-# TODO Enter Child WF

@@ -60,7 +60,7 @@ def test_custom_sysdb_name_migration(
         connection.execute(sa.text(f"DROP DATABASE IF EXISTS {sysdb_name}"))
 
     # Test migrating up
-    crawlos = CRAWLOS(config)
+    crawlos = CRAWLOS(config=config)
 
     # Make sure all tables exist
     with crawlos.sys_db.engine.connect() as connection:

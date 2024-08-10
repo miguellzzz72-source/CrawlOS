@@ -69,6 +69,7 @@ def test_admin_recovery(crawlos: CRAWLOS) -> None:
             "executor_id": None,
             "app_id": None,
             "app_version": None,
+            "request": None,
         }
     )
     status = crawlos.sys_db.get_workflow_status(wfuuid)
