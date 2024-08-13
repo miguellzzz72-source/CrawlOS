@@ -20,6 +20,7 @@ class CRAWLOSErrorCode(Enum):
     InitializationError = 3
     WorkflowFunctionNotFound = 4
     NonExistentWorkflowError = 5
+    DuplicateWorkflowEventError = 6
 
 
 class CRAWLOSWorkflowConflictUUIDError(CRAWLOSException):
@@ -59,4 +60,12 @@ class CRAWLOSNonExistentWorkflowError(CRAWLOSException):
         super().__init__(
             f"Sent to non-existent destination workflow UUID: {destination_uuid}",
             crawlos_error_code=CRAWLOSErrorCode.NonExistentWorkflowError.value,
+        )
+
+
+class CRAWLOSDuplicateWorkflowEventError(CRAWLOSException):
+    def __init__(self, workflow_uuid: str, key: str):
+        super().__init__(
+            f"Workflow {workflow_uuid} has already emitted an event with key {key}",
+            crawlos_error_code=CRAWLOSErrorCode.DuplicateWorkflowEventError.value,
         )
