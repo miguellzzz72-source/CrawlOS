@@ -16,6 +16,7 @@ def test_simple_endpoint(crawlos_fastapi: Tuple[CRAWLOS, FastAPI]) -> None:
     @app.get("/{var1}/{var2}")
     @crawlos.workflow()
     def test_workflow(var1: str, var2: str) -> str:
+        CRAWLOS.span.set_attribute("test_key", "test_value")
         assert CRAWLOS.request is not None
         res1 = test_transaction(var1)
         res2 = test_communicator(var2)
