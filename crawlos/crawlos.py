@@ -148,7 +148,7 @@ class CRAWLOS:
             config = load_config()
         config_logger(config)
         crawlos_tracer.config(config)
-        crawlos_logger.info("Initializing CRAWLOS!")
+        crawlos_logger.info("Initializing CRAWLOS")
         self.config = config
         self.sys_db = SystemDatabase(config)
         self.app_db = ApplicationDatabase(config)
@@ -176,6 +176,9 @@ class CRAWLOS:
         temp_send_wf = self.workflow_wrapper(send_temp_workflow)
         set_crawlos_func_name(send_temp_workflow, TEMP_SEND_WF_NAME)
         self.register_wf_function(TEMP_SEND_WF_NAME, temp_send_wf)
+        crawlos_logger.info("CRAWLOS initialized")
+        for handler in crawlos_logger.handlers:
+            handler.flush()
 
     def destroy(self) -> None:
         self._run_startup_recovery_thread = False
