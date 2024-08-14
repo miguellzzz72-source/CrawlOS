@@ -12,7 +12,6 @@ import sqlalchemy as sa
 
 from crawlos import CRAWLOS, ConfigFile, SetWorkflowUUID
 from crawlos.context import get_local_crawlos_context
-from crawlos.error import CRAWLOSException
 from crawlos.system_database import GetWorkflowsInput
 
 
@@ -30,7 +29,7 @@ def test_simple_workflow(crawlos: CRAWLOS) -> None:
         CRAWLOS.logger.info("I'm test_workflow")
         return res + res2
 
-    @crawlos.transaction()
+    @crawlos.transaction(isolation_level="REPEATABLE READ")
     def test_transaction(var2: str) -> str:
         rows = CRAWLOS.sql_session.execute(sa.text("SELECT 1")).fetchall()
         nonlocal txn_counter
@@ -223,7 +222,7 @@ def test_temp_workflow(crawlos: CRAWLOS) -> None:
     gwi: GetWorkflowsInput = GetWorkflowsInput()
     gwi.start_time = cur_time
 
-    @crawlos.transaction()
+    @crawlos.transaction(isolation_level="READ COMMITTED")
     def test_transaction(var2: str) -> str:
         rows = CRAWLOS.sql_session.execute(sa.text("SELECT 1")).fetchall()
         nonlocal txn_counter
