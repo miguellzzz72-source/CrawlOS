@@ -73,9 +73,9 @@ def test_admin_recovery(crawlos: CRAWLOS) -> None:
             "recovery_attempts": None,
         }
     )
-    status = crawlos.sys_db.get_workflow_status(wfuuid)
+    status = crawlos.get_workflow_status(wfuuid)
     assert (
-        status is not None and status["status"] == "PENDING"
+        status is not None and status.status == "PENDING"
     ), "Workflow status not updated"
 
     # Test POST /crawlos-workflow-recovery
@@ -90,8 +90,8 @@ def test_admin_recovery(crawlos: CRAWLOS) -> None:
     max_retries = 10
     succeeded = False
     for attempt in range(max_retries):
-        status = crawlos.sys_db.get_workflow_status(wfuuid)
-        if status is not None and status["status"] == "SUCCESS":
+        status = crawlos.get_workflow_status(wfuuid)
+        if status is not None and status.status == "SUCCESS":
             succeeded = True
             break
         else:
