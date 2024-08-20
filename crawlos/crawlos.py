@@ -426,9 +426,11 @@ class CRAWLOS:
     ) -> R:
         try:
             output = func(*args, **kwargs)
-        except CRAWLOSWorkflowConflictUUIDError as wferror:
-            # TODO: handle this properly by waiting/returning the output
-            raise wferror
+        except CRAWLOSWorkflowConflictUUIDError:
+            # Retrieve the workflow handle and wait for the result.
+            wf_handle: WorkflowHandle[R] = self.retrieve_workflow(CRAWLOS.workflow_id)
+            output = wf_handle.get_result()
+            return output
         except Exception as error:
             status["status"] = "ERROR"
             status["error"] = utils.serialize(error)

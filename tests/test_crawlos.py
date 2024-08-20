@@ -629,9 +629,7 @@ def test_without_fastapi(crawlos: CRAWLOS) -> None:
     try:
         for module_name in dict(sys.modules.items()):
             module = sys.modules[module_name]
-            if module_name == "crawlos" or module_name.startswith(
-                "crawlos."
-            ):
+            if module_name == "crawlos" or module_name.startswith("crawlos."):
                 importlib.reload(module)
     finally:
         sys.meta_path.remove(blocker)
