@@ -21,6 +21,7 @@ class CRAWLOSErrorCode(Enum):
     WorkflowFunctionNotFound = 4
     NonExistentWorkflowError = 5
     DuplicateWorkflowEventError = 6
+    CommunicatorMaxRetriesExceeded = 7
 
 
 class CRAWLOSWorkflowConflictUUIDError(CRAWLOSException):
@@ -68,4 +69,12 @@ class CRAWLOSDuplicateWorkflowEventError(CRAWLOSException):
         super().__init__(
             f"Workflow {workflow_uuid} has already emitted an event with key {key}",
             crawlos_error_code=CRAWLOSErrorCode.DuplicateWorkflowEventError.value,
+        )
+
+
+class CRAWLOSCommunicatorMaxRetriesExceededError(CRAWLOSException):
+    def __init__(self) -> None:
+        super().__init__(
+            "Communicator reached maximum retries.",
+            crawlos_error_code=CRAWLOSErrorCode.CommunicatorMaxRetriesExceeded.value,
         )

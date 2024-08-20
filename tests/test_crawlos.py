@@ -12,7 +12,7 @@ import sqlalchemy as sa
 
 from crawlos import CRAWLOS, ConfigFile, SetWorkflowUUID
 from crawlos.context import get_local_crawlos_context
-from crawlos.error import CRAWLOSException
+from crawlos.error import CRAWLOSCommunicatorMaxRetriesExceededError
 from crawlos.system_database import GetWorkflowsInput, WorkflowStatusString
 from crawlos.workflow import WorkflowHandle
 
@@ -262,6 +262,7 @@ def test_temp_workflow(crawlos: CRAWLOS) -> None:
 def test_temp_workflow_errors(crawlos: CRAWLOS) -> None:
     txn_counter: int = 0
     comm_counter: int = 0
+    retried_comm_counter: int = 0
 
     cur_time: str = datetime.datetime.now().isoformat()
     gwi: GetWorkflowsInput = GetWorkflowsInput()
@@ -279,6 +280,12 @@ def test_temp_workflow_errors(crawlos: CRAWLOS) -> None:
         comm_counter += 1
         raise Exception(var)
 
+    @crawlos.communicator(retries_allowed=True)
+    def test_retried_communicator(var: str) -> str:
+        nonlocal retried_comm_counter
+        retried_comm_counter += 1
+        raise Exception(var)
+
     with pytest.raises(Exception) as exc_info:
         test_transaction("tval")
     assert "tval" == str(exc_info.value)
@@ -287,8 +294,12 @@ def test_temp_workflow_errors(crawlos: CRAWLOS) -> None:
         test_communicator("cval")
     assert "cval" == str(exc_info.value)
 
+    with pytest.raises(CRAWLOSCommunicatorMaxRetriesExceededError) as exc_info:
+        test_retried_communicator("rval")
+
     assert txn_counter == 1
     assert comm_counter == 1
+    assert retried_comm_counter == 3
 
 
 def test_recovery_workflow(crawlos: CRAWLOS) -> None:
