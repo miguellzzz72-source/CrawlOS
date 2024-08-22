@@ -8,13 +8,12 @@ from crawlos.context import CRAWLOSContextEnsure, SetWorkflowUUID, assert_curren
 from crawlos.crawlos import CRAWLOS, CRAWLOSConfiguredInstance
 
 
-@CRAWLOS.required_roles(["user"])
-def tfunc(var: str) -> str:
-    assert assert_current_crawlos_context().assumed_role == "user"
-    return var
+def test_required_roles(crawlos: CRAWLOS) -> None:
+    @crawlos.required_roles(["user"])
+    def tfunc(var: str) -> str:
+        assert assert_current_crawlos_context().assumed_role == "user"
+        return var
 
-
-def test_required_roles() -> None:
     with pytest.raises(Exception) as exc_info:
         tfunc("bare-ctx")
     assert (
