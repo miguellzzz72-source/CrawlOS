@@ -17,6 +17,20 @@ def test_scheduled_workflow(crawlos: CRAWLOS) -> None:
     assert wf_counter >= 1 and wf_counter <= 3
 
 
+def test_scheduled_workflow_exception(crawlos: CRAWLOS) -> None:
+    wf_counter: int = 0
+
+    @crawlos.scheduled("* * * * * *")
+    @crawlos.workflow()
+    def test_failing_workflow(scheduled: datetime, actual: datetime) -> None:
+        nonlocal wf_counter
+        wf_counter += 1
+        raise Exception("error")
+
+    time.sleep(2)
+    assert wf_counter >= 1 and wf_counter <= 3
+
+
 def test_scheduler_oaoo(crawlos: CRAWLOS) -> None:
     wf_counter: int = 0
     txn_counter: int = 0
