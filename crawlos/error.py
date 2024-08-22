@@ -22,6 +22,7 @@ class CRAWLOSErrorCode(Enum):
     NonExistentWorkflowError = 5
     DuplicateWorkflowEventError = 6
     CommunicatorMaxRetriesExceeded = 7
+    NotAuthorized = 8
 
 
 class CRAWLOSWorkflowConflictUUIDError(CRAWLOSException):
@@ -69,6 +70,14 @@ class CRAWLOSDuplicateWorkflowEventError(CRAWLOSException):
         super().__init__(
             f"Workflow {workflow_uuid} has already emitted an event with key {key}",
             crawlos_error_code=CRAWLOSErrorCode.DuplicateWorkflowEventError.value,
+        )
+
+
+class CRAWLOSNotAuthorizedError(CRAWLOSException):
+    def __init__(self, msg: str):
+        super().__init__(
+            msg,
+            crawlos_error_code=CRAWLOSErrorCode.NotAuthorized.value,
         )
 
 
