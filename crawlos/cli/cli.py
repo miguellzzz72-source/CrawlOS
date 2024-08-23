@@ -7,8 +7,8 @@ from typing import Any
 
 import typer
 
+from crawlos import load_config
 from crawlos.application_database import ApplicationDatabase
-from crawlos.crawlos_config import load_config
 from crawlos.system_database import SystemDatabase
 
 app = typer.Typer()

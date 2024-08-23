@@ -10,11 +10,13 @@ from typing import Any, Optional
 import pytest
 import sqlalchemy as sa
 
-from crawlos import CRAWLOS, ConfigFile, SetWorkflowUUID
+# Public API
+from crawlos import CRAWLOS, ConfigFile, SetWorkflowUUID, WorkflowHandle, WorkflowStatusString
+
+# Private API because this is a test
 from crawlos.context import assert_current_crawlos_context, get_local_crawlos_context
 from crawlos.error import CRAWLOSCommunicatorMaxRetriesExceededError
-from crawlos.system_database import GetWorkflowsInput, WorkflowStatusString
-from crawlos.workflow import WorkflowHandle
+from crawlos.system_database import GetWorkflowsInput
 
 
 def test_simple_workflow(crawlos: CRAWLOS) -> None:

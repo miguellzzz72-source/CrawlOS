@@ -11,7 +11,6 @@ from .context import (
     TracedAttributes,
     assert_current_crawlos_context,
 )
-from .logger import crawlos_logger
 
 request_id_header = "x-request-id"
 

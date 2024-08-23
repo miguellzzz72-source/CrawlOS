@@ -5,7 +5,10 @@ import sqlalchemy as sa
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+# Public API
 from crawlos import CRAWLOS
+
+# Private API because this is a unit test
 from crawlos.context import assert_current_crawlos_context
 
 

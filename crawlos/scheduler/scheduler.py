@@ -1,6 +1,9 @@
 import threading
 from datetime import datetime, timezone
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
+
+if TYPE_CHECKING:
+    from crawlos.crawlos import CRAWLOS
 
 from ..context import SetWorkflowUUID
 from ..logger import crawlos_logger
@@ -26,3 +29,15 @@ def scheduler_loop(
                     f"Exception encountered in scheduled workflow: {repr(e)}"
                 )
                 pass  # Let the thread keep running
+
+
+def scheduled(
+    crawlos: "CRAWLOS", cron: str
+) -> Callable[[ScheduledWorkflow], ScheduledWorkflow]:
+    def decorator(func: ScheduledWorkflow) -> ScheduledWorkflow:
+        stop_event = threading.Event()
+        crawlos.stop_events.append(stop_event)
+        crawlos.executor.submit(scheduler_loop, func, cron, stop_event)
+        return func
+
+    return decorator

@@ -1,11 +1,13 @@
-import uuid
 from typing import Optional
 
 import pytest
 import sqlalchemy as sa
 
-from crawlos.context import CRAWLOSContextEnsure, SetWorkflowUUID, assert_current_crawlos_context
-from crawlos.crawlos import CRAWLOS, CRAWLOSConfiguredInstance
+# Public API
+from crawlos import CRAWLOS, CRAWLOSConfiguredInstance, SetWorkflowUUID
+
+# Private API used because this is a test
+from crawlos.context import CRAWLOSContextEnsure, assert_current_crawlos_context
 
 
 def test_required_roles(crawlos: CRAWLOS) -> None:
