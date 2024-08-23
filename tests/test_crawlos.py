@@ -11,7 +11,7 @@ import pytest
 import sqlalchemy as sa
 
 from crawlos import CRAWLOS, ConfigFile, SetWorkflowUUID
-from crawlos.context import get_local_crawlos_context
+from crawlos.context import assert_current_crawlos_context, get_local_crawlos_context
 from crawlos.error import CRAWLOSCommunicatorMaxRetriesExceededError
 from crawlos.system_database import GetWorkflowsInput, WorkflowStatusString
 from crawlos.workflow import WorkflowHandle
@@ -493,12 +493,18 @@ def test_start_workflow(crawlos: CRAWLOS) -> None:
     wfuuid = str(uuid.uuid4())
     with SetWorkflowUUID(wfuuid):
         handle = crawlos.start_workflow(test_workflow, "bob", "bob")
+        context = assert_current_crawlos_context()
+        assert not context.is_within_workflow()
         assert handle.get_result() == "bob1bob"
     with SetWorkflowUUID(wfuuid):
         handle = crawlos.start_workflow(test_workflow, "bob", "bob")
+        context = assert_current_crawlos_context()
+        assert not context.is_within_workflow()
         assert handle.get_result() == "bob1bob"
     with SetWorkflowUUID(wfuuid):
         assert test_workflow("bob", "bob") == "bob1bob"
+        context = assert_current_crawlos_context()
+        assert not context.is_within_workflow()
     assert txn_counter == 1
     assert wf_counter == 3
 

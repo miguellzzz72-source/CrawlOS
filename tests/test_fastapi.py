@@ -5,15 +5,59 @@ import sqlalchemy as sa
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from crawlos.context import SetWorkflowUUID
-from crawlos.crawlos import CRAWLOS
+from crawlos import CRAWLOS
+from crawlos.context import assert_current_crawlos_context
 
 
 def test_simple_endpoint(crawlos_fastapi: Tuple[CRAWLOS, FastAPI]) -> None:
     crawlos, app = crawlos_fastapi
     client = TestClient(app)
 
+    @app.get("/endpoint/{var1}/{var2}")
+    def test_endpoint(var1: str, var2: str) -> str:
+        result = test_workflow(var1, var2)
+        ctx = assert_current_crawlos_context()
+        assert not ctx.is_within_workflow()
+        return result
+
+    @app.get("/workflow/{var1}/{var2}")
+    @crawlos.workflow()
+    def test_workflow(var1: str, var2: str) -> str:
+        CRAWLOS.span.set_attribute("test_key", "test_value")
+        assert CRAWLOS.request is not None
+        res1 = test_transaction(var1)
+        res2 = test_communicator(var2)
+        return res1 + res2
+
+    @crawlos.transaction()
+    def test_transaction(var: str) -> str:
+        rows = CRAWLOS.sql_session.execute(sa.text("SELECT 1")).fetchall()
+        return var + str(rows[0][0])
+
+    @crawlos.communicator()
+    def test_communicator(var: str) -> str:
+        return var
+
+    response = client.get("/workflow/bob/bob")
+    assert response.status_code == 200
+    assert response.text == '"bob1bob"'
+
+    response = client.get("/endpoint/bob/bob")
+    assert response.status_code == 200
+    assert response.text == '"bob1bob"'
+
+
+def test_start_workflow(crawlos_fastapi: Tuple[CRAWLOS, FastAPI]) -> None:
+    crawlos, app = crawlos_fastapi
+    client = TestClient(app)
+
     @app.get("/{var1}/{var2}")
+    def test_endpoint(var1: str, var2: str) -> str:
+        handle = crawlos.start_workflow(test_workflow, var1, var2)
+        context = assert_current_crawlos_context()
+        assert not context.is_within_workflow()
+        return handle.get_result()
+
     @crawlos.workflow()
     def test_workflow(var1: str, var2: str) -> str:
         CRAWLOS.span.set_attribute("test_key", "test_value")
