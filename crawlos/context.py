@@ -209,7 +209,7 @@ def get_local_crawlos_context() -> Optional[CRAWLOSContext]:
 
 def assert_current_crawlos_context() -> CRAWLOSContext:
     rv = get_local_crawlos_context()
-    assert rv
+    assert rv, "No CRAWLOS context found"
     return rv
 
 

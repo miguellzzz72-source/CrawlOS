@@ -239,6 +239,10 @@ def test_temp_workflow(crawlos: CRAWLOS) -> None:
         comm_counter += 1
         return var
 
+    @crawlos.communicator()
+    def call_communicator(var: str) -> str:
+        return test_communicator(var)
+
     assert get_local_crawlos_context() is None
     res = test_transaction("var2")
     assert res == "var21"
@@ -259,6 +263,10 @@ def test_temp_workflow(crawlos: CRAWLOS) -> None:
 
     assert txn_counter == 1
     assert comm_counter == 1
+
+    res = call_communicator("var2")
+    assert res == "var2"
+    assert comm_counter == 2
 
 
 def test_temp_workflow_errors(crawlos: CRAWLOS) -> None:
@@ -779,7 +787,7 @@ def test_send_recv(crawlos: CRAWLOS) -> None:
     # Test recv outside of a workflow
     with pytest.raises(Exception) as exc_info:
         crawlos.recv("test1")
-    assert "recv() must be called within a workflow" in str(exc_info.value)
+    assert "recv() must be called from within a workflow" in str(exc_info.value)
 
 
 def test_send_recv_temp_wf(crawlos: CRAWLOS) -> None:
@@ -888,4 +896,4 @@ def test_set_get_events(crawlos: CRAWLOS) -> None:
     # Test setEvent outside of a workflow
     with pytest.raises(Exception) as exc_info:
         crawlos.set_event("key1", "value1")
-    assert "set_event() must be called within a workflow" in str(exc_info.value)
+    assert "set_event() must be called from within a workflow" in str(exc_info.value)
