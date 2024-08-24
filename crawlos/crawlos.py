@@ -62,8 +62,8 @@ from crawlos.context import (
 from crawlos.error import CRAWLOSException, CRAWLOSNonExistentWorkflowError
 
 from .application_database import ApplicationDatabase
-from .crawlos_config import ConfigFile, load_config
-from .logger import config_logger, crawlos_logger
+from .crawlos_config import ConfigFile, load_config, set_env_vars
+from .logger import config_logger, crawlos_logger, init_logger
 from .system_database import GetEventWorkflowContext, SystemDatabase
 
 # Most CRAWLOS functions are just any callable F, so decorators / wrappers work on F
@@ -99,9 +99,11 @@ class CRAWLOS:
     def __init__(
         self, fastapi: Optional["FastAPI"] = None, config: Optional[ConfigFile] = None
     ) -> None:
+        init_logger()
         if config is None:
             config = load_config()
         config_logger(config)
+        set_env_vars(config)
         crawlos_tracer.config(config)
         crawlos_logger.info("Initializing CRAWLOS")
         self.config = config
