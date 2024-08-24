@@ -6,10 +6,9 @@ from typing import TYPE_CHECKING, Any, List
 
 from crawlos.context import SetWorkflowRecovery
 from crawlos.error import CRAWLOSWorkflowFunctionNotFoundError
-from crawlos.workflow import WorkflowHandle
 
 if TYPE_CHECKING:
-    from crawlos.crawlos import CRAWLOS
+    from crawlos.crawlos import CRAWLOS, WorkflowHandle
 
 
 def startup_recovery_thread(crawlos: "CRAWLOS", workflow_ids: List[str]) -> None:
@@ -35,8 +34,8 @@ def startup_recovery_thread(crawlos: "CRAWLOS", workflow_ids: List[str]) -> None
 
 def recover_pending_workflows(
     crawlos: "CRAWLOS", executor_ids: List[str] = ["local"]
-) -> List[WorkflowHandle[Any]]:
-    workflow_handles: List[WorkflowHandle[Any]] = []
+) -> List["WorkflowHandle[Any]"]:
+    workflow_handles: List["WorkflowHandle[Any]"] = []
     for executor_id in executor_ids:
         if executor_id == "local" and os.environ.get("CRAWLOS__VMID"):
             crawlos.logger.debug(
