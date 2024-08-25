@@ -23,7 +23,7 @@ readme = "README.md"
 license = {text = "MIT"}
 
 [project.scripts]
-crawlos = "crawlos.cli.cli:app"
+crawlos = "crawlos.cli:app"
 
 [build-system]
 requires = ["pdm-backend"]
