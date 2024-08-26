@@ -30,6 +30,7 @@ from crawlos.context import (
 )
 from crawlos.error import (
     CRAWLOSCommunicatorMaxRetriesExceededError,
+    CRAWLOSException,
     CRAWLOSNonExistentWorkflowError,
     CRAWLOSRecoveryError,
     CRAWLOSWorkflowConflictUUIDError,
@@ -45,6 +46,7 @@ from crawlos.registrations import (
 )
 from crawlos.roles import check_required_roles
 from crawlos.system_database import (
+    GetEventWorkflowContext,
     OperationResultInternal,
     WorkflowInputs,
     WorkflowStatusInternal,
@@ -60,6 +62,8 @@ from sqlalchemy.orm import Session
 P = ParamSpec("P")  # A generic type for workflow parameters
 R = TypeVar("R", covariant=True)  # A generic type for workflow return values
 F = TypeVar("F", bound=Callable[..., Any])
+
+TEMP_SEND_WF_NAME = "<temp>.temp_send_workflow"
 
 
 class _WorkflowHandleFuture(Generic[R]):
@@ -600,3 +604,101 @@ def _communicator(
         return cast(F, wrapper)
 
     return decorator
+
+
+def _send(
+    crawlos: "CRAWLOS", destination_uuid: str, message: Any, topic: Optional[str] = None
+) -> None:
+    def do_send(destination_uuid: str, message: Any, topic: Optional[str]) -> None:
+        attributes: TracedAttributes = {
+            "name": "send",
+        }
+        with EnterCRAWLOSCommunicator(attributes) as ctx:
+            crawlos.sys_db.send(
+                ctx.workflow_uuid,
+                ctx.curr_comm_function_id,
+                destination_uuid,
+                message,
+                topic,
+            )
+
+    ctx = get_local_crawlos_context()
+    if ctx and ctx.is_within_workflow():
+        assert ctx.is_workflow(), "send() must be called from within a workflow"
+        return do_send(destination_uuid, message, topic)
+    else:
+        wffn = crawlos.workflow_info_map.get(TEMP_SEND_WF_NAME)
+        assert wffn
+        wffn(destination_uuid, message, topic)
+
+
+def _recv(
+    crawlos: "CRAWLOS", topic: Optional[str] = None, timeout_seconds: float = 60
+) -> Any:
+    cur_ctx = get_local_crawlos_context()
+    if cur_ctx is not None:
+        # Must call it within a workflow
+        assert cur_ctx.is_workflow(), "recv() must be called from within a workflow"
+        attributes: TracedAttributes = {
+            "name": "recv",
+        }
+        with EnterCRAWLOSCommunicator(attributes) as ctx:
+            ctx.function_id += 1  # Reserve for the sleep
+            timeout_function_id = ctx.function_id
+            return crawlos.sys_db.recv(
+                ctx.workflow_uuid,
+                ctx.curr_comm_function_id,
+                timeout_function_id,
+                topic,
+                timeout_seconds,
+            )
+    else:
+        # Cannot call it from outside of a workflow
+        raise CRAWLOSException("recv() must be called from within a workflow")
+
+
+def _set_event(crawlos: "CRAWLOS", key: str, value: Any) -> None:
+    cur_ctx = get_local_crawlos_context()
+    if cur_ctx is not None:
+        # Must call it within a workflow
+        assert (
+            cur_ctx.is_workflow()
+        ), "set_event() must be called from within a workflow"
+        attributes: TracedAttributes = {
+            "name": "set_event",
+        }
+        with EnterCRAWLOSCommunicator(attributes) as ctx:
+            crawlos.sys_db.set_event(
+                ctx.workflow_uuid, ctx.curr_comm_function_id, key, value
+            )
+    else:
+        # Cannot call it from outside of a workflow
+        raise CRAWLOSException("set_event() must be called from within a workflow")
+
+
+def _get_event(
+    crawlos: "CRAWLOS", workflow_uuid: str, key: str, timeout_seconds: float = 60
+) -> Any:
+    cur_ctx = get_local_crawlos_context()
+    if cur_ctx is not None and cur_ctx.is_within_workflow():
+        # Call it within a workflow
+        assert (
+            cur_ctx.is_workflow()
+        ), "get_event() must be called from within a workflow"
+        attributes: TracedAttributes = {
+            "name": "get_event",
+        }
+        with EnterCRAWLOSCommunicator(attributes) as ctx:
+            ctx.function_id += 1
+            timeout_function_id = ctx.function_id
+            caller_ctx: GetEventWorkflowContext = {
+                "workflow_uuid": ctx.workflow_uuid,
+                "function_id": ctx.curr_comm_function_id,
+                "timeout_function_id": timeout_function_id,
+            }
+            return crawlos.sys_db.get_event(
+                workflow_uuid, key, timeout_seconds, caller_ctx
+            )
+    else:
+        # Directly call it outside of a workflow
+        return crawlos.sys_db.get_event(workflow_uuid, key, timeout_seconds)
