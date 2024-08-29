@@ -13,7 +13,7 @@ from crawlos.context import CRAWLOSContextEnsure, assert_current_crawlos_context
 from tests.conftest import default_config
 
 
-def test_crawlos_singleton() -> None:
+def test_crawlos_singleton(cleanup_test_databases: None) -> None:
     # Initialize singleton
     CRAWLOS.destroy()  # In case of other tests leaving it
 
@@ -77,7 +77,10 @@ def test_crawlos_singleton() -> None:
         res = CRAWLOSSendRecv.test_send_workflow(handle.get_workflow_uuid(), "testtopic")
         assert res == dest_uuid
 
+    begin_time = time.time()
     assert handle.get_result() == "test2-test1-test3"
+    duration = time.time() - begin_time
+    assert duration < 3.0
 
     # Events
     wfuuid = str("sendwf1")
@@ -108,7 +111,7 @@ def test_crawlos_singleton() -> None:
     CRAWLOS.destroy()
 
 
-def test_crawlos_singleton_negative() -> None:
+def test_crawlos_singleton_negative(cleanup_test_databases: None) -> None:
     # Initialize singleton
     CRAWLOS.destroy()  # In case of other tests leaving it
 
@@ -131,7 +134,7 @@ def test_crawlos_singleton_negative() -> None:
     CRAWLOS.destroy()
 
 
-def test_crawlos_atexit_no_crawlos() -> None:
+def test_crawlos_atexit_no_crawlos(cleanup_test_databases: None) -> None:
     # Run the .py as a separate process
     result = subprocess.run(
         [sys.executable, path.join("tests", "atexit_no_ctor.py")],
@@ -143,7 +146,7 @@ def test_crawlos_atexit_no_crawlos() -> None:
     assert "CRAWLOS exiting; functions were registered" in result.stdout
 
 
-def test_crawlos_atexit_no_launch() -> None:
+def test_crawlos_atexit_no_launch(cleanup_test_databases: None) -> None:
     # Run the .py as a separate process
     result = subprocess.run(
         [sys.executable, path.join("tests", "atexit_no_launch.py")],
