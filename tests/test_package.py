@@ -48,7 +48,9 @@ def test_package(build_wheel: str, postgres_db_engine: sa.Engine) -> None:
         subprocess.check_call(["pip", "install", wheel_path], cwd=temp_path, env=venv)
 
         # initalize the app with crawlos scaffolding
-        subprocess.check_call(["crawlos", "init", "pkgtest"], cwd=temp_path, env=venv)
+        subprocess.check_call(
+            ["crawlos", "init", "pkgtest", "--template", "hello"], cwd=temp_path, env=venv
+        )
 
         # Run schema migration
         subprocess.check_call(["crawlos", "migrate"], cwd=temp_path, env=venv)
