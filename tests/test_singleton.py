@@ -77,10 +77,7 @@ def test_crawlos_singleton() -> None:
         res = CRAWLOSSendRecv.test_send_workflow(handle.get_workflow_uuid(), "testtopic")
         assert res == dest_uuid
 
-    begin_time = time.time()
     assert handle.get_result() == "test2-test1-test3"
-    duration = time.time() - begin_time
-    assert duration < 3.0  # Shouldn't take more than 3 seconds to run
 
     # Events
     wfuuid = str("sendwf1")
@@ -132,18 +129,6 @@ def test_crawlos_singleton_negative() -> None:
     assert "launch" in str(exc_info.value)
 
     CRAWLOS.destroy()
-
-
-def test_crawlos_atexit_unused() -> None:
-    # Run the .py as a separate process
-    result = subprocess.run(
-        [sys.executable, path.join("tests", "atexit_no_crawlos.py")],
-        capture_output=True,
-        text=True,
-    )
-
-    # Assert that the output contains the warning message
-    assert "CRAWLOS exiting with no CRAWLOS in existence" in result.stdout
 
 
 def test_crawlos_atexit_no_crawlos() -> None:

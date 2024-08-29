@@ -557,8 +557,7 @@ class CRAWLOSConfiguredInstance:
 #   it looks like startup was abandoned or a call was forgotten...
 def log_exit_info() -> None:
     if _crawlos_global_registry is None:
-        print("CRAWLOS exiting with no CRAWLOS in existence")
-        crawlos_logger.info("CRAWLOS exiting with no CRAWLOS in existence")
+        # Probably used as or for a support module
         return
     if _crawlos_global_instance is None:
         print("CRAWLOS exiting; functions were registered but CRAWLOS() was not called")
@@ -570,8 +569,6 @@ def log_exit_info() -> None:
         print("CRAWLOS exiting; CRAWLOS exists but launch() was not called")
         crawlos_logger.warning("CRAWLOS exiting; CRAWLOS exists but launch() was not called")
         return
-    print("CRAWLOS exiting; CRAWLOS has been run.")
-    crawlos_logger.info("CRAWLOS exiting; CRAWLOS has been run.")
 
 
 # Register the exit hook
