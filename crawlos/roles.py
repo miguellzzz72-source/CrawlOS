@@ -1,20 +1,11 @@
 from functools import wraps
-from typing import (
-    TYPE_CHECKING,
-    Any,
-    Callable,
-    List,
-    Optional,
-    Tuple,
-    Type,
-    TypeVar,
-    cast,
-)
+from typing import TYPE_CHECKING, Any, Callable, List, Optional, Type, TypeVar, cast
 
 from crawlos.error import CRAWLOSNotAuthorizedError
 
 if TYPE_CHECKING:
-    from crawlos.crawlos import CRAWLOS
+    from crawlos.crawlos import CRAWLOS, _CRAWLOSRegistry
+
 from crawlos.context import CRAWLOSAssumeRole, get_local_crawlos_context
 from crawlos.registrations import (
     CRAWLOSFuncInfo,
@@ -24,6 +15,7 @@ from crawlos.registrations import (
 )
 
 F = TypeVar("F", bound=Callable[..., Any])
+T = TypeVar("T")
 
 
 def check_required_roles(
@@ -73,11 +65,11 @@ def required_roles(roles: List[str]) -> Callable[[F], F]:
 
 
 def default_required_roles(
-    crawlos: "CRAWLOS", roles: List[str]
-) -> Callable[[Type[Any]], Type[Any]]:
-    def set_roles(cls: Type[Any]) -> Type[Any]:
+    crawlosreg: "_CRAWLOSRegistry", roles: List[str]
+) -> Callable[[Type[T]], Type[T]]:
+    def set_roles(cls: Type[T]) -> Type[T]:
         ci = get_or_create_class_info(cls)
-        crawlos.register_class(cls, ci)
+        crawlosreg.register_class(cls, ci)
         ci.def_required_roles = roles
         return cls
 

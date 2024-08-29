@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Callable
 
 if TYPE_CHECKING:
-    from crawlos.crawlos import CRAWLOS
+    from crawlos.crawlos import _CRAWLOSRegistry
 
 from ..context import SetWorkflowUUID
 from ..logger import crawlos_logger
@@ -33,12 +33,11 @@ def scheduler_loop(
 
 
 def scheduled(
-    crawlos: "CRAWLOS", cron: str
+    crawlosreg: "_CRAWLOSRegistry", cron: str
 ) -> Callable[[ScheduledWorkflow], ScheduledWorkflow]:
     def decorator(func: ScheduledWorkflow) -> ScheduledWorkflow:
         stop_event = threading.Event()
-        crawlos.stop_events.append(stop_event)
-        crawlos.executor.submit(scheduler_loop, func, cron, stop_event)
+        crawlosreg.register_poller(stop_event, scheduler_loop, func, cron, stop_event)
         return func
 
     return decorator

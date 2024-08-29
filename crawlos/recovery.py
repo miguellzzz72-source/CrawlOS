@@ -5,13 +5,14 @@ import traceback
 from typing import TYPE_CHECKING, Any, List
 
 from crawlos.context import SetWorkflowRecovery
+from crawlos.core import _execute_workflow_uuid
 from crawlos.error import CRAWLOSWorkflowFunctionNotFoundError
 
 if TYPE_CHECKING:
     from crawlos.crawlos import CRAWLOS, WorkflowHandle
 
 
-def startup_recovery_thread(crawlos: "CRAWLOS", workflow_ids: List[str]) -> None:
+def _startup_recovery_thread(crawlos: "CRAWLOS", workflow_ids: List[str]) -> None:
     """
     A background thread that attempts to recover local pending workflows on startup.
     """
@@ -21,7 +22,7 @@ def startup_recovery_thread(crawlos: "CRAWLOS", workflow_ids: List[str]) -> None
         try:
             for workflowID in list(workflow_ids):
                 with SetWorkflowRecovery():
-                    crawlos.execute_workflow_uuid(workflowID)
+                    _execute_workflow_uuid(crawlos, workflowID)
                 workflow_ids.remove(workflowID)
         except CRAWLOSWorkflowFunctionNotFoundError:
             time.sleep(1)
@@ -32,7 +33,7 @@ def startup_recovery_thread(crawlos: "CRAWLOS", workflow_ids: List[str]) -> None
             raise e
 
 
-def recover_pending_workflows(
+def _recover_pending_workflows(
     crawlos: "CRAWLOS", executor_ids: List[str] = ["local"]
 ) -> List["WorkflowHandle[Any]"]:
     workflow_handles: List["WorkflowHandle[Any]"] = []
@@ -47,7 +48,7 @@ def recover_pending_workflows(
 
         for workflowID in workflow_ids:
             with SetWorkflowRecovery():
-                handle = crawlos.execute_workflow_uuid(workflowID)
+                handle = _execute_workflow_uuid(crawlos, workflowID)
             workflow_handles.append(handle)
 
     crawlos.logger.info("Recovered pending workflows")

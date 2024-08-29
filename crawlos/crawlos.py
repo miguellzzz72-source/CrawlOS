@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import atexit
 import os
 import sys
 import threading
@@ -15,6 +16,7 @@ from typing import (
     Literal,
     Optional,
     Protocol,
+    Tuple,
     Type,
     TypeVar,
 )
@@ -31,11 +33,12 @@ from crawlos.core import (
     _set_event,
     _start_workflow,
     _transaction,
+    _workflow,
     _workflow_wrapper,
     _WorkflowHandlePolling,
 )
 from crawlos.decorators import classproperty
-from crawlos.recovery import recover_pending_workflows, startup_recovery_thread
+from crawlos.recovery import _recover_pending_workflows, _startup_recovery_thread
 from crawlos.registrations import (
     CRAWLOSClassInfo,
     get_or_create_class_info,
@@ -64,7 +67,7 @@ from crawlos.context import (
     assert_current_crawlos_context,
     get_local_crawlos_context,
 )
-from crawlos.error import CRAWLOSNonExistentWorkflowError
+from crawlos.error import CRAWLOSException, CRAWLOSNonExistentWorkflowError
 
 from .application_database import ApplicationDatabase
 from .crawlos_config import ConfigFile, load_config, set_env_vars
@@ -79,6 +82,8 @@ F = TypeVar("F", bound=Callable[..., Any])
 
 P = ParamSpec("P")  # A generic type for workflow parameters
 R = TypeVar("R", covariant=True)  # A generic type for workflow return values
+
+T = TypeVar("T")
 
 
 class CRAWLOSCallProtocol(Protocol[P, R]):
@@ -97,11 +102,128 @@ IsolationLevel = Literal[
     "READ COMMITTED",
 ]
 
+_crawlos_global_instance: Optional[CRAWLOS] = None
+_crawlos_global_registry: Optional[_CRAWLOSRegistry] = None
+
+
+def _get_crawlos_instance() -> CRAWLOS:
+    global _crawlos_global_instance
+    if _crawlos_global_instance is not None:
+        return _crawlos_global_instance
+    raise CRAWLOSException("No CRAWLOS was created yet")
+
+
+def _get_or_create_crawlos_registry() -> _CRAWLOSRegistry:
+    # Currently get / init the global registry
+    global _crawlos_global_registry
+    if _crawlos_global_registry is None:
+        _crawlos_global_registry = _CRAWLOSRegistry()
+    return _crawlos_global_registry
+
+
+_RegisteredJob = Tuple[
+    threading.Event, Callable[..., Any], Tuple[Any, ...], dict[str, Any]
+]
+
+
+class _CRAWLOSRegistry:
+    def __init__(self) -> None:
+        self.workflow_info_map: dict[str, Workflow[..., Any]] = {}
+        self.class_info_map: dict[str, type] = {}
+        self.instance_info_map: dict[str, object] = {}
+        self.pollers: list[_RegisteredJob] = []
+        self.crawlos: Optional[CRAWLOS] = None
+
+    def register_wf_function(self, name: str, wrapped_func: F) -> None:
+        self.workflow_info_map[name] = wrapped_func
+
+    def register_class(self, cls: type, ci: CRAWLOSClassInfo) -> None:
+        class_name = cls.__name__
+        if class_name in self.class_info_map:
+            if self.class_info_map[class_name] is not cls:
+                raise Exception(f"Duplicate type registration for class '{class_name}'")
+        else:
+            self.class_info_map[class_name] = cls
+
+    def create_class_info(self, cls: Type[T]) -> Type[T]:
+        ci = get_or_create_class_info(cls)
+        self.register_class(cls, ci)
+        return cls
+
+    def register_poller(
+        self, evt: threading.Event, func: Callable[..., Any], *args: Any, **kwargs: Any
+    ) -> None:
+        if self.crawlos and self.crawlos._launched:
+            self.crawlos.stop_events.append(evt)
+            self.crawlos.executor.submit(func, *args, **kwargs)
+        else:
+            self.pollers.append((evt, func, args, kwargs))
+
+    def register_instance(self, inst: object) -> None:
+        config_name = getattr(inst, "config_name")
+        class_name = inst.__class__.__name__
+        fn = f"{class_name}/{config_name}"
+        if fn in self.instance_info_map:
+            if self.instance_info_map[fn] is not inst:
+                raise Exception(
+                    f"Duplicate instance registration for class '{class_name}' instance '{config_name}'"
+                )
+        else:
+            self.instance_info_map[fn] = inst
+
 
 class CRAWLOS:
+    ### Lifecycles ###
+    # We provide a singleton, created / accessed as `CRAWLOS(args)`
+    #  Access to the the singleton, or current context, via `CRAWLOS.<thing>`
+    #
+    # If a CRAWLOS decorator is used before there is a CRAWLOS, the information gets
+    #  put in _crawlos_global_registry.  When the CRAWLOS is finally created, it will
+    #  get picked up.  Information can be added later.
+    #
+    # If an application wants to control lifecycle of CRAWLOS via singleton:
+    #  Create CRAWLOS with `CRAWLOS()`
+    #   Use CRAWLOS or the instance returned from CRAWLOS()
+    #  CRAWLOS.destroy() to get rid of it so that CRAWLOS() returns a new one
+
+    def __new__(
+        cls: Type[CRAWLOS],
+        fastapi: Optional["FastAPI"] = None,
+        config: Optional[ConfigFile] = None,
+        launch: bool = True,
+    ) -> CRAWLOS:
+        global _crawlos_global_instance
+        if _crawlos_global_instance is None:
+            _crawlos_global_instance = super().__new__(cls)
+            _crawlos_global_instance.__init__(fastapi=fastapi, config=config, launch=launch)  # type: ignore
+        else:
+            if (_crawlos_global_instance.config is not config) or (
+                _crawlos_global_instance.fastapi is not fastapi
+            ):
+                raise CRAWLOSException(
+                    f"CRAWLOS Initialized multiple times with conflicting configuration / fastapi information"
+                )
+        return _crawlos_global_instance
+
+    @classmethod
+    def destroy(cls) -> None:
+        global _crawlos_global_instance
+        global _crawlos_global_registry
+        if _crawlos_global_instance is not None:
+            _crawlos_global_instance._destroy()
+        _crawlos_global_instance = None
+        _crawlos_global_registry = None
+
     def __init__(
-        self, fastapi: Optional["FastAPI"] = None, config: Optional[ConfigFile] = None
+        self,
+        fastapi: Optional["FastAPI"] = None,
+        config: Optional[ConfigFile] = None,
+        launch: bool = True,
     ) -> None:
+        if hasattr(self, "_initialized") and self._initialized:
+            return
+
+        self._initialized: bool = True
         init_logger()
         if config is None:
             config = load_config()
@@ -109,25 +231,22 @@ class CRAWLOS:
         set_env_vars(config)
         crawlos_tracer.config(config)
         crawlos_logger.info("Initializing CRAWLOS")
-        self.config = config
-        self.sys_db = SystemDatabase(config)
-        self.app_db = ApplicationDatabase(config)
-        self.workflow_info_map: dict[str, Workflow[..., Any]] = {}
-        self.class_info_map: dict[str, type] = {}
-        self.instance_info_map: dict[str, object] = {}
-        self.executor = ThreadPoolExecutor(max_workers=64)
-        self.admin_server = AdminServer(crawlos=self)
+        self.config: ConfigFile = config
+        self._launched = False
+        self._sys_db: Optional[SystemDatabase] = None
+        self._app_db: Optional[ApplicationDatabase] = None
+        self._registry = _get_or_create_crawlos_registry()
+        self._registry.crawlos = self
+        self._admin_server: Optional[AdminServer] = None
         self.stop_events: List[threading.Event] = []
-        if fastapi is not None:
+        self.fastapi = fastapi
+        self._executor: Optional[ThreadPoolExecutor] = None
+        if self.fastapi is not None:
             from crawlos.fastapi import setup_fastapi_middleware
 
-            setup_fastapi_middleware(fastapi)
-        if not os.environ.get("CRAWLOS__VMID"):
-            workflow_ids = self.sys_db.get_pending_workflows("local")
-            self.executor.submit(startup_recovery_thread, self, workflow_ids)
-
-        # Listen to notifications
-        self.executor.submit(self.sys_db._notification_listener)
+            setup_fastapi_middleware(self.fastapi)
+            self.fastapi.on_event("startup")(self.launch)
+            launch = False
 
         # Register send_stub as a workflow
         def send_temp_workflow(
@@ -135,58 +254,157 @@ class CRAWLOS:
         ) -> None:
             self.send(destination_uuid, message, topic)
 
-        temp_send_wf = _workflow_wrapper(self, send_temp_workflow)
+        temp_send_wf = _workflow_wrapper(self._registry, send_temp_workflow)
         set_crawlos_func_name(send_temp_workflow, TEMP_SEND_WF_NAME)
-        self._register_wf_function(TEMP_SEND_WF_NAME, temp_send_wf)
+        self._registry.register_wf_function(TEMP_SEND_WF_NAME, temp_send_wf)
+
+        if launch:
+            self.launch()
+
+    @property
+    def executor(self) -> ThreadPoolExecutor:
+        if self._executor is None:
+            raise CRAWLOSException("Executor accessed before CRAWLOS was launched")
+        rv: ThreadPoolExecutor = self._executor
+        return rv
+
+    @property
+    def sys_db(self) -> SystemDatabase:
+        if self._sys_db is None:
+            raise CRAWLOSException("System database accessed before CRAWLOS was launched")
+        rv: SystemDatabase = self._sys_db
+        return rv
+
+    @property
+    def app_db(self) -> ApplicationDatabase:
+        if self._app_db is None:
+            raise CRAWLOSException(
+                "Application database accessed before CRAWLOS was launched"
+            )
+        rv: ApplicationDatabase = self._app_db
+        return rv
+
+    @property
+    def admin_server(self) -> AdminServer:
+        if self._admin_server is None:
+            raise CRAWLOSException("Admin server accessed before CRAWLOS was launched")
+        rv: AdminServer = self._admin_server
+        return rv
+
+    def launch(self) -> None:
+        if self._launched:
+            crawlos_logger.warning(f"CRAWLOS was already launched")
+            return
+        self._launched = True
+        self._executor = ThreadPoolExecutor(max_workers=64)
+        self._sys_db = SystemDatabase(self.config)
+        self._app_db = ApplicationDatabase(self.config)
+        self._admin_server = AdminServer(crawlos=self)
+
+        if not os.environ.get("CRAWLOS__VMID"):
+            workflow_ids = self.sys_db.get_pending_workflows("local")
+            self.executor.submit(_startup_recovery_thread, self, workflow_ids)
+
+        # Listen to notifications
+        self.executor.submit(self.sys_db._notification_listener)
+
+        # Grab any pollers that were deferred and start them
+        for evt, func, args, kwargs in self._registry.pollers:
+            self.stop_events.append(evt)
+            self.executor.submit(func, *args, **kwargs)
+        self._registry.pollers = []
+
         crawlos_logger.info("CRAWLOS initialized")
         for handler in crawlos_logger.handlers:
             handler.flush()
 
-    def destroy(self) -> None:
+    def _destroy(self) -> None:
+        self._initialized = False
         for event in self.stop_events:
             event.set()
-        self.sys_db.destroy()
-        self.app_db.destroy()
-        self.admin_server.stop()
-        self.executor.shutdown(cancel_futures=True)
+        if self._sys_db is not None:
+            self._sys_db.destroy()
+            self._sys_db = None
+        if self._app_db is not None:
+            self._app_db.destroy()
+            self._app_db = None
+        if self._admin_server is not None:
+            self._admin_server.stop()
+            self._admin_server = None
+        # CB - This needs work, some things ought to stop before DBs are tossed out,
+        #  on the other hand it hangs to move it
+        if self._executor is not None:
+            self._executor.shutdown(cancel_futures=True)
+            self._executor = None
 
-    def _register_wf_function(self, name: str, wrapped_func: F) -> None:
-        self.workflow_info_map[name] = wrapped_func
+    @classmethod
+    def register_instance(cls, inst: object) -> None:
+        return _get_or_create_crawlos_registry().register_instance(inst)
 
-    def _workflow_decorator(self, func: F) -> F:
-        wrapped_func = _workflow_wrapper(self, func)
-        self._register_wf_function(func.__qualname__, wrapped_func)
-        return wrapped_func
+    # Decorators for CRAWLOS functionality
+    @classmethod
+    def workflow(cls) -> Callable[[F], F]:
+        return _workflow(_get_or_create_crawlos_registry())
 
-    def workflow(self) -> Callable[[F], F]:
-        return self._workflow_decorator
+    @classmethod
+    def transaction(
+        cls, isolation_level: IsolationLevel = "SERIALIZABLE"
+    ) -> Callable[[F], F]:
+        return _transaction(_get_or_create_crawlos_registry(), isolation_level)
 
+    # Mirror the CommunicatorConfig from TS. However, we disable retries by default.
+    @classmethod
+    def communicator(
+        cls,
+        *,
+        retries_allowed: bool = False,
+        interval_seconds: float = 1.0,
+        max_attempts: int = 3,
+        backoff_rate: float = 2.0,
+    ) -> Callable[[F], F]:
+        return _communicator(
+            _get_or_create_crawlos_registry(),
+            retries_allowed=retries_allowed,
+            interval_seconds=interval_seconds,
+            max_attempts=max_attempts,
+            backoff_rate=backoff_rate,
+        )
+
+    @classmethod
+    def crawlos_class(cls) -> Callable[[Type[T]], Type[T]]:
+        return _get_or_create_crawlos_registry().create_class_info
+
+    @classmethod
+    def default_required_roles(cls, roles: List[str]) -> Callable[[Type[T]], Type[T]]:
+        return default_required_roles(_get_or_create_crawlos_registry(), roles)
+
+    @classmethod
+    def required_roles(cls, roles: List[str]) -> Callable[[F], F]:
+        return required_roles(roles)
+
+    @classmethod
+    def scheduled(cls, cron: str) -> Callable[[ScheduledWorkflow], ScheduledWorkflow]:
+        return scheduled(_get_or_create_crawlos_registry(), cron)
+
+    @classmethod
     def start_workflow(
-        self,
+        cls,
         func: Workflow[P, R],
         *args: P.args,
         **kwargs: P.kwargs,
     ) -> WorkflowHandle[R]:
-        return _start_workflow(self, func, *args, **kwargs)
+        return _start_workflow(_get_crawlos_instance(), func, *args, **kwargs)
 
-    def retrieve_workflow(
-        self, workflow_uuid: str, existing_workflow: bool = True
-    ) -> WorkflowHandle[R]:
-        if existing_workflow:
-            stat = self.get_workflow_status(workflow_uuid)
-            if stat is None:
-                raise CRAWLOSNonExistentWorkflowError(workflow_uuid)
-        return _WorkflowHandlePolling(workflow_uuid, self)
-
-    def get_workflow_status(self, workflow_uuid: str) -> Optional[WorkflowStatus]:
+    @classmethod
+    def get_workflow_status(cls, workflow_uuid: str) -> Optional[WorkflowStatus]:
         ctx = get_local_crawlos_context()
         if ctx and ctx.is_within_workflow():
             ctx.function_id += 1
-            stat = self.sys_db.get_workflow_status_within_wf(
+            stat = _get_crawlos_instance().sys_db.get_workflow_status_within_wf(
                 workflow_uuid, ctx.workflow_uuid, ctx.function_id
             )
         else:
-            stat = self.sys_db.get_workflow_status(workflow_uuid)
+            stat = _get_crawlos_instance().sys_db.get_workflow_status(workflow_uuid)
         if stat is None:
             return None
 
@@ -202,105 +420,64 @@ class CRAWLOS:
             authenticatedRoles=None,
         )
 
-    def transaction(
-        self, isolation_level: IsolationLevel = "SERIALIZABLE"
-    ) -> Callable[[F], F]:
-        return _transaction(self, isolation_level)
+    @classmethod
+    def retrieve_workflow(
+        cls, workflow_uuid: str, existing_workflow: bool = True
+    ) -> WorkflowHandle[R]:
+        crawlos = _get_crawlos_instance()
+        if existing_workflow:
+            stat = crawlos.get_workflow_status(workflow_uuid)
+            if stat is None:
+                raise CRAWLOSNonExistentWorkflowError(workflow_uuid)
+        return _WorkflowHandlePolling(workflow_uuid, crawlos)
 
-    # Mirror the CommunicatorConfig from TS. However, we disable retries by default.
-    def communicator(
-        self,
-        *,
-        retries_allowed: bool = False,
-        interval_seconds: float = 1.0,
-        max_attempts: int = 3,
-        backoff_rate: float = 2.0,
-    ) -> Callable[[F], F]:
-        return _communicator(
-            self,
-            retries_allowed=retries_allowed,
-            interval_seconds=interval_seconds,
-            max_attempts=max_attempts,
-            backoff_rate=backoff_rate,
-        )
-
-    def register_instance(self, inst: object) -> None:
-        config_name = getattr(inst, "config_name")
-        class_name = inst.__class__.__name__
-        fn = f"{class_name}/{config_name}"
-        if fn in self.instance_info_map:
-            if self.instance_info_map[fn] is not inst:
-                raise Exception(
-                    f"Duplicate instance registration for class '{class_name}' instance '{config_name}'"
-                )
-        else:
-            self.instance_info_map[fn] = inst
-
-    def register_class(self, cls: type, ci: CRAWLOSClassInfo) -> None:
-        class_name = cls.__name__
-        if class_name in self.class_info_map:
-            if self.class_info_map[class_name] is not cls:
-                raise Exception(f"Duplicate type registration for class '{class_name}'")
-        else:
-            self.class_info_map[class_name] = cls
-
-    def crawlos_class(self) -> Callable[[Type[Any]], Type[Any]]:
-        def create_class_info(cls: Type[Any]) -> Type[Any]:
-            ci = get_or_create_class_info(cls)
-            self.register_class(cls, ci)
-            return cls
-
-        return create_class_info
-
-    def default_required_roles(
-        self, roles: List[str]
-    ) -> Callable[[Type[Any]], Type[Any]]:
-        return default_required_roles(self, roles)
-
-    def required_roles(self, roles: List[str]) -> Callable[[F], F]:
-        return required_roles(roles)
-
-    def scheduled(self, cron: str) -> Callable[[ScheduledWorkflow], ScheduledWorkflow]:
-        return scheduled(self, cron)
-
+    @classmethod
     def send(
-        self, destination_uuid: str, message: Any, topic: Optional[str] = None
+        cls, destination_uuid: str, message: Any, topic: Optional[str] = None
     ) -> None:
-        return _send(self, destination_uuid, message, topic)
+        return _send(_get_crawlos_instance(), destination_uuid, message, topic)
 
-    def recv(self, topic: Optional[str] = None, timeout_seconds: float = 60) -> Any:
-        return _recv(self, topic, timeout_seconds)
+    @classmethod
+    def recv(cls, topic: Optional[str] = None, timeout_seconds: float = 60) -> Any:
+        return _recv(_get_crawlos_instance(), topic, timeout_seconds)
 
-    def sleep(self, seconds: float) -> None:
+    @classmethod
+    def sleep(cls, seconds: float) -> None:
         attributes: TracedAttributes = {
             "name": "sleep",
         }
         if seconds <= 0:
             return
         with EnterCRAWLOSCommunicator(attributes) as ctx:
-            self.sys_db.sleep(ctx.workflow_uuid, ctx.curr_comm_function_id, seconds)
+            _get_crawlos_instance().sys_db.sleep(
+                ctx.workflow_uuid, ctx.curr_comm_function_id, seconds
+            )
 
-    def set_event(self, key: str, value: Any) -> None:
-        return _set_event(self, key, value)
+    @classmethod
+    def set_event(cls, key: str, value: Any) -> None:
+        return _set_event(_get_crawlos_instance(), key, value)
 
+    @classmethod
     def get_event(
-        self, workflow_uuid: str, key: str, timeout_seconds: float = 60
+        cls, workflow_uuid: str, key: str, timeout_seconds: float = 60
     ) -> Any:
-        return _get_event(self, workflow_uuid, key, timeout_seconds)
+        return _get_event(_get_crawlos_instance(), workflow_uuid, key, timeout_seconds)
 
-    def execute_workflow_uuid(self, workflow_uuid: str) -> WorkflowHandle[Any]:
+    @classmethod
+    def execute_workflow_uuid(cls, workflow_uuid: str) -> WorkflowHandle[Any]:
         """
         This function is used to execute a workflow by a UUID for recovery.
         """
-        return _execute_workflow_uuid(self, workflow_uuid)
+        return _execute_workflow_uuid(_get_crawlos_instance(), workflow_uuid)
 
+    @classmethod
     def recover_pending_workflows(
-        self, executor_ids: List[str] = ["local"]
+        cls, executor_ids: List[str] = ["local"]
     ) -> List[WorkflowHandle[Any]]:
         """
         Find all PENDING workflows and execute them.
         """
-        return recover_pending_workflows(self, executor_ids)
+        return _recover_pending_workflows(_get_crawlos_instance(), executor_ids)
 
     @classproperty
     def logger(cls) -> Logger:
@@ -367,7 +544,35 @@ class WorkflowHandle(Generic[R], Protocol):
 
 
 class CRAWLOSConfiguredInstance:
-    def __init__(self, config_name: str, crawlos: Optional[CRAWLOS]) -> None:
+    def __init__(self, config_name: str, crawlos: Optional[CRAWLOS] = None) -> None:
         self.config_name = config_name
         if crawlos is not None:
-            crawlos.register_instance(self)
+            assert isinstance(crawlos, CRAWLOS)
+            crawlos._registry.register_instance(self)
+        else:
+            CRAWLOS.register_instance(self)
+
+
+# Apps that import CRAWLOS probably don't exit.  If they do, let's see if
+#   it looks like startup was abandoned or a call was forgotten...
+def log_exit_info() -> None:
+    if _crawlos_global_registry is None:
+        print("CRAWLOS exiting with no CRAWLOS in existence")
+        crawlos_logger.info("CRAWLOS exiting with no CRAWLOS in existence")
+        return
+    if _crawlos_global_instance is None:
+        print("CRAWLOS exiting; functions were registered but CRAWLOS() was not called")
+        crawlos_logger.warning(
+            "CRAWLOS exiting; functions were registered but CRAWLOS() was not called"
+        )
+        return
+    if not _crawlos_global_instance._launched:
+        print("CRAWLOS exiting; CRAWLOS exists but launch() was not called")
+        crawlos_logger.warning("CRAWLOS exiting; CRAWLOS exists but launch() was not called")
+        return
+    print("CRAWLOS exiting; CRAWLOS has been run.")
+    crawlos_logger.info("CRAWLOS exiting; CRAWLOS has been run.")
+
+
+# Register the exit hook
+atexit.register(log_exit_info)

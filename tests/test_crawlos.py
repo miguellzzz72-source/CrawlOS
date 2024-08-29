@@ -17,6 +17,7 @@ from crawlos import CRAWLOS, ConfigFile, SetWorkflowUUID, WorkflowHandle, Workfl
 from crawlos.context import assert_current_crawlos_context, get_local_crawlos_context
 from crawlos.error import CRAWLOSCommunicatorMaxRetriesExceededError
 from crawlos.system_database import GetWorkflowsInput
+from tests.conftest import default_config
 
 
 def test_simple_workflow(crawlos: CRAWLOS) -> None:
@@ -24,7 +25,7 @@ def test_simple_workflow(crawlos: CRAWLOS) -> None:
     wf_counter: int = 0
     comm_counter: int = 0
 
-    @crawlos.workflow()
+    @CRAWLOS.workflow()
     def test_workflow(var: str, var2: str) -> str:
         nonlocal wf_counter
         wf_counter += 1
@@ -33,7 +34,7 @@ def test_simple_workflow(crawlos: CRAWLOS) -> None:
         CRAWLOS.logger.info("I'm test_workflow")
         return res + res2
 
-    @crawlos.transaction(isolation_level="REPEATABLE READ")
+    @CRAWLOS.transaction(isolation_level="REPEATABLE READ")
     def test_transaction(var2: str) -> str:
         rows = CRAWLOS.sql_session.execute(sa.text("SELECT 1")).fetchall()
         nonlocal txn_counter
@@ -41,7 +42,7 @@ def test_simple_workflow(crawlos: CRAWLOS) -> None:
         CRAWLOS.logger.info("I'm test_transaction")
         return var2 + str(rows[0][0])
 
-    @crawlos.communicator()
+    @CRAWLOS.communicator()
     def test_communicator(var: str) -> str:
         nonlocal comm_counter
         comm_counter += 1
@@ -60,7 +61,7 @@ def test_simple_workflow(crawlos: CRAWLOS) -> None:
     assert comm_counter == 2  # Only increment once
 
     # Test we can execute the workflow by uuid
-    handle = crawlos.execute_workflow_uuid(wfuuid)
+    handle = CRAWLOS.execute_workflow_uuid(wfuuid)
     assert handle.get_result() == "alice1alice"
     assert wf_counter == 4
 
@@ -70,7 +71,7 @@ def test_child_workflow(crawlos: CRAWLOS) -> None:
     wf_counter: int = 0
     comm_counter: int = 0
 
-    @crawlos.transaction()
+    @CRAWLOS.transaction()
     def test_transaction(var2: str) -> str:
         rows = CRAWLOS.sql_session.execute(sa.text("SELECT 1")).fetchall()
         nonlocal txn_counter
@@ -78,14 +79,14 @@ def test_child_workflow(crawlos: CRAWLOS) -> None:
         CRAWLOS.logger.info("I'm test_transaction")
         return var2 + str(rows[0][0])
 
-    @crawlos.communicator()
+    @CRAWLOS.communicator()
     def test_communicator(var: str) -> str:
         nonlocal comm_counter
         comm_counter += 1
         CRAWLOS.logger.info("I'm test_communicator")
         return var
 
-    @crawlos.workflow()
+    @CRAWLOS.workflow()
     def test_workflow(var: str, var2: str) -> str:
         CRAWLOS.logger.info("I'm test_workflow")
         if len(CRAWLOS.parent_workflow_id):
@@ -98,7 +99,7 @@ def test_child_workflow(crawlos: CRAWLOS) -> None:
         res2 = test_communicator(var)
         return res + res2
 
-    @crawlos.workflow()
+    @CRAWLOS.workflow()
     def test_workflow_child() -> str:
         nonlocal wf_counter
         wf_counter += 1
@@ -108,7 +109,7 @@ def test_child_workflow(crawlos: CRAWLOS) -> None:
     wf_ac_counter: int = 0
     txn_ac_counter: int = 0
 
-    @crawlos.workflow()
+    @CRAWLOS.workflow()
     def test_workflow_children() -> str:
         nonlocal wf_counter
         wf_counter += 1
@@ -119,21 +120,21 @@ def test_child_workflow(crawlos: CRAWLOS) -> None:
         res3 = wfh2.get_result()
         return res1 + res2 + res3
 
-    @crawlos.transaction()
+    @CRAWLOS.transaction()
     def test_transaction_ac(var2: str) -> str:
         rows = CRAWLOS.sql_session.execute(sa.text("SELECT 1")).fetchall()
         nonlocal txn_ac_counter
         txn_ac_counter += 1
         return var2 + str(rows[0][0])
 
-    @crawlos.workflow()
+    @CRAWLOS.workflow()
     def test_workflow_ac(var: str, var2: str) -> str:
         CRAWLOS.logger.info("I'm test_workflow assigned child id")
         assert CRAWLOS.workflow_id == "run_me_just_once"
         res = test_transaction_ac(var2)
         return var + res
 
-    @crawlos.workflow()
+    @CRAWLOS.workflow()
     def test_workflow_assignchild() -> str:
         nonlocal wf_ac_counter
         wf_ac_counter += 1
@@ -160,19 +161,19 @@ def test_exception_workflow(crawlos: CRAWLOS) -> None:
     wf_counter: int = 0
     comm_counter: int = 0
 
-    @crawlos.transaction()
+    @CRAWLOS.transaction()
     def exception_transaction(var: str) -> str:
         nonlocal txn_counter
         txn_counter += 1
         raise Exception(var)
 
-    @crawlos.communicator()
+    @CRAWLOS.communicator()
     def exception_communicator(var: str) -> str:
         nonlocal comm_counter
         comm_counter += 1
         raise Exception(var)
 
-    @crawlos.workflow()
+    @CRAWLOS.workflow()
     def exception_workflow() -> None:
         nonlocal wf_counter
         wf_counter += 1
@@ -211,7 +212,7 @@ def test_exception_workflow(crawlos: CRAWLOS) -> None:
     assert comm_counter == 2  # Only increment once
 
     # Test we can execute the workflow by uuid, shouldn't throw errors
-    handle = crawlos.execute_workflow_uuid(wfuuid)
+    handle = CRAWLOS.execute_workflow_uuid(wfuuid)
     with pytest.raises(Exception) as exc_info:
         handle.get_result()
     assert "test error" == str(exc_info.value)
@@ -226,20 +227,20 @@ def test_temp_workflow(crawlos: CRAWLOS) -> None:
     gwi: GetWorkflowsInput = GetWorkflowsInput()
     gwi.start_time = cur_time
 
-    @crawlos.transaction(isolation_level="READ COMMITTED")
+    @CRAWLOS.transaction(isolation_level="READ COMMITTED")
     def test_transaction(var2: str) -> str:
         rows = CRAWLOS.sql_session.execute(sa.text("SELECT 1")).fetchall()
         nonlocal txn_counter
         txn_counter += 1
         return var2 + str(rows[0][0])
 
-    @crawlos.communicator()
+    @CRAWLOS.communicator()
     def test_communicator(var: str) -> str:
         nonlocal comm_counter
         comm_counter += 1
         return var
 
-    @crawlos.communicator()
+    @CRAWLOS.communicator()
     def call_communicator(var: str) -> str:
         return test_communicator(var)
 
@@ -278,19 +279,19 @@ def test_temp_workflow_errors(crawlos: CRAWLOS) -> None:
     gwi: GetWorkflowsInput = GetWorkflowsInput()
     gwi.start_time = cur_time
 
-    @crawlos.transaction()
+    @CRAWLOS.transaction()
     def test_transaction(var2: str) -> str:
         nonlocal txn_counter
         txn_counter += 1
         raise Exception(var2)
 
-    @crawlos.communicator()
+    @CRAWLOS.communicator()
     def test_communicator(var: str) -> str:
         nonlocal comm_counter
         comm_counter += 1
         raise Exception(var)
 
-    @crawlos.communicator(retries_allowed=True)
+    @CRAWLOS.communicator(retries_allowed=True)
     def test_retried_communicator(var: str) -> str:
         nonlocal retried_comm_counter
         retried_comm_counter += 1
@@ -316,14 +317,14 @@ def test_recovery_workflow(crawlos: CRAWLOS) -> None:
     txn_counter: int = 0
     wf_counter: int = 0
 
-    @crawlos.workflow()
+    @CRAWLOS.workflow()
     def test_workflow(var: str, var2: str) -> str:
         nonlocal wf_counter
         wf_counter += 1
         res = test_transaction(var2)
         return res + var
 
-    @crawlos.transaction()
+    @CRAWLOS.transaction()
     def test_transaction(var2: str) -> str:
         rows = CRAWLOS.sql_session.execute(sa.text("SELECT 1")).fetchall()
         nonlocal txn_counter
@@ -353,7 +354,7 @@ def test_recovery_workflow(crawlos: CRAWLOS) -> None:
     )
 
     # Recovery should execute the workflow again but skip the transaction
-    workflow_handles = crawlos.recover_pending_workflows()
+    workflow_handles = CRAWLOS.recover_pending_workflows()
     assert len(workflow_handles) == 1
     assert workflow_handles[0].get_result() == "bob1bob"
     assert wf_counter == 2
@@ -368,7 +369,7 @@ def test_recovery_workflow(crawlos: CRAWLOS) -> None:
 def test_recovery_temp_workflow(crawlos: CRAWLOS) -> None:
     txn_counter: int = 0
 
-    @crawlos.transaction()
+    @CRAWLOS.transaction()
     def test_transaction(var2: str) -> str:
         rows = CRAWLOS.sql_session.execute(sa.text("SELECT 1")).fetchall()
         nonlocal txn_counter
@@ -411,7 +412,7 @@ def test_recovery_temp_workflow(crawlos: CRAWLOS) -> None:
     )
 
     # Recovery should execute the workflow again but skip the transaction
-    workflow_handles = crawlos.recover_pending_workflows()
+    workflow_handles = CRAWLOS.recover_pending_workflows()
     assert len(workflow_handles) == 1
     assert workflow_handles[0].get_result() == "bob1"
 
@@ -431,7 +432,7 @@ def test_recovery_thread(config: ConfigFile, crawlos: CRAWLOS) -> None:
     wf_counter: int = 0
     test_var = "crawlos"
 
-    @crawlos.workflow()
+    @CRAWLOS.workflow()
     def test_workflow(var: str) -> str:
         nonlocal wf_counter
         if var == test_var:
@@ -460,15 +461,17 @@ def test_recovery_thread(config: ConfigFile, crawlos: CRAWLOS) -> None:
         }
     )
 
-    crawlos.destroy()
-    crawlos.__init__(config=config)  # type: ignore
+    crawlos._destroy()  # Unusual pattern - reusing the memory
+    crawlos.__init__(config=config, launch=False)  # type: ignore
 
-    @crawlos.workflow()  # type: ignore
+    @CRAWLOS.workflow()  # type: ignore
     def test_workflow(var: str) -> str:
         nonlocal wf_counter
         if var == test_var:
             wf_counter += 1
         return var
+
+    crawlos.launch()  # Usually the framework does this but we destroyed it above
 
     # Upon re-initialization, the background thread should recover the workflow safely.
     max_retries = 5
@@ -486,14 +489,14 @@ def test_start_workflow(crawlos: CRAWLOS) -> None:
     txn_counter: int = 0
     wf_counter: int = 0
 
-    @crawlos.workflow()
+    @CRAWLOS.workflow()
     def test_workflow(var: str, var2: str) -> str:
         nonlocal wf_counter
         wf_counter += 1
         res = test_transaction(var2)
         return res + var
 
-    @crawlos.transaction()
+    @CRAWLOS.transaction()
     def test_transaction(var2: str) -> str:
         rows = CRAWLOS.sql_session.execute(sa.text("SELECT 1")).fetchall()
         nonlocal txn_counter
@@ -520,12 +523,12 @@ def test_start_workflow(crawlos: CRAWLOS) -> None:
 
 
 def test_retrieve_workflow(crawlos: CRAWLOS) -> None:
-    @crawlos.workflow()
+    @CRAWLOS.workflow()
     def test_sleep_workflow(secs: float) -> str:
         crawlos.sleep(secs)
         return CRAWLOS.workflow_id
 
-    @crawlos.workflow()
+    @CRAWLOS.workflow()
     def test_sleep_workthrow(secs: float) -> str:
         crawlos.sleep(secs)
         raise Exception("Wake Up!")
@@ -581,12 +584,12 @@ def test_retrieve_workflow(crawlos: CRAWLOS) -> None:
 
 
 def test_retrieve_workflow_in_workflow(crawlos: CRAWLOS) -> None:
-    @crawlos.workflow()
+    @CRAWLOS.workflow()
     def test_sleep_workflow(secs: float) -> str:
         crawlos.sleep(secs)
         return CRAWLOS.workflow_id
 
-    @crawlos.workflow()
+    @CRAWLOS.workflow()
     def test_workflow_status_a() -> str:
         with SetWorkflowUUID("run_this_once_a"):
             crawlos.start_workflow(test_sleep_workflow, 1.5)
@@ -598,7 +601,7 @@ def test_retrieve_workflow_in_workflow(crawlos: CRAWLOS) -> None:
         assert fstat2
         return fstat1.status + fres + fstat2.status
 
-    @crawlos.workflow()
+    @CRAWLOS.workflow()
     def test_workflow_status_b() -> str:
         assert CRAWLOS.workflow_id == "parent_b"
         with SetWorkflowUUID("run_this_once_b"):
@@ -637,10 +640,13 @@ def test_retrieve_workflow_in_workflow(crawlos: CRAWLOS) -> None:
     assert stat.recovery_attempts == 0
 
 
-def test_without_fastapi(crawlos: CRAWLOS) -> None:
+def test_without_fastapi() -> None:
     """
     Since CRAWLOS does not depend on FastAPI directly, verify CRAWLOS works in an environment without FastAPI.
     """
+    CRAWLOS.destroy()
+    config = default_config()
+
     # Unimport FastAPI
     for module_name in list(sys.modules.keys()):
         if module_name == "fastapi" or module_name.startswith("fastapi."):
@@ -667,15 +673,21 @@ def test_without_fastapi(crawlos: CRAWLOS) -> None:
     finally:
         sys.meta_path.remove(blocker)
 
-    @crawlos.workflow()
-    def test_workflow(var: str) -> str:
-        return var
+    crawlos = CRAWLOS(config=config)
 
-    assert test_workflow("bob") == "bob"
+    try:
+
+        @CRAWLOS.workflow()
+        def test_workflow(var: str) -> str:
+            return var
+
+        assert test_workflow("bob") == "bob"
+    finally:
+        CRAWLOS.destroy()
 
 
 def test_sleep(crawlos: CRAWLOS) -> None:
-    @crawlos.workflow()
+    @CRAWLOS.workflow()
     def test_sleep_workflow(secs: float) -> str:
         crawlos.sleep(secs)
         return CRAWLOS.workflow_id
@@ -695,7 +707,7 @@ def test_send_recv(crawlos: CRAWLOS) -> None:
     send_counter: int = 0
     recv_counter: int = 0
 
-    @crawlos.workflow()
+    @CRAWLOS.workflow()
     def test_send_workflow(dest_uuid: str, topic: str) -> str:
         crawlos.send(dest_uuid, "test1")
         crawlos.send(dest_uuid, "test2", topic=topic)
@@ -704,7 +716,7 @@ def test_send_recv(crawlos: CRAWLOS) -> None:
         send_counter += 1
         return dest_uuid
 
-    @crawlos.workflow()
+    @CRAWLOS.workflow()
     def test_recv_workflow(topic: str) -> str:
         msg1 = crawlos.recv(topic, timeout_seconds=10)
         msg2 = crawlos.recv(timeout_seconds=10)
@@ -713,12 +725,12 @@ def test_send_recv(crawlos: CRAWLOS) -> None:
         recv_counter += 1
         return "-".join([str(msg1), str(msg2), str(msg3)])
 
-    @crawlos.workflow()
+    @CRAWLOS.workflow()
     def test_recv_timeout(timeout_seconds: float) -> None:
         msg = crawlos.recv(timeout_seconds=timeout_seconds)
         assert msg is None
 
-    @crawlos.workflow()
+    @CRAWLOS.workflow()
     def test_send_none(dest_uuid: str) -> None:
         crawlos.send(dest_uuid, None)
 
@@ -796,7 +808,7 @@ def test_send_recv_temp_wf(crawlos: CRAWLOS) -> None:
     gwi: GetWorkflowsInput = GetWorkflowsInput()
     gwi.start_time = cur_time
 
-    @crawlos.workflow()
+    @CRAWLOS.workflow()
     def test_send_recv_workflow(topic: str) -> str:
         msg1 = crawlos.recv(topic, timeout_seconds=10)
         nonlocal recv_counter
@@ -826,13 +838,13 @@ def test_send_recv_temp_wf(crawlos: CRAWLOS) -> None:
 
 
 def test_set_get_events(crawlos: CRAWLOS) -> None:
-    @crawlos.workflow()
+    @CRAWLOS.workflow()
     def test_setevent_workflow() -> None:
         crawlos.set_event("key1", "value1")
         crawlos.set_event("key2", "value2")
         crawlos.set_event("key3", None)
 
-    @crawlos.workflow()
+    @CRAWLOS.workflow()
     def test_getevent_workflow(
         target_uuid: str, key: str, timeout_seconds: float = 10
     ) -> Optional[str]:

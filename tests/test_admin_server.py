@@ -57,7 +57,7 @@ def test_admin_recovery(crawlos: CRAWLOS) -> None:
     comm_counter: int = 0
     wf_counter: int = 0
 
-    @crawlos.workflow()
+    @CRAWLOS.workflow()
     def test_workflow(var: str, var2: str) -> str:
         CRAWLOS.logger.info("WFID: " + CRAWLOS.workflow_id)
         nonlocal wf_counter
@@ -65,7 +65,7 @@ def test_admin_recovery(crawlos: CRAWLOS) -> None:
         res = test_communicator(var2)
         return res + var
 
-    @crawlos.communicator()
+    @CRAWLOS.communicator()
     def test_communicator(var2: str) -> str:
         nonlocal comm_counter
         comm_counter += 1

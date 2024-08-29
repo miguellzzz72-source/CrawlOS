@@ -1,6 +1,7 @@
 import time
 from datetime import datetime
 
+# Private test API
 # Public API
 from crawlos import CRAWLOS
 
@@ -8,8 +9,8 @@ from crawlos import CRAWLOS
 def test_scheduled_workflow(crawlos: CRAWLOS) -> None:
     wf_counter: int = 0
 
-    @crawlos.scheduled("* * * * * *")
-    @crawlos.workflow()
+    @CRAWLOS.scheduled("* * * * * *")
+    @CRAWLOS.workflow()
     def test_workflow(scheduled: datetime, actual: datetime) -> None:
         nonlocal wf_counter
         wf_counter += 1
@@ -21,8 +22,8 @@ def test_scheduled_workflow(crawlos: CRAWLOS) -> None:
 def test_scheduled_workflow_exception(crawlos: CRAWLOS) -> None:
     wf_counter: int = 0
 
-    @crawlos.scheduled("* * * * * *")
-    @crawlos.workflow()
+    @CRAWLOS.scheduled("* * * * * *")
+    @CRAWLOS.workflow()
     def test_failing_workflow(scheduled: datetime, actual: datetime) -> None:
         nonlocal wf_counter
         wf_counter += 1
@@ -37,8 +38,8 @@ def test_scheduler_oaoo(crawlos: CRAWLOS) -> None:
     txn_counter: int = 0
     workflow_id: str = ""
 
-    @crawlos.scheduled("* * * * * *")
-    @crawlos.workflow()
+    @CRAWLOS.scheduled("* * * * * *")
+    @CRAWLOS.workflow()
     def test_workflow(scheduled: datetime, actual: datetime) -> None:
         test_transaction()
         nonlocal wf_counter
@@ -46,7 +47,7 @@ def test_scheduler_oaoo(crawlos: CRAWLOS) -> None:
         nonlocal workflow_id
         workflow_id = CRAWLOS.workflow_id
 
-    @crawlos.transaction()
+    @CRAWLOS.transaction()
     def test_transaction() -> None:
         nonlocal txn_counter
         txn_counter += 1
@@ -81,7 +82,7 @@ def test_scheduler_oaoo(crawlos: CRAWLOS) -> None:
         }
     )
 
-    workflow_handles = crawlos.recover_pending_workflows()
+    workflow_handles = CRAWLOS.recover_pending_workflows()
     assert len(workflow_handles) == 1
     assert workflow_handles[0].get_result() == None
     max_tries = 10
@@ -101,7 +102,7 @@ def test_long_workflow(crawlos: CRAWLOS) -> None:
     This runs every hour and does nothing. Goal is to verify that it shuts down properly.
     """
 
-    @crawlos.scheduled("0 * * * *")
-    @crawlos.workflow()
+    @CRAWLOS.scheduled("0 * * * *")
+    @CRAWLOS.workflow()
     def test_workflow(scheduled: datetime, actual: datetime) -> None:
         pass

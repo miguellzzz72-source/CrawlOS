@@ -53,7 +53,7 @@ from crawlos.system_database import (
 )
 
 if TYPE_CHECKING:
-    from crawlos.crawlos import CRAWLOS, Workflow, WorkflowHandle, WorkflowStatus
+    from crawlos.crawlos import CRAWLOS, Workflow, WorkflowHandle, WorkflowStatus, _CRAWLOSRegistry
     from crawlos.crawlos import IsolationLevel
 
 from sqlalchemy.exc import DBAPIError
@@ -199,7 +199,7 @@ def _execute_workflow_uuid(crawlos: "CRAWLOS", workflow_uuid: str) -> "WorkflowH
     inputs = crawlos.sys_db.get_workflow_inputs(workflow_uuid)
     if not inputs:
         raise CRAWLOSRecoveryError(workflow_uuid, "Workflow inputs not found")
-    wf_func = crawlos.workflow_info_map.get(status["name"], None)
+    wf_func = crawlos._registry.workflow_info_map.get(status["name"], None)
     if not wf_func:
         raise CRAWLOSWorkflowFunctionNotFoundError(
             workflow_uuid, "Workflow function not found"
@@ -212,7 +212,7 @@ def _execute_workflow_uuid(crawlos: "CRAWLOS", workflow_uuid: str) -> "WorkflowH
             config_name = status["config_name"]
             class_name = status["class_name"]
             iname = f"{class_name}/{config_name}"
-            if iname not in crawlos.instance_info_map:
+            if iname not in crawlos._registry.instance_info_map:
                 raise CRAWLOSWorkflowFunctionNotFoundError(
                     workflow_uuid,
                     f"Cannot execute workflow because instance '{iname}' is not registered",
@@ -221,13 +221,13 @@ def _execute_workflow_uuid(crawlos: "CRAWLOS", workflow_uuid: str) -> "WorkflowH
                 return _start_workflow(
                     crawlos,
                     wf_func,
-                    crawlos.instance_info_map[iname],
+                    crawlos._registry.instance_info_map[iname],
                     *inputs["args"],
                     **inputs["kwargs"],
                 )
         elif status["class_name"] is not None:
             class_name = status["class_name"]
-            if class_name not in crawlos.class_info_map:
+            if class_name not in crawlos._registry.class_info_map:
                 raise CRAWLOSWorkflowFunctionNotFoundError(
                     workflow_uuid,
                     f"Cannot execute workflow because class '{class_name}' is not registered",
@@ -236,7 +236,7 @@ def _execute_workflow_uuid(crawlos: "CRAWLOS", workflow_uuid: str) -> "WorkflowH
                 return _start_workflow(
                     crawlos,
                     wf_func,
-                    crawlos.class_info_map[class_name],
+                    crawlos._registry.class_info_map[class_name],
                     *inputs["args"],
                     **inputs["kwargs"],
                 )
@@ -247,13 +247,19 @@ def _execute_workflow_uuid(crawlos: "CRAWLOS", workflow_uuid: str) -> "WorkflowH
                 )
 
 
-def _workflow_wrapper(crawlos: "CRAWLOS", func: F) -> F:
+def _workflow_wrapper(crawlosreg: "_CRAWLOSRegistry", func: F) -> F:
     func.__orig_func = func  # type: ignore
 
     fi = get_or_create_func_info(func)
 
     @wraps(func)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
+        if crawlosreg.crawlos is None:
+            raise CRAWLOSException(
+                f"Function {func.__name__} invoked before CRAWLOS initialized"
+            )
+        crawlos = crawlosreg.crawlos
+
         rr: Optional[str] = check_required_roles(func, fi)
         attributes: TracedAttributes = {
             "name": func.__name__,
@@ -293,6 +299,15 @@ def _workflow_wrapper(crawlos: "CRAWLOS", func: F) -> F:
 
     wrapped_func = cast(F, wrapper)
     return wrapped_func
+
+
+def _workflow(reg: "_CRAWLOSRegistry") -> Callable[[F], F]:
+    def _workflow_decorator(func: F) -> F:
+        wrapped_func = _workflow_wrapper(reg, func)
+        reg.register_wf_function(func.__qualname__, wrapped_func)
+        return wrapped_func
+
+    return _workflow_decorator
 
 
 def _start_workflow(
@@ -377,10 +392,15 @@ def _start_workflow(
 
 
 def _transaction(
-    crawlos: "CRAWLOS", isolation_level: "IsolationLevel" = "SERIALIZABLE"
+    crawlosreg: "_CRAWLOSRegistry", isolation_level: "IsolationLevel" = "SERIALIZABLE"
 ) -> Callable[[F], F]:
     def decorator(func: F) -> F:
         def invoke_tx(*args: Any, **kwargs: Any) -> Any:
+            if crawlosreg.crawlos is None:
+                raise CRAWLOSException(
+                    f"Function {func.__name__} invoked before CRAWLOS initialized"
+                )
+            crawlos = crawlosreg.crawlos
             with crawlos.app_db.sessionmaker() as session:
                 attributes: TracedAttributes = {
                     "name": func.__name__,
@@ -479,16 +499,16 @@ def _transaction(
                 with CRAWLOSAssumeRole(rr):
                     return invoke_tx(*args, **kwargs)
             else:
-                tempwf = crawlos.workflow_info_map.get("<temp>." + func.__qualname__)
+                tempwf = crawlosreg.workflow_info_map.get("<temp>." + func.__qualname__)
                 assert tempwf
                 return tempwf(*args, **kwargs)
 
         def temp_wf(*args: Any, **kwargs: Any) -> Any:
             return wrapper(*args, **kwargs)
 
-        wrapped_wf = _workflow_wrapper(crawlos, temp_wf)
+        wrapped_wf = _workflow_wrapper(crawlosreg, temp_wf)
         set_crawlos_func_name(temp_wf, "<temp>." + func.__qualname__)
-        crawlos._register_wf_function(get_crawlos_func_name(temp_wf), wrapped_wf)
+        crawlosreg.register_wf_function(get_crawlos_func_name(temp_wf), wrapped_wf)
 
         return cast(F, wrapper)
 
@@ -496,7 +516,7 @@ def _transaction(
 
 
 def _communicator(
-    crawlos: "CRAWLOS",
+    crawlosreg: "_CRAWLOSRegistry",
     *,
     retries_allowed: bool = False,
     interval_seconds: float = 1.0,
@@ -506,6 +526,11 @@ def _communicator(
     def decorator(func: F) -> F:
 
         def invoke_comm(*args: Any, **kwargs: Any) -> Any:
+            if crawlosreg.crawlos is None:
+                raise CRAWLOSException(
+                    f"Function {func.__name__} invoked before CRAWLOS initialized"
+                )
+            crawlos = crawlosreg.crawlos
 
             attributes: TracedAttributes = {
                 "name": func.__name__,
@@ -590,16 +615,16 @@ def _communicator(
                 with CRAWLOSAssumeRole(rr):
                     return invoke_comm(*args, **kwargs)
             else:
-                tempwf = crawlos.workflow_info_map.get("<temp>." + func.__qualname__)
+                tempwf = crawlosreg.workflow_info_map.get("<temp>." + func.__qualname__)
                 assert tempwf
                 return tempwf(*args, **kwargs)
 
         def temp_wf(*args: Any, **kwargs: Any) -> Any:
             return wrapper(*args, **kwargs)
 
-        wrapped_wf = _workflow_wrapper(crawlos, temp_wf)
+        wrapped_wf = _workflow_wrapper(crawlosreg, temp_wf)
         set_crawlos_func_name(temp_wf, "<temp>." + func.__qualname__)
-        crawlos._register_wf_function(get_crawlos_func_name(temp_wf), wrapped_wf)
+        crawlosreg.register_wf_function(get_crawlos_func_name(temp_wf), wrapped_wf)
 
         return cast(F, wrapper)
 
@@ -627,7 +652,7 @@ def _send(
         assert ctx.is_workflow(), "send() must be called from within a workflow"
         return do_send(destination_uuid, message, topic)
     else:
-        wffn = crawlos.workflow_info_map.get(TEMP_SEND_WF_NAME)
+        wffn = crawlos._registry.workflow_info_map.get(TEMP_SEND_WF_NAME)
         assert wffn
         wffn(destination_uuid, message, topic)
 

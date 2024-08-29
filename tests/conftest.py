@@ -96,19 +96,33 @@ def cleanup_test_databases(config: ConfigFile, postgres_db_engine: sa.Engine) ->
 def crawlos(
     config: ConfigFile, cleanup_test_databases: None
 ) -> Generator[CRAWLOS, Any, None]:
-    crawlos = CRAWLOS(config=config)
+    CRAWLOS.destroy()
+
+    # This launches for test convenience.
+    #    Tests add to running CRAWLOS and then call stuff without adding
+    #     launch themselves.
+    # If your test is tricky and has a problem with this, use a different
+    #   fixture that does not launch.
+    crawlos = CRAWLOS(config=config, launch=True)
+
     yield crawlos
-    crawlos.destroy()
+    CRAWLOS.destroy()
 
 
 @pytest.fixture()
 def crawlos_fastapi(
     config: ConfigFile, cleanup_test_databases: None
 ) -> Generator[Tuple[CRAWLOS, FastAPI], Any, None]:
+    CRAWLOS.destroy()
     app = FastAPI()
     crawlos = CRAWLOS(fastapi=app, config=config)
+
+    # This is for test convenience.
+    #    Usually fastapi itself does launch, but we are not completing the fastapi lifecycle
+    crawlos.launch()
+
     yield crawlos, app
-    crawlos.destroy()
+    CRAWLOS.destroy()
 
 
 # Pretty-print test names
