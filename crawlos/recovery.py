@@ -5,7 +5,7 @@ import traceback
 from typing import TYPE_CHECKING, Any, List
 
 from crawlos.context import SetWorkflowRecovery
-from crawlos.core import _execute_workflow_uuid
+from crawlos.core import _execute_workflow_id
 from crawlos.error import CRAWLOSWorkflowFunctionNotFoundError
 
 if TYPE_CHECKING:
@@ -22,7 +22,7 @@ def _startup_recovery_thread(crawlos: "CRAWLOS", workflow_ids: List[str]) -> Non
         try:
             for workflowID in list(workflow_ids):
                 with SetWorkflowRecovery():
-                    _execute_workflow_uuid(crawlos, workflowID)
+                    _execute_workflow_id(crawlos, workflowID)
                 workflow_ids.remove(workflowID)
         except CRAWLOSWorkflowFunctionNotFoundError:
             time.sleep(1)
@@ -48,7 +48,7 @@ def _recover_pending_workflows(
 
         for workflowID in workflow_ids:
             with SetWorkflowRecovery():
-                handle = _execute_workflow_uuid(crawlos, workflowID)
+                handle = _execute_workflow_id(crawlos, workflowID)
             workflow_handles.append(handle)
 
     crawlos.logger.info("Recovered pending workflows")

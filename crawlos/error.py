@@ -15,7 +15,7 @@ class CRAWLOSException(Exception):
 
 
 class CRAWLOSErrorCode(Enum):
-    ConflictingUUIDError = 1
+    ConflictingIDError = 1
     RecoveryError = 2
     InitializationError = 3
     WorkflowFunctionNotFound = 4
@@ -25,18 +25,18 @@ class CRAWLOSErrorCode(Enum):
     NotAuthorized = 8
 
 
-class CRAWLOSWorkflowConflictUUIDError(CRAWLOSException):
-    def __init__(self, workflow_uuid: str):
+class CRAWLOSWorkflowConflictIDError(CRAWLOSException):
+    def __init__(self, workflow_id: str):
         super().__init__(
-            f"Conflicting workflow UUID {workflow_uuid}",
-            crawlos_error_code=CRAWLOSErrorCode.ConflictingUUIDError.value,
+            f"Conflicting workflow ID {workflow_id}",
+            crawlos_error_code=CRAWLOSErrorCode.ConflictingIDError.value,
         )
 
 
 class CRAWLOSRecoveryError(CRAWLOSException):
-    def __init__(self, workflow_uuid: str, message: Optional[str] = None):
+    def __init__(self, workflow_id: str, message: Optional[str] = None):
         super().__init__(
-            f"Recovery error for workflow UUID {workflow_uuid}: {message}",
+            f"Recovery error for workflow ID {workflow_id}: {message}",
             crawlos_error_code=CRAWLOSErrorCode.RecoveryError.value,
         )
 
@@ -50,25 +50,25 @@ class CRAWLOSInitializationError(CRAWLOSException):
 
 
 class CRAWLOSWorkflowFunctionNotFoundError(CRAWLOSException):
-    def __init__(self, workflow_uuid: str, message: Optional[str] = None):
+    def __init__(self, workflow_id: str, message: Optional[str] = None):
         super().__init__(
-            f"Workflow function not found for workflow UUID {workflow_uuid}: {message}",
+            f"Workflow function not found for workflow ID {workflow_id}: {message}",
             crawlos_error_code=CRAWLOSErrorCode.WorkflowFunctionNotFound.value,
         )
 
 
 class CRAWLOSNonExistentWorkflowError(CRAWLOSException):
-    def __init__(self, destination_uuid: str):
+    def __init__(self, destination_id: str):
         super().__init__(
-            f"Sent to non-existent destination workflow UUID: {destination_uuid}",
+            f"Sent to non-existent destination workflow ID: {destination_id}",
             crawlos_error_code=CRAWLOSErrorCode.NonExistentWorkflowError.value,
         )
 
 
 class CRAWLOSDuplicateWorkflowEventError(CRAWLOSException):
-    def __init__(self, workflow_uuid: str, key: str):
+    def __init__(self, workflow_id: str, key: str):
         super().__init__(
-            f"Workflow {workflow_uuid} has already emitted an event with key {key}",
+            f"Workflow {workflow_id} has already emitted an event with key {key}",
             crawlos_error_code=CRAWLOSErrorCode.DuplicateWorkflowEventError.value,
         )
 

@@ -5,7 +5,7 @@ import sqlalchemy.dialects.postgresql as pg
 import sqlalchemy.exc as sa_exc
 from sqlalchemy.orm import Session, sessionmaker
 
-from crawlos.error import CRAWLOSWorkflowConflictUUIDError
+from crawlos.error import CRAWLOSWorkflowConflictIDError
 from crawlos.schemas.application_database import ApplicationSchema
 
 from .crawlos_config import ConfigFile
@@ -96,7 +96,7 @@ class ApplicationDatabase:
                 )
             )
         except sa_exc.IntegrityError:
-            raise CRAWLOSWorkflowConflictUUIDError(output["workflow_uuid"])
+            raise CRAWLOSWorkflowConflictIDError(output["workflow_uuid"])
         except Exception as e:
             raise e
 
@@ -119,7 +119,7 @@ class ApplicationDatabase:
                     )
                 )
         except sa_exc.IntegrityError:
-            raise CRAWLOSWorkflowConflictUUIDError(output["workflow_uuid"])
+            raise CRAWLOSWorkflowConflictIDError(output["workflow_uuid"])
         except Exception as e:
             raise e
 

@@ -5,7 +5,7 @@ import uuid
 import requests
 
 # Public API
-from crawlos import CRAWLOS, SetWorkflowUUID
+from crawlos import CRAWLOS, SetWorkflowID
 
 
 def test_admin_endpoints(crawlos: CRAWLOS) -> None:
@@ -73,7 +73,7 @@ def test_admin_recovery(crawlos: CRAWLOS) -> None:
 
     wfuuid = str(uuid.uuid4())
     CRAWLOS.logger.info("Initiating: " + wfuuid)
-    with SetWorkflowUUID(wfuuid):
+    with SetWorkflowID(wfuuid):
         assert test_workflow("bob", "bob") == "bob1bob"
 
     # Change the workflow status to pending

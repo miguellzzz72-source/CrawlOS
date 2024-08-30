@@ -16,7 +16,7 @@ import crawlos.utils as utils
 from crawlos.error import (
     CRAWLOSDuplicateWorkflowEventError,
     CRAWLOSNonExistentWorkflowError,
-    CRAWLOSWorkflowConflictUUIDError,
+    CRAWLOSWorkflowConflictIDError,
 )
 
 from .crawlos_config import ConfigFile
@@ -497,7 +497,7 @@ class SystemDatabase:
                 with self.engine.begin() as c:
                     c.execute(sql)
         except sa.exc.IntegrityError:
-            raise CRAWLOSWorkflowConflictUUIDError(result["workflow_uuid"])
+            raise CRAWLOSWorkflowConflictIDError(result["workflow_uuid"])
         except Exception as e:
             raise e
 
@@ -718,7 +718,7 @@ class SystemDatabase:
                         "error": None,
                     }
                 )
-            except CRAWLOSWorkflowConflictUUIDError:
+            except CRAWLOSWorkflowConflictIDError:
                 pass
         duration = max(0, end_time - time.time())
         if not skip_sleep:

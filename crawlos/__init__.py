@@ -1,5 +1,5 @@
 from . import error as error
-from .context import SetWorkflowUUID as SetWorkflowUUID
+from .context import SetWorkflowID as SetWorkflowID
 from .crawlos import CRAWLOS as CRAWLOS
 from .crawlos import CRAWLOSConfiguredInstance as CRAWLOSConfiguredInstance
 from .crawlos import WorkflowHandle as WorkflowHandle
@@ -12,7 +12,7 @@ __all__ = [
     "ConfigFile",
     "CRAWLOS",
     "CRAWLOSConfiguredInstance",
-    "SetWorkflowUUID",
+    "SetWorkflowID",
     "WorkflowHandle",
     "WorkflowStatus",
     "WorkflowStatusString",

@@ -7,7 +7,7 @@ from typing import Tuple
 from sqlalchemy import text
 
 # Public API
-from crawlos import CRAWLOS, SetWorkflowUUID
+from crawlos import CRAWLOS, SetWorkflowID
 
 
 def test_concurrent_workflows(crawlos: CRAWLOS) -> None:
@@ -17,7 +17,7 @@ def test_concurrent_workflows(crawlos: CRAWLOS) -> None:
         return CRAWLOS.workflow_id
 
     def test_thread(id: str) -> str:
-        with SetWorkflowUUID(id):
+        with SetWorkflowID(id):
             return test_workflow()
 
     num_threads = 10
@@ -54,7 +54,7 @@ def test_concurrent_conflict_uuid(crawlos: CRAWLOS) -> None:
         return res
 
     def test_comm_thread(id: str) -> str:
-        with SetWorkflowUUID(id):
+        with SetWorkflowID(id):
             return test_communicator()
 
     # Need to set isolation level to a lower one, otherwise it gets serialization error instead (we already handle it correctly by automatic retries).
@@ -73,14 +73,14 @@ def test_concurrent_conflict_uuid(crawlos: CRAWLOS) -> None:
         return CRAWLOS.workflow_id
 
     def test_txn_thread(id: str) -> str:
-        with SetWorkflowUUID(id):
+        with SetWorkflowID(id):
             return test_transaction()
 
     wfuuid = str(uuid.uuid4())
-    with SetWorkflowUUID(wfuuid):
+    with SetWorkflowID(wfuuid):
         wf_handle1 = crawlos.start_workflow(test_workflow)
 
-    with SetWorkflowUUID(wfuuid):
+    with SetWorkflowID(wfuuid):
         wf_handle2 = crawlos.start_workflow(test_workflow)
 
     # These two workflows should run concurrently, but both should succeed.
