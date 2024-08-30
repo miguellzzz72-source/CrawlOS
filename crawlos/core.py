@@ -721,9 +721,7 @@ def _get_event(
                 "function_id": ctx.curr_comm_function_id,
                 "timeout_function_id": timeout_function_id,
             }
-            return crawlos.sys_db.get_event(
-                workflow_id, key, timeout_seconds, caller_ctx
-            )
+            return crawlos.sys_db.get_event(workflow_id, key, timeout_seconds, caller_ctx)
     else:
         # Directly call it outside of a workflow
         return crawlos.sys_db.get_event(workflow_id, key, timeout_seconds)
