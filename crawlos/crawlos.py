@@ -133,6 +133,7 @@ class _CRAWLOSRegistry:
         self.instance_info_map: dict[str, object] = {}
         self.pollers: list[_RegisteredJob] = []
         self.crawlos: Optional[CRAWLOS] = None
+        self.config: Optional[ConfigFile] = None
 
     def register_wf_function(self, name: str, wrapped_func: F) -> None:
         self.workflow_info_map[name] = wrapped_func
@@ -193,11 +194,21 @@ class CRAWLOS:
         launch: bool = True,
     ) -> CRAWLOS:
         global _crawlos_global_instance
+        global _crawlos_global_registry
         if _crawlos_global_instance is None:
+            if (
+                _crawlos_global_registry is not None
+                and _crawlos_global_registry.config is not None
+            ):
+                if config is not None and config is not _crawlos_global_registry.config:
+                    raise CRAWLOSException(
+                        f"CRAWLOS configured multiple times with conflicting information"
+                    )
+                config = _crawlos_global_registry.config
             _crawlos_global_instance = super().__new__(cls)
             _crawlos_global_instance.__init__(fastapi=fastapi, config=config, launch=launch)  # type: ignore
         else:
-            if (_crawlos_global_instance.config is not config) or (
+            if (config is not None and _crawlos_global_instance.config is not config) or (
                 _crawlos_global_instance.fastapi is not fastapi
             ):
                 raise CRAWLOSException(
@@ -232,14 +243,14 @@ class CRAWLOS:
         crawlos_tracer.config(config)
         crawlos_logger.info("Initializing CRAWLOS")
         self.config: ConfigFile = config
-        self._launched = False
+        self._launched: bool = False
         self._sys_db: Optional[SystemDatabase] = None
         self._app_db: Optional[ApplicationDatabase] = None
-        self._registry = _get_or_create_crawlos_registry()
+        self._registry: _CRAWLOSRegistry = _get_or_create_crawlos_registry()
         self._registry.crawlos = self
         self._admin_server: Optional[AdminServer] = None
         self.stop_events: List[threading.Event] = []
-        self.fastapi = fastapi
+        self.fastapi: Optional["FastAPI"] = fastapi
         self._executor: Optional[ThreadPoolExecutor] = None
         if self.fastapi is not None:
             from crawlos.fastapi import setup_fastapi_middleware
@@ -480,6 +491,18 @@ class CRAWLOS:
     @classproperty
     def logger(cls) -> Logger:
         return crawlos_logger  # TODO get from context if appropriate...
+
+    @classproperty
+    def config(cls) -> ConfigFile:
+        global _crawlos_global_instance
+        if _crawlos_global_instance is not None:
+            return _crawlos_global_instance.config
+        reg = _get_or_create_crawlos_registry()
+        if reg.config is not None:
+            return reg.config
+        config = load_config()
+        reg.config = config
+        return config
 
     @classproperty
     def sql_session(cls) -> Session:

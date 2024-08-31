@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 import time
@@ -123,7 +124,7 @@ def test_crawlos_singleton_negative(cleanup_test_databases: None) -> None:
 
     # Don't initialize CRAWLOS twice
     with pytest.raises(Exception) as exc_info:
-        CRAWLOS(None, None)
+        CRAWLOS(None, default_config())
     assert "conflicting configuration" in str(exc_info.value)
 
     # Something should have launched
@@ -132,6 +133,66 @@ def test_crawlos_singleton_negative(cleanup_test_databases: None) -> None:
     assert "launch" in str(exc_info.value)
 
     CRAWLOS.destroy()
+
+
+config_string = """name: test-app
+language: python
+database:
+  hostname: localhost
+  port: 5432
+  username: postgres
+  password: ${PGPASSWORD}
+  app_db_name: crawlostestpy
+runtimeConfig:
+  start:
+    - python3 main.py
+"""
+
+
+def test_config_before_singleton(cleanup_test_databases: None) -> None:
+    # Initialize singleton
+    CRAWLOS.destroy()  # In case of other tests leaving it
+
+    # Write the config to a text file for the moment
+    with open("crawlos-config.yaml", "w") as file:
+        file.write(config_string)
+
+    try:
+        # Simulate an app that does some imports of its own code, then defines CRAWLOS,
+        #    then imports more
+        from tests.classdefs import CRAWLOSTestClass
+
+        x = CRAWLOS.config.get("language")
+        assert x == "python"
+
+        # This is OK, it meant load_config anyway
+        crawlos: CRAWLOS = CRAWLOS()
+
+    finally:
+        # Initialize singleton
+        CRAWLOS.destroy()  # In case of other tests leaving it
+        os.remove("crawlos-config.yaml")
+
+
+def test_config_before_singleton_negative(cleanup_test_databases: None) -> None:
+    # Initialize singleton
+    CRAWLOS.destroy()  # In case of other tests leaving it
+
+    # Write the config to a text file for the moment
+    with open("crawlos-config.yaml", "w") as file:
+        file.write(config_string)
+
+    try:
+        x = CRAWLOS.config.get("language")
+        assert x == "python"
+
+        # Not OK, config already loaded in the default way
+        with pytest.raises(Exception) as exc_info:
+            CRAWLOS(None, config=default_config())
+        assert "configured multiple" in str(exc_info.value)
+    finally:
+        CRAWLOS.destroy()
+        os.remove("crawlos-config.yaml")
 
 
 def test_crawlos_atexit_no_crawlos(cleanup_test_databases: None) -> None:
