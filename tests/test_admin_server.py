@@ -54,7 +54,7 @@ def test_admin_recovery(crawlos: CRAWLOS) -> None:
     os.environ["CRAWLOS__APPVERSION"] = "testversion"
     os.environ["CRAWLOS__APPID"] = "testappid"
 
-    comm_counter: int = 0
+    step_counter: int = 0
     wf_counter: int = 0
 
     @CRAWLOS.workflow()
@@ -62,13 +62,13 @@ def test_admin_recovery(crawlos: CRAWLOS) -> None:
         CRAWLOS.logger.info("WFID: " + CRAWLOS.workflow_id)
         nonlocal wf_counter
         wf_counter += 1
-        res = test_communicator(var2)
+        res = test_step(var2)
         return res + var
 
-    @CRAWLOS.communicator()
-    def test_communicator(var2: str) -> str:
-        nonlocal comm_counter
-        comm_counter += 1
+    @CRAWLOS.step()
+    def test_step(var2: str) -> str:
+        nonlocal step_counter
+        step_counter += 1
         return var2 + "1"
 
     wfuuid = str(uuid.uuid4())

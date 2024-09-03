@@ -29,7 +29,7 @@ def test_simple_endpoint(crawlos_fastapi: Tuple[CRAWLOS, FastAPI]) -> None:
         CRAWLOS.span.set_attribute("test_key", "test_value")
         assert CRAWLOS.request is not None
         res1 = test_transaction(var1)
-        res2 = test_communicator(var2)
+        res2 = test_step(var2)
         return res1 + res2
 
     @CRAWLOS.transaction()
@@ -37,8 +37,8 @@ def test_simple_endpoint(crawlos_fastapi: Tuple[CRAWLOS, FastAPI]) -> None:
         rows = CRAWLOS.sql_session.execute(sa.text("SELECT 1")).fetchall()
         return var + str(rows[0][0])
 
-    @CRAWLOS.communicator()
-    def test_communicator(var: str) -> str:
+    @CRAWLOS.step()
+    def test_step(var: str) -> str:
         return var
 
     response = client.get("/workflow/bob/bob")
@@ -66,7 +66,7 @@ def test_start_workflow(crawlos_fastapi: Tuple[CRAWLOS, FastAPI]) -> None:
         CRAWLOS.span.set_attribute("test_key", "test_value")
         assert CRAWLOS.request is not None
         res1 = test_transaction(var1)
-        res2 = test_communicator(var2)
+        res2 = test_step(var2)
         return res1 + res2
 
     @CRAWLOS.transaction()
@@ -74,8 +74,8 @@ def test_start_workflow(crawlos_fastapi: Tuple[CRAWLOS, FastAPI]) -> None:
         rows = CRAWLOS.sql_session.execute(sa.text("SELECT 1")).fetchall()
         return var + str(rows[0][0])
 
-    @CRAWLOS.communicator()
-    def test_communicator(var: str) -> str:
+    @CRAWLOS.step()
+    def test_step(var: str) -> str:
         return var
 
     response = client.get("/bob/bob")

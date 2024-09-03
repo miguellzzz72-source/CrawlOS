@@ -11,20 +11,20 @@ from crawlos.context import assert_current_crawlos_context
 class CRAWLOSTestClass(CRAWLOSConfiguredInstance):
     txn_counter_c = 0
     wf_counter_c = 0
-    comm_counter_c = 0
+    step_counter_c = 0
 
     def __init__(self) -> None:
         super().__init__("myconfig")
         self.txn_counter: int = 0
         self.wf_counter: int = 0
-        self.comm_counter: int = 0
+        self.step_counter: int = 0
 
     @classmethod
     @CRAWLOS.workflow()
     def test_workflow_cls(cls, var: str, var2: str) -> str:
         cls.wf_counter_c += 1
         res = CRAWLOSTestClass.test_transaction_cls(var2)
-        res2 = CRAWLOSTestClass.test_communicator_cls(var)
+        res2 = CRAWLOSTestClass.test_step_cls(var)
         return res + res2
 
     @classmethod
@@ -35,16 +35,16 @@ class CRAWLOSTestClass(CRAWLOSConfiguredInstance):
         return var2 + str(rows[0][0])
 
     @classmethod
-    @CRAWLOS.communicator()
-    def test_communicator_cls(cls, var: str) -> str:
-        cls.comm_counter_c += 1
+    @CRAWLOS.step()
+    def test_step_cls(cls, var: str) -> str:
+        cls.step_counter_c += 1
         return var
 
     @CRAWLOS.workflow()
     def test_workflow(self, var: str, var2: str) -> str:
         self.wf_counter += 1
         res = self.test_transaction(var2)
-        res2 = self.test_communicator(var)
+        res2 = self.test_step(var)
         return res + res2
 
     @CRAWLOS.transaction()
@@ -53,9 +53,9 @@ class CRAWLOSTestClass(CRAWLOSConfiguredInstance):
         self.txn_counter += 1
         return var2 + str(rows[0][0])
 
-    @CRAWLOS.communicator()
-    def test_communicator(self, var: str) -> str:
-        self.comm_counter += 1
+    @CRAWLOS.step()
+    def test_step(self, var: str) -> str:
+        self.step_counter += 1
         return var
 
     @CRAWLOS.workflow()

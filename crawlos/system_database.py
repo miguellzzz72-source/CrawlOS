@@ -4,17 +4,7 @@ import select
 import threading
 import time
 from enum import Enum
-from typing import (
-    TYPE_CHECKING,
-    Any,
-    Dict,
-    List,
-    Literal,
-    Optional,
-    Sequence,
-    TypedDict,
-    cast,
-)
+from typing import Any, Dict, List, Literal, Optional, Sequence, TypedDict, cast
 
 import psycopg2
 import sqlalchemy as sa
@@ -32,9 +22,6 @@ from crawlos.error import (
 from .crawlos_config import ConfigFile
 from .logger import crawlos_logger
 from .schemas.system_database import SystemSchema
-
-if TYPE_CHECKING:
-    from crawlos.crawlos import CRAWLOS
 
 
 class WorkflowStatusString(Enum):
