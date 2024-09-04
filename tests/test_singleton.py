@@ -22,7 +22,7 @@ def test_crawlos_singleton(cleanup_test_databases: None) -> None:
     #    then imports more
     from tests.classdefs import CRAWLOSSendRecv, CRAWLOSTestClass, CRAWLOSTestRoles
 
-    crawlos: CRAWLOS = CRAWLOS(None, default_config(), launch=False)
+    crawlos: CRAWLOS = CRAWLOS(None, default_config())
 
     from tests.more_classdefs import CRAWLOSWFEvents, wfFunc
 

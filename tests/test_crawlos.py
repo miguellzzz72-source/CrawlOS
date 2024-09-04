@@ -472,7 +472,7 @@ def test_recovery_thread(config: ConfigFile, crawlos: CRAWLOS) -> None:
     )
 
     crawlos._destroy()  # Unusual pattern - reusing the memory
-    crawlos.__init__(config=config, launch=False)  # type: ignore
+    crawlos.__init__(config=config)  # type: ignore
 
     @CRAWLOS.workflow()  # type: ignore
     def test_workflow(var: str) -> str:
@@ -685,6 +685,7 @@ def test_without_fastapi() -> None:
         sys.meta_path.remove(blocker)
 
     crawlos = CRAWLOS(config=config)
+    crawlos.launch()
 
     try:
 

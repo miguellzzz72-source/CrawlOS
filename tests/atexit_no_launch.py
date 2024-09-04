@@ -26,4 +26,4 @@ def default_config() -> ConfigFile:
     }
 
 
-CRAWLOS(config=default_config(), launch=False)
+CRAWLOS(config=default_config())

@@ -103,7 +103,8 @@ def crawlos(
     #     launch themselves.
     # If your test is tricky and has a problem with this, use a different
     #   fixture that does not launch.
-    crawlos = CRAWLOS(config=config, launch=True)
+    crawlos = CRAWLOS(config=config)
+    crawlos.launch()
 
     yield crawlos
     CRAWLOS.destroy()
