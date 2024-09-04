@@ -72,7 +72,7 @@ from crawlos.error import CRAWLOSException, CRAWLOSNonExistentWorkflowError
 
 from .application_database import ApplicationDatabase
 from .crawlos_config import ConfigFile, load_config, set_env_vars
-from .logger import config_logger, crawlos_logger, init_logger
+from .logger import add_otlp_to_all_loggers, config_logger, crawlos_logger, init_logger
 from .system_database import SystemDatabase
 
 # Most CRAWLOS functions are just any callable F, so decorators / wrappers work on F
@@ -280,6 +280,9 @@ class CRAWLOS:
         set_temp_workflow_type(send_temp_workflow, "send")
         self._registry.register_wf_function(TEMP_SEND_WF_NAME, temp_send_wf)
 
+        for handler in crawlos_logger.handlers:
+            handler.flush()
+
     @property
     def executor(self) -> ThreadPoolExecutor:
         if self._executor is None:
@@ -336,9 +339,13 @@ class CRAWLOS:
             self.executor.submit(func, *args, **kwargs)
         self._registry.pollers = []
 
-        crawlos_logger.info("CRAWLOS initialized")
+        crawlos_logger.info("CRAWLOS launched")
+
+        # Flush handlers and add OTLP to all loggers if enabled
+        # to enable their export in CRAWLOS Cloud
         for handler in crawlos_logger.handlers:
             handler.flush()
+        add_otlp_to_all_loggers()
 
     def _destroy(self) -> None:
         self._initialized = False
