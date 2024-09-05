@@ -1,6 +1,7 @@
 import glob
 import os
 import subprocess
+import warnings
 from typing import Any, Generator, Tuple
 
 import pytest
@@ -116,7 +117,15 @@ def crawlos_fastapi(
 ) -> Generator[Tuple[CRAWLOS, FastAPI], Any, None]:
     CRAWLOS.destroy()
     app = FastAPI()
-    crawlos = CRAWLOS(fastapi=app, config=config)
+
+    # ignore the on_event deprecation warnings
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore",
+            category=DeprecationWarning,
+            message="\s*on_event is deprecated, use lifespan event handlers instead\.",
+        )
+        crawlos = CRAWLOS(fastapi=app, config=config)
 
     # This is for test convenience.
     #    Usually fastapi itself does launch, but we are not completing the fastapi lifecycle

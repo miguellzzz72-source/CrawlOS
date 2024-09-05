@@ -15,7 +15,7 @@ from crawlos import CRAWLOS
 from .schema import crawlos_hello
 
 app = FastAPI()
-CRAWLOS(app)
+CRAWLOS(fastapi=app)
 
 # Next, let's write a function that greets visitors.
 # To make it more interesting, we'll keep track of how
