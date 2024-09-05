@@ -481,7 +481,7 @@ def test_recovery_thread(config: ConfigFile, crawlos: CRAWLOS) -> None:
             wf_counter += 1
         return var
 
-    crawlos.launch()  # Usually the framework does this but we destroyed it above
+    CRAWLOS.launch()  # Usually the framework does this but we destroyed it above
 
     # Upon re-initialization, the background thread should recover the workflow safely.
     max_retries = 10
@@ -685,7 +685,7 @@ def test_without_fastapi() -> None:
         sys.meta_path.remove(blocker)
 
     crawlos = CRAWLOS(config=config)
-    crawlos.launch()
+    CRAWLOS.launch()
 
     try:
 

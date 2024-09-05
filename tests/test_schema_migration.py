@@ -65,7 +65,7 @@ def test_custom_sysdb_name_migration(
     # Test migrating up
     CRAWLOS.destroy()  # In case of other tests leaving it
     crawlos = CRAWLOS(config=config)
-    crawlos.launch()
+    CRAWLOS.launch()
 
     # Make sure all tables exist
     with crawlos.sys_db.engine.connect() as connection:

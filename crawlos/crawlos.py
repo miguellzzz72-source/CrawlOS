@@ -267,7 +267,7 @@ class CRAWLOS:
             from crawlos.fastapi import setup_fastapi_middleware
 
             setup_fastapi_middleware(self.fastapi)
-            self.fastapi.on_event("startup")(self.launch)
+            self.fastapi.on_event("startup")(self._launch)
 
         # Register send_stub as a workflow
         def send_temp_workflow(
@@ -313,7 +313,12 @@ class CRAWLOS:
         rv: AdminServer = self._admin_server
         return rv
 
-    def launch(self) -> None:
+    @classmethod
+    def launch(cls) -> None:
+        if _crawlos_global_instance is not None:
+            _crawlos_global_instance._launch()
+
+    def _launch(self) -> None:
         if self._launched:
             crawlos_logger.warning(f"CRAWLOS was already launched")
             return

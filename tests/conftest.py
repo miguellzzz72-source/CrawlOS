@@ -104,7 +104,7 @@ def crawlos(
     # If your test is tricky and has a problem with this, use a different
     #   fixture that does not launch.
     crawlos = CRAWLOS(config=config)
-    crawlos.launch()
+    CRAWLOS.launch()
 
     yield crawlos
     CRAWLOS.destroy()
@@ -120,7 +120,7 @@ def crawlos_fastapi(
 
     # This is for test convenience.
     #    Usually fastapi itself does launch, but we are not completing the fastapi lifecycle
-    crawlos.launch()
+    CRAWLOS.launch()
 
     yield crawlos, app
     CRAWLOS.destroy()

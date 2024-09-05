@@ -26,7 +26,7 @@ def test_crawlos_singleton(cleanup_test_databases: None) -> None:
 
     from tests.more_classdefs import CRAWLOSWFEvents, wfFunc
 
-    crawlos.launch()  # Usually framework (fastapi) does this via lifecycle event
+    CRAWLOS.launch()  # Usually framework (fastapi) does this via lifecycle event
 
     # Basics
     with SetWorkflowID("wfid"):
