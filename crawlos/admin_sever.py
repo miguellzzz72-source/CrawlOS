@@ -28,11 +28,11 @@ class AdminServer:
         self.server_thread = threading.Thread(target=self.server.serve_forever)
         self.server_thread.daemon = True
 
-        crawlos_logger.info("Starting CRAWLOS admin server on port %d", self.port)
+        crawlos_logger.debug("Starting CRAWLOS admin server on port %d", self.port)
         self.server_thread.start()
 
     def stop(self) -> None:
-        crawlos_logger.info("Stopping CRAWLOS admin server")
+        crawlos_logger.debug("Stopping CRAWLOS admin server")
         self.server.shutdown()
         self.server.server_close()
         self.server_thread.join()

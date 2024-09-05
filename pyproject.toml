@@ -1,7 +1,7 @@
 [project]
 name = "crawlos"
 dynamic = ["version"]
-description = "A Python framework for backends that scale"
+description = "Ultra-lightweight durable execution in Python"
 authors = [
     {name = "CRAWLOS, Inc.", email = "contact@crawlos.dev"},
 ]

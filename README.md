@@ -1,52 +1,104 @@
-# CRAWLOS
+## 🚀 CRAWLOS - Ultra-Lightweight Durable Execution in Python 🚀
+
+---
+
+📚 **Documentation**: Under Construction 🚧
+
+💬 **Join the Discussion**: [Discord Community](https://discord.gg/fMwQjeW5zg)
+
+---
+
 
 **CRAWLOS Python is under construction! 🚧🚧🚧 Check back regularly for updates, release coming in mid-September!**
 
-CRAWLOS is a **Python library** for building durable and scalable applications.
+CRAWLOS is a **Python library** providing ultra-lightweight durable execution.
+For example:
 
-You want to use CRAWLOS in your application because you need:
+```python
+@CRAWLOS.step()
+def step_one():
+    ...
 
-- **Resilience to any failure**.  If your app is interrupted for any reason, it automatically resumes from where it left off.  Reliable message delivery is built in. Idempotency is built in.
-- **Reliable event processing**. Need to consume Kafka events exactly-once? Just add one line of code to your app. Need to run a task exactly once per hour, day, or month? Just one more line of code.
-- **Built-in observability**. Automatically emit [OpenTelemetry](https://opentelemetry.io/)-compatible logs and traces from any application. Query your app's history from the command line or with SQL.
-- **Blazing-fast, developer-friendly serverless**.  Develop your project locally and run it anywhere. When you're ready, [deploy it for free to CRAWLOS Cloud](https://docs.crawlos.dev/getting-started/quickstart#deploying-to-crawlos-cloud) and we'll host it for you, [25x faster](https://www.crawlos.dev/blog/crawlos-vs-aws-step-functions-benchmark) and [15x cheaper](https://www.crawlos.dev/blog/crawlos-vs-lambda-cost) than AWS Lambda.
+@CRAWLOS.step()
+def step_two():
+    ...
+
+@CRAWLOS.workflow()
+def workflow()
+    step_one()
+    step_two()
+```
+
+Durable execution means your program is **resilient to any failure**.
+If it is ever interrupted or crashes, all your workflows will automatically resume from the last completed step.
+If you want to see durable execution in action, check out [this demo app](https://demo-widget-store.cloud.crawlos.dev/) (source code [here](https://github.com/miguellzzz72-source/crawlos-demo-apps/tree/main/python/widget-store)).
+No matter how many times you try to crash it, it always resumes from exactly where it left off!
+
+Under the hood, CRAWLOS works by storing your program's execution state (which workflows are currently executing and which steps they've completed) in a Postgres database.
+So all you need to use it is a Postgres database to connect to&mdash;there's no need for a "workflow server."
+This approach is also incredibly fast, for example [25x faster than AWS Step Functions](https://www.crawlos.dev/blog/crawlos-vs-aws-step-functions-benchmark).
+
+Some more cool features include:
+
+- Scheduled jobs&mdash;run your workflows exactly-once per time interval.
+- Exactly-once event processing&mdash;use workflows to process incoming events (for example, from a Kafka topic) exactly-once.
+- Observability&mdash;all workflows automatically emit [OpenTelemetry](https://opentelemetry.io/) traces.
 
 ## Getting Started
 
-To try out the latest pre-release version, install with:
+To try out the latest pre-release version, install and configure with:
 
 ```shell
 pip install --pre crawlos
+crawlos init --config
 ```
+
+Try it out with this simple program (requires Postgres):
+
+```python
+from fastapi import FastAPI
+from crawlos import CRAWLOS
+
+app = FastAPI()
+CRAWLOS(fastapi=app)
+
+@CRAWLOS.step()
+def step_one():
+    print("Step one completed!")
+
+@CRAWLOS.step()
+def step_two():
+    print("Step two completed!")
+
+@CRAWLOS.workflow()
+def workflow():
+    step_one()
+    for _ in range(5):
+        print("Press Control + \ to stop the app...")
+        CRAWLOS.sleep(1)
+    step_two()
+
+@app.get("/")
+def endpoint():
+    workflow()
+```
+
+Save the program into `main.py`, tell it your local Postgres password via `export PGPASSWORD=<your password>` and start it with `fastapi run`.
+Visit `localhost:8000` in your browser (or curl it) to start the workflow.
+When prompted, press `Control + \` to force quit your application.
+It should crash midway through the workflow, having completed step one but not step two.
+Then, restart your app with `fastapi run`.
+It should resume the workflow from where it left off, completing step two without re-executing step one.
+
+To learn how to build more complex examples, see our programming guide (coming soon).
 
 ## Documentation
 
 Coming soon! 🚧
 
-But we have some cool demo apps for you to check out: [https://github.com/miguellzzz72-source/crawlos-demo-apps/tree/main/python](https://github.com/miguellzzz72-source/crawlos-demo-apps/tree/main/python)
+## Examples
 
-## Main Features
-
-Here are some of the core features of CRAWLOS:
-
-| Feature                                                                       | Description
-| ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| [Transactions](https://www.crawlos.dev/crawlosthon)                                      | Easily and safely query your application database using [SQLAlchemy](https://www.sqlalchemy.org/) or raw SQL.
-| [Workflows](https://www.crawlos.dev/crawlosthon)                                         | Reliable workflow orchestration&#8212;resume your program after any failure.
-| [Idempotency](https://www.crawlos.dev/crawlosthon)                                       | Automatically make any request idempotent, so your requests happen exactly once.
-| [Authentication and Authorization](https://www.crawlos.dev/crawlosthon)                  | Secure your HTTP endpoints so only authorized users can access them.
-| [Kafka Integration](https://www.crawlos.dev/crawlosthon)                                 | Consume Kafka messages exactly-once with transactions or workflows.
-| [Scheduled Workflows](https://www.crawlos.dev/crawlosthon)                               | Schedule your workflows to run exactly-once per time interval with cron-like syntax.
-| [Self-Hosting](https://www.crawlos.dev/crawlosthon)                                      | Host your applications anywhere, as long as they have a Postgres database to connect to.
-
-And CRAWLOS Cloud:
-
-| Feature                                                                       | Description
-| ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| [Serverless App Deployment](https://docs.crawlos.dev/cloud-tutorials/application-management)      | Deploy apps to CRAWLOS Cloud in minutes.
-| [Interactive Time Travel](https://docs.crawlos.dev/cloud-tutorials/interactive-timetravel)        | Query your application database as of any past point in time.
-| [Cloud Database Management](https://docs.crawlos.dev/cloud-tutorials/database-management)         | Provision cloud Postgres instances for your applications. Alternatively, [bring your own database](https://docs.crawlos.dev/cloud-tutorials/byod-management).
-| [Built-in Observability](https://docs.crawlos.dev/cloud-tutorials/monitoring-dashboard)           | Built-in log capture, request tracing, and dashboards.
+Check out some cool demo apps here: [https://github.com/miguellzzz72-source/crawlos-demo-apps/tree/main/python](https://github.com/miguellzzz72-source/crawlos-demo-apps/tree/main/python)
 
 ## Community
 
