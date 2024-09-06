@@ -7,6 +7,7 @@ from typing import Any, Generator, Tuple
 import pytest
 import sqlalchemy as sa
 from fastapi import FastAPI
+from flask import Flask
 
 from crawlos import CRAWLOS, ConfigFile
 
@@ -126,6 +127,23 @@ def crawlos_fastapi(
             message="\s*on_event is deprecated, use lifespan event handlers instead\.",
         )
         crawlos = CRAWLOS(fastapi=app, config=config)
+
+    # This is for test convenience.
+    #    Usually fastapi itself does launch, but we are not completing the fastapi lifecycle
+    CRAWLOS.launch()
+
+    yield crawlos, app
+    CRAWLOS.destroy()
+
+
+@pytest.fixture()
+def crawlos_flask(
+    config: ConfigFile, cleanup_test_databases: None
+) -> Generator[Tuple[CRAWLOS, Flask], Any, None]:
+    CRAWLOS.destroy()
+    app = Flask(__name__)
+
+    crawlos = CRAWLOS(flask=app, config=config)
 
     # This is for test convenience.
     #    Usually fastapi itself does launch, but we are not completing the fastapi lifecycle
