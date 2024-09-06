@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING, Any, Callable, List, Optional, Type, TypeVar, 
 from crawlos.error import CRAWLOSNotAuthorizedError
 
 if TYPE_CHECKING:
-    from crawlos.crawlos import CRAWLOS, _CRAWLOSRegistry
+    from crawlos.crawlos import _CRAWLOSRegistry
 
 from crawlos.context import CRAWLOSAssumeRole, get_local_crawlos_context
 from crawlos.registrations import (

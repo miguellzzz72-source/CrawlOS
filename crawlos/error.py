@@ -17,6 +17,7 @@ class CRAWLOSException(Exception):
     def __init__(self, message: str, crawlos_error_code: Optional[int] = None):
         self.message = message
         self.crawlos_error_code = crawlos_error_code
+        self.status_code: Optional[int] = None
         super().__init__(self.message)
 
     def __str__(self) -> str:
@@ -104,6 +105,7 @@ class CRAWLOSNotAuthorizedError(CRAWLOSException):
             msg,
             crawlos_error_code=CRAWLOSErrorCode.NotAuthorized.value,
         )
+        self.status_code = 403
 
 
 class CRAWLOSMaxStepRetriesExceeded(CRAWLOSException):
