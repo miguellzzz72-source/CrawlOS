@@ -33,7 +33,7 @@ CRAWLOS(fastapi=app)
 def example_transaction(name: str) -> str:
     query = (
         insert(crawlos_hello)
-        .values(name="crawlos", greet_count=1)
+        .values(name=name, greet_count=1)
         .on_conflict_do_update(
             index_elements=["name"], set_={"greet_count": crawlos_hello.c.greet_count + 1}
         )
