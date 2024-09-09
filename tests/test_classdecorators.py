@@ -49,7 +49,7 @@ def test_required_roles_class(crawlos: CRAWLOS) -> None:
     @CRAWLOS.default_required_roles(["user"])
     class CRAWLOSTestClassRR(CRAWLOSConfiguredInstance):
         def __init__(self) -> None:
-            super().__init__("myconfig", crawlos)
+            super().__init__("myconfig")
 
         @CRAWLOS.workflow()
         def test_func_user(self, var: str) -> str:
@@ -279,7 +279,7 @@ def test_simple_workflow_inst(crawlos: CRAWLOS) -> None:
     @CRAWLOS.crawlos_class()
     class CRAWLOSTestClassInst(CRAWLOSConfiguredInstance):
         def __init__(self) -> None:
-            super().__init__("bob", crawlos)
+            super().__init__("bob")
             self.txn_counter: int = 0
             self.wf_counter: int = 0
             self.step_counter: int = 0
@@ -327,7 +327,7 @@ def test_simple_workflow_inst(crawlos: CRAWLOS) -> None:
 def test_forgotten_decorator(crawlos: CRAWLOS) -> None:
     class CRAWLOSTestRegErr(CRAWLOSConfiguredInstance):
         def __init__(self) -> None:
-            super().__init__("bob", crawlos)
+            super().__init__("bob")
             self.txn_counter: int = 0
             self.wf_counter: int = 0
             self.step_counter: int = 0
@@ -362,7 +362,7 @@ def test_duplicate_reg(crawlos: CRAWLOS) -> None:
     @CRAWLOS.crawlos_class()
     class CRAWLOSTestRegDup(CRAWLOSConfiguredInstance):
         def __init__(self) -> None:
-            super().__init__("bob", crawlos)
+            super().__init__("bob")
 
     # Duplicate class registration
     with pytest.raises(Exception) as exc_info:
@@ -370,7 +370,7 @@ def test_duplicate_reg(crawlos: CRAWLOS) -> None:
         @CRAWLOS.crawlos_class()
         class CRAWLOSTestRegDup(CRAWLOSConfiguredInstance):  # type: ignore
             def __init__(self) -> None:
-                super().__init__("bob", crawlos)
+                super().__init__("bob")
 
     assert "Duplicate type registration for class 'CRAWLOSTestRegDup'" == str(
         exc_info.value
@@ -419,7 +419,7 @@ def test_inst_recovery(crawlos: CRAWLOS) -> None:
     @CRAWLOS.crawlos_class()
     class CRAWLOSTestInstRec(CRAWLOSConfiguredInstance):
         def __init__(self) -> None:
-            super().__init__("bob", crawlos)
+            super().__init__("bob")
 
         @CRAWLOS.workflow()
         def check_inst(self, arg1: str) -> str:

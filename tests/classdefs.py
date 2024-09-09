@@ -61,7 +61,7 @@ class CRAWLOSTestClass(CRAWLOSConfiguredInstance):
     @CRAWLOS.workflow()
     @CRAWLOS.required_roles(["admin"])
     def test_func_admin(self, var: str) -> str:
-        assert assert_current_crawlos_context().assumed_role == "admin"
+        assert CRAWLOS.assumed_role == "admin"
         return self.config_name + ":" + var
 
 

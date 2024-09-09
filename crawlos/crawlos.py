@@ -714,6 +714,12 @@ class CRAWLOS:
         ctx = assert_current_crawlos_context()
         return ctx.authenticated_roles
 
+    @classproperty
+    def assumed_role(cls) -> Optional[str]:
+        """Return the role currently assumed by the authenticated user, if any, associated with the current context."""
+        ctx = assert_current_crawlos_context()
+        return ctx.assumed_role
+
     @classmethod
     def set_authentication(
         cls, authenticated_user: Optional[str], authenticated_roles: Optional[List[str]]
@@ -800,13 +806,9 @@ class CRAWLOSConfiguredInstance:
 
     """
 
-    def __init__(self, config_name: str, crawlos: Optional[CRAWLOS] = None) -> None:
+    def __init__(self, config_name: str) -> None:
         self.config_name = config_name
-        if crawlos is not None:
-            assert isinstance(crawlos, CRAWLOS)
-            crawlos._registry.register_instance(self)
-        else:
-            CRAWLOS.register_instance(self)
+        CRAWLOS.register_instance(self)
 
 
 # Apps that import CRAWLOS probably don't exit.  If they do, let's see if
