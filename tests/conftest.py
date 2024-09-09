@@ -124,7 +124,7 @@ def crawlos_fastapi(
         warnings.filterwarnings(
             "ignore",
             category=DeprecationWarning,
-            message="\s*on_event is deprecated, use lifespan event handlers instead\.",
+            message=r"\s*on_event is deprecated, use lifespan event handlers instead\.",
         )
         crawlos = CRAWLOS(fastapi=app, config=config)
 

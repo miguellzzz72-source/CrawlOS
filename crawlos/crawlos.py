@@ -54,10 +54,13 @@ from .tracer import crawlos_tracer
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
+    from crawlos.kafka import KafkaConsumerWorkflow
     from .request import Request
     from flask import Flask
 
 from sqlalchemy.orm import Session
+
+from crawlos.request import Request
 
 if sys.version_info < (3, 10):
     from typing_extensions import ParamSpec, TypeAlias
@@ -505,6 +508,20 @@ class CRAWLOS:
         """Decorate a workflow function with its invocation schedule."""
 
         return scheduled(_get_or_create_crawlos_registry(), cron)
+
+    @classmethod
+    def kafka_consumer(
+        cls, config: dict[str, Any], topics: list[str]
+    ) -> Callable[[KafkaConsumerWorkflow], KafkaConsumerWorkflow]:
+        """Decorate a function to be used as a Kafka consumer."""
+        try:
+            from crawlos.kafka import kafka_consumer
+
+            return kafka_consumer(_get_or_create_crawlos_registry(), config, topics)
+        except ModuleNotFoundError as e:
+            raise CRAWLOSException(
+                f"{e.name} dependency not found. Please install {e.name} via your package manager."
+            ) from e
 
     @classmethod
     def start_workflow(
