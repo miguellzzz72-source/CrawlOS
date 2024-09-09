@@ -2,13 +2,12 @@
 
 # This is a sample app built with CRAWLOS and FastAPI.
 # It displays greetings to visitors and keeps track of how
-# many times each visitor has been greeted.
+# many times visitors have been greeted.
 
 # First, let's do imports, create a FastAPI app, and initialize CRAWLOS.
 
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
-from sqlalchemy.dialects.postgresql import insert
 
 from crawlos import CRAWLOS
 
@@ -19,33 +18,26 @@ CRAWLOS(fastapi=app)
 
 # Next, let's write a function that greets visitors.
 # To make it more interesting, we'll keep track of how
-# many times each visitor has been greeted and store
+# many times visitors have been greeted and store
 # the count in the database.
 
-# We annotate this function with @CRAWLOS.transaction to
-# access to an automatically-configured database client,
-# (CRAWLOS.sql_sesion) then implement the database operations
-# using SQLAlchemy. We serve this function from a FastAPI endpoint.
+# We implement the database operations using SQLAlchemy
+# and serve the function from a FastAPI endpoint.
+# We annotate it with @CRAWLOS.transaction() to access
+# an automatically-configured database client.
 
 
 @app.get("/greeting/{name}")
 @CRAWLOS.transaction()
 def example_transaction(name: str) -> str:
-    query = (
-        insert(crawlos_hello)
-        .values(name=name, greet_count=1)
-        .on_conflict_do_update(
-            index_elements=["name"], set_={"greet_count": crawlos_hello.c.greet_count + 1}
-        )
-        .returning(crawlos_hello.c.greet_count)
-    )
+    query = crawlos_hello.insert().values(name=name).returning(crawlos_hello.c.greet_count)
     greet_count = CRAWLOS.sql_session.execute(query).scalar_one()
     greeting = f"Greetings, {name}! You have been greeted {greet_count} times."
     CRAWLOS.logger.info(greeting)
     return greeting
 
 
-# Finally, let's use FastAPI to serve a simple HTML readme
+# Finally, let's use FastAPI to serve an HTML + CSS readme
 # from the root path.
 
 
@@ -74,13 +66,14 @@ def readme() -> HTMLResponse:
     return HTMLResponse(readme)
 
 
-# To run this app locally:
-# - Make sure you have a Postgres database to connect
-# - "crawlos migrate" to set up your database tables
-# - "crawlos start" to start the app
-# - Visit localhost:8000 to see your app!
-
 # To deploy this app to CRAWLOS Cloud:
 # - "npm i -g @miguellzzz72-source/crawlos-cloud@latest" to install the Cloud CLI (requires Node)
 # - "crawlos-cloud app deploy" to deploy your app
 # - Deploy outputs a URL--visit it to see your app!
+
+
+# To run this app locally:
+# - Make sure you have a Postgres database to connect to
+# - "crawlos migrate" to set up your database tables
+# - "crawlos start" to start the app
+# - Visit localhost:8000 to see your app!
