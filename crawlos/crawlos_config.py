@@ -105,7 +105,7 @@ def get_crawlos_database_url(config_file_path: str = "crawlos-config.yaml") -> s
     """
     crawlos_config = load_config(config_file_path)
     db_url = URL.create(
-        "postgresql",
+        "postgresql+psycopg",
         username=crawlos_config["database"]["username"],
         password=crawlos_config["database"]["password"],
         host=crawlos_config["database"]["hostname"],
