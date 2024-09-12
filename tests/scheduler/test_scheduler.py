@@ -9,14 +9,14 @@ from crawlos import CRAWLOS
 def test_scheduled_workflow(crawlos: CRAWLOS) -> None:
     wf_counter: int = 0
 
-    @CRAWLOS.scheduled("* * * * * *")
+    @CRAWLOS.scheduled("*/2 * * * * *")
     @CRAWLOS.workflow()
     def test_workflow(scheduled: datetime, actual: datetime) -> None:
         nonlocal wf_counter
         wf_counter += 1
 
-    time.sleep(2)
-    assert wf_counter >= 1 and wf_counter <= 3
+    time.sleep(4)
+    assert wf_counter > 1 and wf_counter <= 3
 
 
 def test_scheduled_workflow_exception(crawlos: CRAWLOS) -> None:
