@@ -1,8 +1,13 @@
 import uuid
-from typing import Any, Callable
+from typing import Any, Callable, cast
 
 from fastapi import FastAPI
 from fastapi import Request as FastAPIRequest
+from fastapi.responses import JSONResponse
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from crawlos import CRAWLOS
+from crawlos.error import CRAWLOSException
 
 from .context import (
     EnterCRAWLOSHandler,
@@ -35,7 +40,45 @@ def make_request(request: FastAPIRequest) -> Request:
     )
 
 
-def setup_fastapi_middleware(app: FastAPI) -> None:
+async def crawlos_error_handler(request: FastAPIRequest, gexc: Exception) -> JSONResponse:
+    exc: CRAWLOSException = cast(CRAWLOSException, gexc)
+    status_code = 500
+    if exc.status_code is not None:
+        status_code = exc.status_code
+    return JSONResponse(
+        status_code=status_code,
+        content={
+            "message": str(exc.message),
+            "crawlos_error_code": str(exc.crawlos_error_code),
+            "crawlos_error": str(exc.__class__.__name__),
+        },
+    )
+
+
+class LifespanMiddleware:
+    def __init__(self, app: ASGIApp, crawlos: CRAWLOS):
+        self.app = app
+        self.crawlos = crawlos
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "lifespan":
+            while True:
+                message = await receive()
+                if message["type"] == "lifespan.startup":
+                    self.crawlos._launch()
+                    await send({"type": "lifespan.startup.complete"})
+                elif message["type"] == "lifespan.shutdown":
+                    self.crawlos._destroy()
+                    await send({"type": "lifespan.shutdown.complete"})
+        else:
+            await self.app(scope, receive, send)
+
+
+def setup_fastapi_middleware(app: FastAPI, crawlos: CRAWLOS) -> None:
+
+    app.add_middleware(LifespanMiddleware, crawlos=crawlos)
+    app.add_exception_handler(CRAWLOSException, crawlos_error_handler)
+
     @app.middleware("http")
     async def crawlos_fastapi_middleware(
         request: FastAPIRequest, call_next: Callable[..., Any]

@@ -277,32 +277,9 @@ class CRAWLOS:
 
         # If using FastAPI, set up middleware and lifecycle events
         if self.fastapi is not None:
-            from fastapi.requests import Request as FARequest
-            from fastapi.responses import JSONResponse
-
-            async def crawlos_error_handler(
-                request: FARequest, gexc: Exception
-            ) -> JSONResponse:
-                exc: CRAWLOSException = cast(CRAWLOSException, gexc)
-                status_code = 500
-                if exc.status_code is not None:
-                    status_code = exc.status_code
-                return JSONResponse(
-                    status_code=status_code,
-                    content={
-                        "message": str(exc.message),
-                        "crawlos_error_code": str(exc.crawlos_error_code),
-                        "crawlos_error": str(exc.__class__.__name__),
-                    },
-                )
-
-            self.fastapi.add_exception_handler(CRAWLOSException, crawlos_error_handler)
-
             from crawlos.fastapi import setup_fastapi_middleware
 
-            setup_fastapi_middleware(self.fastapi)
-            self.fastapi.on_event("startup")(self._launch)
-            self.fastapi.on_event("shutdown")(self._destroy)
+            setup_fastapi_middleware(self.fastapi, _get_crawlos_instance())
 
         # If using Flask, set up middleware
         if self.flask is not None:
