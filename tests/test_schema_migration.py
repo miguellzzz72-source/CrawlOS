@@ -14,7 +14,7 @@ from crawlos.schemas.system_database import SystemSchema
 
 def test_systemdb_migration(crawlos: CRAWLOS) -> None:
     # Make sure all tables exist
-    with crawlos.sys_db.engine.connect() as connection:
+    with crawlos._sys_db.engine.connect() as connection:
         sql = SystemSchema.workflow_status.select()
         result = connection.execute(sql)
         assert result.fetchall() == []
@@ -41,10 +41,10 @@ def test_systemdb_migration(crawlos: CRAWLOS) -> None:
 
     # Test migrating down
     rollback_system_db(
-        sysdb_url=crawlos.sys_db.engine.url.render_as_string(hide_password=False)
+        sysdb_url=crawlos._sys_db.engine.url.render_as_string(hide_password=False)
     )
 
-    with crawlos.sys_db.engine.connect() as connection:
+    with crawlos._sys_db.engine.connect() as connection:
         with pytest.raises(sa.exc.ProgrammingError) as exc_info:
             sql = SystemSchema.workflow_status.select()
             result = connection.execute(sql)
@@ -68,17 +68,17 @@ def test_custom_sysdb_name_migration(
     CRAWLOS.launch()
 
     # Make sure all tables exist
-    with crawlos.sys_db.engine.connect() as connection:
+    with crawlos._sys_db.engine.connect() as connection:
         sql = SystemSchema.workflow_status.select()
         result = connection.execute(sql)
         assert result.fetchall() == []
 
     # Test migrating down
     rollback_system_db(
-        sysdb_url=crawlos.sys_db.engine.url.render_as_string(hide_password=False)
+        sysdb_url=crawlos._sys_db.engine.url.render_as_string(hide_password=False)
     )
 
-    with crawlos.sys_db.engine.connect() as connection:
+    with crawlos._sys_db.engine.connect() as connection:
         with pytest.raises(sa.exc.ProgrammingError) as exc_info:
             sql = SystemSchema.workflow_status.select()
             result = connection.execute(sql)

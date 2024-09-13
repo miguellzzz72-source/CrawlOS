@@ -138,10 +138,10 @@ def test_simple_endpoint(crawlos_fastapi: Tuple[CRAWLOS, FastAPI]) -> None:
     assert span.attributes["authenticatedUserRoles"] == '["user", "engineer"]'
 
     # Verify that there is one workflow for this user.
-    crawlos.sys_db.wait_for_buffer_flush()
+    crawlos._sys_db.wait_for_buffer_flush()
     gwi = GetWorkflowsInput()
     gwi.authenticated_user = "user1"
-    wfl = crawlos.sys_db.get_workflows(gwi)
+    wfl = crawlos._sys_db.get_workflows(gwi)
     assert len(wfl.workflow_uuids) == 1
     wfs = CRAWLOS.get_workflow_status(wfl.workflow_uuids[0])
     assert wfs
@@ -151,7 +151,7 @@ def test_simple_endpoint(crawlos_fastapi: Tuple[CRAWLOS, FastAPI]) -> None:
 
     # Make sure predicate is actually applied
     gwi.authenticated_user = "user2"
-    wfl = crawlos.sys_db.get_workflows(gwi)
+    wfl = crawlos._sys_db.get_workflows(gwi)
     assert len(wfl.workflow_uuids) == 0
 
     response = client.get("/error")

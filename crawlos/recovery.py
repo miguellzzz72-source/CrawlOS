@@ -41,7 +41,7 @@ def _recover_pending_workflows(
                 f"Skip local recovery because it's running in a VM: {os.environ.get('CRAWLOS__VMID')}"
             )
         crawlos.logger.debug(f"Recovering pending workflows for executor: {executor_id}")
-        workflow_ids = crawlos.sys_db.get_pending_workflows(executor_id)
+        workflow_ids = crawlos._sys_db.get_pending_workflows(executor_id)
         crawlos.logger.debug(f"Pending workflows: {workflow_ids}")
 
         for workflowID in workflow_ids:

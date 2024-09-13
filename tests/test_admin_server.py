@@ -76,9 +76,9 @@ def test_admin_recovery(crawlos: CRAWLOS) -> None:
     with SetWorkflowID(wfuuid):
         assert test_workflow("bob", "bob") == "bob1bob"
 
-    crawlos.sys_db.wait_for_buffer_flush()
+    crawlos._sys_db.wait_for_buffer_flush()
     # Change the workflow status to pending
-    crawlos.sys_db.update_workflow_status(
+    crawlos._sys_db.update_workflow_status(
         {
             "workflow_uuid": wfuuid,
             "status": "PENDING",

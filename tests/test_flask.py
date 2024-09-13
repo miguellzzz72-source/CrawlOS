@@ -76,9 +76,9 @@ def test_endpoint_recovery(crawlos_flask: Tuple[CRAWLOS, Flask]) -> None:
     assert response.json.get("id1") == wfuuid
     assert response.json.get("id2") != wfuuid
 
-    crawlos.sys_db.wait_for_buffer_flush()
+    crawlos._sys_db.wait_for_buffer_flush()
     # Change the workflow status to pending
-    crawlos.sys_db.update_workflow_status(
+    crawlos._sys_db.update_workflow_status(
         {
             "workflow_uuid": wfuuid,
             "status": "PENDING",
