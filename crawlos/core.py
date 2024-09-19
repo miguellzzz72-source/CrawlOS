@@ -298,34 +298,22 @@ def _workflow_wrapper(crawlosreg: "_CRAWLOSRegistry", func: F) -> F:
             "kwargs": kwargs,
         }
         ctx = get_local_crawlos_context()
-        if ctx and ctx.is_workflow():
-            with EnterCRAWLOSChildWorkflow(attributes), CRAWLOSAssumeRole(rr):
-                ctx = assert_current_crawlos_context()  # Now the child ctx
-                status = _init_workflow(
-                    crawlos,
-                    ctx,
-                    inputs=inputs,
-                    wf_name=get_crawlos_func_name(func),
-                    class_name=get_crawlos_class_name(fi, func, args),
-                    config_name=get_config_name(fi, func, args),
-                    temp_wf_type=get_temp_workflow_type(func),
-                )
+        enterWorkflowCtxMgr = (
+            EnterCRAWLOSChildWorkflow if ctx and ctx.is_workflow() else EnterCRAWLOSWorkflow
+        )
+        with enterWorkflowCtxMgr(attributes), CRAWLOSAssumeRole(rr):
+            ctx = assert_current_crawlos_context()  # Now the child ctx
+            status = _init_workflow(
+                crawlos,
+                ctx,
+                inputs=inputs,
+                wf_name=get_crawlos_func_name(func),
+                class_name=get_crawlos_class_name(fi, func, args),
+                config_name=get_config_name(fi, func, args),
+                temp_wf_type=get_temp_workflow_type(func),
+            )
 
-                return _execute_workflow(crawlos, status, func, *args, **kwargs)
-        else:
-            with EnterCRAWLOSWorkflow(attributes), CRAWLOSAssumeRole(rr):
-                ctx = assert_current_crawlos_context()
-                status = _init_workflow(
-                    crawlos,
-                    ctx,
-                    inputs=inputs,
-                    wf_name=get_crawlos_func_name(func),
-                    class_name=get_crawlos_class_name(fi, func, args),
-                    config_name=get_config_name(fi, func, args),
-                    temp_wf_type=get_temp_workflow_type(func),
-                )
-
-                return _execute_workflow(crawlos, status, func, *args, **kwargs)
+            return _execute_workflow(crawlos, status, func, *args, **kwargs)
 
     wrapped_func = cast(F, wrapper)
     return wrapped_func

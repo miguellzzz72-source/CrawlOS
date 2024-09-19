@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import uuid
+from contextlib import AbstractContextManager
 from contextvars import ContextVar
 from enum import Enum
 from types import TracebackType
@@ -344,7 +345,7 @@ class SetWorkflowRecovery:
         return False  # Did not handle
 
 
-class EnterCRAWLOSWorkflow:
+class EnterCRAWLOSWorkflow(AbstractContextManager[CRAWLOSContext, Literal[False]]):
     def __init__(self, attributes: TracedAttributes) -> None:
         self.created_ctx = False
         self.attributes = attributes
@@ -377,7 +378,7 @@ class EnterCRAWLOSWorkflow:
         return False  # Did not handle
 
 
-class EnterCRAWLOSChildWorkflow:
+class EnterCRAWLOSChildWorkflow(AbstractContextManager[CRAWLOSContext, Literal[False]]):
     def __init__(self, attributes: TracedAttributes) -> None:
         self.parent_ctx: Optional[CRAWLOSContext] = None
         self.child_ctx: Optional[CRAWLOSContext] = None
