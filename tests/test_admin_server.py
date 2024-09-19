@@ -95,6 +95,7 @@ def test_admin_recovery(crawlos: CRAWLOS) -> None:
             "authenticated_user": None,
             "authenticated_roles": None,
             "assumed_role": None,
+            "queue_name": None,
         }
     )
     status = crawlos.get_workflow_status(wfuuid)

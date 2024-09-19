@@ -20,7 +20,6 @@ from typing import (
     Tuple,
     Type,
     TypeVar,
-    cast,
 )
 
 from opentelemetry.trace import Span
@@ -40,6 +39,7 @@ from crawlos.core import (
     _WorkflowHandlePolling,
 )
 from crawlos.decorators import classproperty
+from crawlos.queue import Queue, queue_thread
 from crawlos.recovery import _recover_pending_workflows, _startup_recovery_thread
 from crawlos.registrations import (
     CRAWLOSClassInfo,
@@ -138,6 +138,7 @@ class _CRAWLOSRegistry:
         self.workflow_info_map: dict[str, Workflow[..., Any]] = {}
         self.class_info_map: dict[str, type] = {}
         self.instance_info_map: dict[str, object] = {}
+        self.queue_info_map: dict[str, Queue] = {}
         self.pollers: list[_RegisteredJob] = []
         self.crawlos: Optional[CRAWLOS] = None
         self.config: Optional[ConfigFile] = None
@@ -356,6 +357,11 @@ class CRAWLOS:
         # Start flush workflow buffers thread
         self._executor.submit(self._sys_db.flush_workflow_buffers)
 
+        # Start the queue thread
+        evt = threading.Event()
+        self.stop_events.append(evt)
+        self._executor.submit(queue_thread, evt, self)
+
         # Grab any pollers that were deferred and start them
         for evt, func, args, kwargs in self._registry.pollers:
             self.stop_events.append(evt)
@@ -488,13 +494,18 @@ class CRAWLOS:
 
     @classmethod
     def kafka_consumer(
-        cls, config: dict[str, Any], topics: list[str]
+        cls,
+        config: dict[str, Any],
+        topics: list[str],
+        in_order: bool = False,
     ) -> Callable[[KafkaConsumerWorkflow], KafkaConsumerWorkflow]:
         """Decorate a function to be used as a Kafka consumer."""
         try:
             from crawlos.kafka import kafka_consumer
 
-            return kafka_consumer(_get_or_create_crawlos_registry(), config, topics)
+            return kafka_consumer(
+                _get_or_create_crawlos_registry(), config, topics, in_order
+            )
         except ModuleNotFoundError as e:
             raise CRAWLOSException(
                 f"{e.name} dependency not found. Please install {e.name} via your package manager."
@@ -508,7 +519,7 @@ class CRAWLOS:
         **kwargs: P.kwargs,
     ) -> WorkflowHandle[R]:
         """Invoke a workflow function in the background, returning a handle to the ongoing execution."""
-        return _start_workflow(_get_crawlos_instance(), func, *args, **kwargs)
+        return _start_workflow(_get_crawlos_instance(), func, None, True, *args, **kwargs)
 
     @classmethod
     def get_workflow_status(cls, workflow_id: str) -> Optional[WorkflowStatus]:

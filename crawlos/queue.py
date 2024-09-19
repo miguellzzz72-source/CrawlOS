@@ -1,0 +1,36 @@
+import threading
+import time
+from typing import TYPE_CHECKING, Optional
+
+from crawlos.core import P, R, _execute_workflow_id, _start_workflow
+from crawlos.error import CRAWLOSInitializationError
+
+if TYPE_CHECKING:
+    from crawlos.crawlos import CRAWLOS, Workflow, WorkflowHandle
+
+
+class Queue:
+    def __init__(self, name: str, concurrency: Optional[int] = None) -> None:
+        self.name = name
+        self.concurrency = concurrency
+        from crawlos.crawlos import _get_or_create_crawlos_registry
+
+        registry = _get_or_create_crawlos_registry()
+        registry.queue_info_map[self.name] = self
+
+    def enqueue(
+        self, func: "Workflow[P, R]", *args: P.args, **kwargs: P.kwargs
+    ) -> "WorkflowHandle[R]":
+        from crawlos.crawlos import _get_crawlos_instance
+
+        crawlos = _get_crawlos_instance()
+        return _start_workflow(crawlos, func, self.name, False, *args, **kwargs)
+
+
+def queue_thread(stop_event: threading.Event, crawlos: "CRAWLOS") -> None:
+    while not stop_event.is_set():
+        time.sleep(1)
+        for queue_name, queue in crawlos._registry.queue_info_map.items():
+            wf_ids = crawlos._sys_db.start_queued_workflows(queue_name, queue.concurrency)
+            for id in wf_ids:
+                _execute_workflow_id(crawlos, id)

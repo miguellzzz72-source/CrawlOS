@@ -63,6 +63,7 @@ from crawlos.system_database import (
     OperationResultInternal,
     WorkflowInputs,
     WorkflowStatusInternal,
+    WorkflowStatusString,
 )
 
 if TYPE_CHECKING:
@@ -126,6 +127,7 @@ def _init_workflow(
     class_name: Optional[str],
     config_name: Optional[str],
     temp_wf_type: Optional[str],
+    queue: Optional[str] = None,
 ) -> WorkflowStatusInternal:
     wfid = (
         ctx.workflow_id
@@ -134,7 +136,11 @@ def _init_workflow(
     )
     status: WorkflowStatusInternal = {
         "workflow_uuid": wfid,
-        "status": "PENDING",
+        "status": (
+            WorkflowStatusString.PENDING.value
+            if queue is None
+            else WorkflowStatusString.ENQUEUED.value
+        ),
         "name": wf_name,
         "class_name": class_name,
         "config_name": config_name,
@@ -150,20 +156,25 @@ def _init_workflow(
             json.dumps(ctx.authenticated_roles) if ctx.authenticated_roles else None
         ),
         "assumed_role": ctx.assumed_role,
+        "queue_name": queue,
     }
 
     # If we have a class name, the first arg is the instance and do not serialize
     if class_name is not None:
         inputs = {"args": inputs["args"][1:], "kwargs": inputs["kwargs"]}
 
-    if temp_wf_type != "transaction":
+    if temp_wf_type != "transaction" or queue is not None:
         # Synchronously record the status and inputs for workflows and single-step workflows
         # We also have to do this for single-step workflows because of the foreign key constraint on the operation outputs table
+        # TODO: Make this transactional (and with the queue step below)
         crawlos._sys_db.update_workflow_status(status, False, ctx.in_recovery)
         crawlos._sys_db.update_workflow_inputs(wfid, utils.serialize(inputs))
     else:
         # Buffer the inputs for single-transaction workflows, but don't buffer the status
         crawlos._sys_db.buffer_workflow_inputs(wfid, utils.serialize(inputs))
+
+    if queue is not None:
+        crawlos._sys_db.enqueue(wfid, queue)
 
     return status
 
@@ -179,6 +190,8 @@ def _execute_workflow(
         output = func(*args, **kwargs)
         status["status"] = "SUCCESS"
         status["output"] = utils.serialize(output)
+        if status["queue_name"] is not None:
+            crawlos._sys_db.remove_from_queue(status["workflow_uuid"])
         crawlos._sys_db.buffer_workflow_status(status)
     except CRAWLOSWorkflowConflictIDError:
         # Retrieve the workflow handle and wait for the result.
@@ -191,6 +204,8 @@ def _execute_workflow(
     except Exception as error:
         status["status"] = "ERROR"
         status["error"] = utils.serialize(error)
+        if status["queue_name"] is not None:
+            crawlos._sys_db.remove_from_queue(status["workflow_uuid"])
         crawlos._sys_db.update_workflow_status(status)
         raise
 
@@ -249,6 +264,8 @@ def _execute_workflow_id(crawlos: "CRAWLOS", workflow_id: str) -> "WorkflowHandl
                 return _start_workflow(
                     crawlos,
                     wf_func,
+                    status["queue_name"],
+                    True,
                     crawlos._registry.instance_info_map[iname],
                     *inputs["args"],
                     **inputs["kwargs"],
@@ -264,6 +281,8 @@ def _execute_workflow_id(crawlos: "CRAWLOS", workflow_id: str) -> "WorkflowHandl
                 return _start_workflow(
                     crawlos,
                     wf_func,
+                    status["queue_name"],
+                    True,
                     crawlos._registry.class_info_map[class_name],
                     *inputs["args"],
                     **inputs["kwargs"],
@@ -271,7 +290,12 @@ def _execute_workflow_id(crawlos: "CRAWLOS", workflow_id: str) -> "WorkflowHandl
         else:
             with SetWorkflowID(workflow_id):
                 return _start_workflow(
-                    crawlos, wf_func, *inputs["args"], **inputs["kwargs"]
+                    crawlos,
+                    wf_func,
+                    status["queue_name"],
+                    True,
+                    *inputs["args"],
+                    **inputs["kwargs"],
                 )
 
 
@@ -331,6 +355,8 @@ def _workflow(reg: "_CRAWLOSRegistry") -> Callable[[F], F]:
 def _start_workflow(
     crawlos: "CRAWLOS",
     func: "Workflow[P, R]",
+    queue_name: Optional[str],
+    execute_workflow: bool,
     *args: P.args,
     **kwargs: P.kwargs,
 ) -> "WorkflowHandle[R]":
@@ -384,7 +410,11 @@ def _start_workflow(
         class_name=get_crawlos_class_name(fi, func, gin_args),
         config_name=get_config_name(fi, func, gin_args),
         temp_wf_type=get_temp_workflow_type(func),
+        queue=queue_name,
     )
+
+    if not execute_workflow:
+        return _WorkflowHandlePolling(new_wf_id, crawlos)
 
     if fself is not None:
         future = crawlos._executor.submit(
@@ -529,6 +559,7 @@ def _transaction(
         set_crawlos_func_name(temp_wf, "<temp>." + func.__qualname__)
         set_temp_workflow_type(temp_wf, "transaction")
         crawlosreg.register_wf_function(get_crawlos_func_name(temp_wf), wrapped_wf)
+        wrapper.__orig_func = temp_wf  # type: ignore
 
         return cast(F, wrapper)
 
@@ -645,6 +676,7 @@ def _step(
         set_crawlos_func_name(temp_wf, "<temp>." + func.__qualname__)
         set_temp_workflow_type(temp_wf, "step")
         crawlosreg.register_wf_function(get_crawlos_func_name(temp_wf), wrapped_wf)
+        wrapper.__orig_func = temp_wf  # type: ignore
 
         return cast(F, wrapper)
 
