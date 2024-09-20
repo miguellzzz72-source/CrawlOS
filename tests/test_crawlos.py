@@ -1,7 +1,8 @@
 import datetime
+import threading
 import time
 import uuid
-from typing import Any, Optional
+from typing import Optional
 
 import pytest
 import sqlalchemy as sa
@@ -13,7 +14,6 @@ from crawlos import CRAWLOS, ConfigFile, SetWorkflowID, WorkflowHandle, Workflow
 from crawlos.context import assert_current_crawlos_context, get_local_crawlos_context
 from crawlos.error import CRAWLOSMaxStepRetriesExceeded
 from crawlos.system_database import GetWorkflowsInput
-from tests.conftest import default_config
 
 
 def test_simple_workflow(crawlos: CRAWLOS) -> None:
@@ -882,3 +882,23 @@ def test_set_get_events(crawlos: CRAWLOS) -> None:
     with pytest.raises(Exception) as exc_info:
         crawlos.set_event("key1", "value1")
     assert "set_event() must be called from within a workflow" in str(exc_info.value)
+
+
+def test_multi_set_event(crawlos: CRAWLOS) -> None:
+    event = threading.Event()
+
+    wfid = str(uuid.uuid4())
+
+    @CRAWLOS.workflow()
+    def test_setevent_workflow() -> None:
+        assert CRAWLOS.workflow_id == wfid
+        CRAWLOS.set_event("key", "value1")
+        event.wait()
+        CRAWLOS.set_event("key", "value2")
+
+    with SetWorkflowID(wfid):
+        handle = CRAWLOS.start_workflow(test_setevent_workflow)
+    assert CRAWLOS.get_event(wfid, "key") == "value1"
+    event.set()
+    assert handle.get_result() == None
+    assert CRAWLOS.get_event(wfid, "key") == "value2"

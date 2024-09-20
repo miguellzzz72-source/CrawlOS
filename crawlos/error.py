@@ -32,7 +32,6 @@ class CRAWLOSErrorCode(Enum):
     InitializationError = 3
     WorkflowFunctionNotFound = 4
     NonExistentWorkflowError = 5
-    DuplicateWorkflowEventError = 6
     MaxStepRetriesExceeded = 7
     NotAuthorized = 8
 
@@ -84,16 +83,6 @@ class CRAWLOSNonExistentWorkflowError(CRAWLOSException):
         super().__init__(
             f"Sent to non-existent destination workflow ID: {destination_id}",
             crawlos_error_code=CRAWLOSErrorCode.NonExistentWorkflowError.value,
-        )
-
-
-class CRAWLOSDuplicateWorkflowEventError(CRAWLOSException):
-    """Exception raised when a workflow attempts to set an event value more than once per key."""
-
-    def __init__(self, workflow_id: str, key: str):
-        super().__init__(
-            f"Workflow {workflow_id} has already emitted an event with key {key}",
-            crawlos_error_code=CRAWLOSErrorCode.DuplicateWorkflowEventError.value,
         )
 
 

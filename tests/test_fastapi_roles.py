@@ -18,7 +18,7 @@ from crawlos import CRAWLOS, CRAWLOSContextEnsure
 
 # Private API because this is a unit test
 from crawlos.context import assert_current_crawlos_context
-from crawlos.error import CRAWLOSDuplicateWorkflowEventError, CRAWLOSNotAuthorizedError
+from crawlos.error import CRAWLOSInitializationError, CRAWLOSNotAuthorizedError
 from crawlos.system_database import GetWorkflowsInput
 from crawlos.tracer import crawlos_tracer
 
@@ -54,7 +54,7 @@ def test_simple_endpoint(crawlos_fastapi: Tuple[CRAWLOS, FastAPI]) -> None:
 
     @app.get("/crawlosinternalerror")
     def test_crawlos_error_internal() -> None:
-        raise CRAWLOSDuplicateWorkflowEventError("nosuchwf", "test")
+        raise CRAWLOSInitializationError("oh no")
 
     @app.get("/open/{var1}")
     @CRAWLOS.required_roles([])
