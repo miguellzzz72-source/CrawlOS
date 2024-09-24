@@ -884,6 +884,91 @@ def test_set_get_events(crawlos: CRAWLOS) -> None:
     assert "set_event() must be called from within a workflow" in str(exc_info.value)
 
 
+def test_nonserializable_values(crawlos: CRAWLOS) -> None:
+    def invalid_return() -> str:
+        return "literal"
+
+    @CRAWLOS.transaction(isolation_level="READ COMMITTED")
+    def test_ns_transaction(var2: str) -> str:
+        rows = CRAWLOS.sql_session.execute(sa.text("SELECT 1")).fetchall()
+        return invalid_return  #  type: ignore
+
+    @CRAWLOS.step()
+    def test_ns_step(var: str) -> str:
+        return invalid_return  #  type: ignore
+
+    @CRAWLOS.workflow()
+    def test_ns_wf(var: str) -> str:
+        return invalid_return  #  type: ignore
+
+    @CRAWLOS.transaction(isolation_level="READ COMMITTED")
+    def test_reg_transaction(var2: str) -> str:
+        rows = CRAWLOS.sql_session.execute(sa.text("SELECT 1")).fetchall()
+        return var2
+
+    @CRAWLOS.step()
+    def test_reg_step(var: str) -> str:
+        return var
+
+    @CRAWLOS.workflow()
+    def test_reg_wf(var: str) -> str:
+        return test_reg_step(var) + test_reg_transaction(var)
+
+    @CRAWLOS.workflow()
+    def test_ns_event(var: str) -> str:
+        CRAWLOS.set_event("aaa", invalid_return)
+        return test_reg_step(var) + test_reg_transaction(var)
+
+    @CRAWLOS.workflow()
+    def test_bad_wf1(var: str) -> str:
+        return test_reg_step(invalid_return) + test_reg_transaction(var)  # type: ignore
+
+    @CRAWLOS.workflow()
+    def test_bad_wf2(var: str) -> str:
+        return test_reg_step(var) + test_reg_transaction(invalid_return)  # type: ignore
+
+    @CRAWLOS.workflow()
+    def test_bad_wf3(var: str) -> str:
+        return test_ns_transaction(var)
+
+    @CRAWLOS.workflow()
+    def test_bad_wf4(var: str) -> str:
+        return test_ns_step(var)
+
+    with pytest.raises(Exception) as exc_info:
+        test_ns_transaction("h")
+    assert "data item should not be a function" in str(exc_info.value)
+    with pytest.raises(Exception) as exc_info:
+        test_ns_step("f")
+    assert "data item should not be a function" in str(exc_info.value)
+    with pytest.raises(Exception) as exc_info:
+        test_ns_wf("g")
+    assert "data item should not be a function" in str(exc_info.value)
+
+    wfh = CRAWLOS.start_workflow(test_reg_wf, "a")
+    with pytest.raises(Exception) as exc_info:
+        CRAWLOS.send(wfh.workflow_id, invalid_return, "sss")
+    assert "data item should not be a function" in str(exc_info.value)
+    wfh.get_result()
+
+    with pytest.raises(Exception) as exc_info:
+        test_ns_event("e")
+    assert "data item should not be a function" in str(exc_info.value)
+
+    with pytest.raises(Exception) as exc_info:
+        test_bad_wf1("a")
+    assert "data item should not be a function" in str(exc_info.value)
+    with pytest.raises(Exception) as exc_info:
+        test_bad_wf2("b")
+    assert "data item should not be a function" in str(exc_info.value)
+    with pytest.raises(Exception) as exc_info:
+        test_bad_wf3("c")
+    assert "data item should not be a function" in str(exc_info.value)
+    with pytest.raises(Exception) as exc_info:
+        test_bad_wf4("d")
+    assert "data item should not be a function" in str(exc_info.value)
+
+
 def test_multi_set_event(crawlos: CRAWLOS) -> None:
     event = threading.Event()
 
