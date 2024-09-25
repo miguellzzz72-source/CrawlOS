@@ -14,7 +14,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 # Public API
-from crawlos import CRAWLOS, CRAWLOSContextEnsure
+from crawlos import CRAWLOS, CRAWLOSContextSetAuth
 
 # Private API because this is a unit test
 from crawlos.context import assert_current_crawlos_context
@@ -38,15 +38,9 @@ def test_simple_endpoint(crawlos_fastapi: Tuple[CRAWLOS, FastAPI]) -> None:
     async def authMiddleware(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
-        with CRAWLOSContextEnsure():
-            prev_user = CRAWLOS.authenticated_user
-            prev_roles = CRAWLOS.authenticated_roles
-            CRAWLOS.set_authentication("user1", ["user", "engineer"])
-            try:
-                response = await call_next(request)
-                return response
-            finally:
-                CRAWLOS.set_authentication(prev_user, prev_roles)
+        with CRAWLOSContextSetAuth("user1", ["user", "engineer"]):
+            response = await call_next(request)
+            return response
 
     @app.get("/crawloserror")
     def test_crawlos_error() -> None:
@@ -238,15 +232,9 @@ def test_jwt_endpoint(crawlos_fastapi: Tuple[CRAWLOS, FastAPI]) -> None:
         except Exception as e:
             pass
 
-        with CRAWLOSContextEnsure():
-            prev_user = CRAWLOS.authenticated_user
-            prev_roles = CRAWLOS.authenticated_roles
-            CRAWLOS.set_authentication(user, roles)
-            try:
-                response = await call_next(request)
-                return response
-            finally:
-                CRAWLOS.set_authentication(prev_user, prev_roles)
+        with CRAWLOSContextSetAuth(user, roles):
+            response = await call_next(request)
+            return response
 
     @app.get("/open/{var1}")
     @CRAWLOS.required_roles([])

@@ -1,5 +1,5 @@
 from . import error as error
-from .context import CRAWLOSContextEnsure, SetWorkflowID
+from .context import CRAWLOSContextEnsure, CRAWLOSContextSetAuth, SetWorkflowID
 from .crawlos import CRAWLOS, CRAWLOSConfiguredInstance, WorkflowHandle, WorkflowStatus
 from .crawlos_config import ConfigFile, get_crawlos_database_url, load_config
 from .kafka_message import KafkaMessage
@@ -11,6 +11,7 @@ __all__ = [
     "CRAWLOS",
     "CRAWLOSConfiguredInstance",
     "CRAWLOSContextEnsure",
+    "CRAWLOSContextSetAuth",
     "GetWorkflowsInput",
     "KafkaMessage",
     "SetWorkflowID",
