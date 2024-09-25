@@ -3,6 +3,8 @@ from enum import Enum
 from types import FunctionType
 from typing import Any, Callable, List, Literal, Optional, Tuple, Type, cast
 
+DEFAULT_MAX_RECOVERY_ATTEMPTS = 50
+
 
 def get_crawlos_func_name(f: Any) -> str:
     if hasattr(f, "crawlos_function_name"):
@@ -47,6 +49,7 @@ class CRAWLOSFuncInfo:
         self.class_info: Optional[CRAWLOSClassInfo] = None
         self.func_type: CRAWLOSFuncType = CRAWLOSFuncType.Unknown
         self.required_roles: Optional[List[str]] = None
+        self.max_recovery_attempts = DEFAULT_MAX_RECOVERY_ATTEMPTS
 
 
 def get_or_create_class_info(cls: Type[Any]) -> CRAWLOSClassInfo:

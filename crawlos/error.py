@@ -32,6 +32,7 @@ class CRAWLOSErrorCode(Enum):
     InitializationError = 3
     WorkflowFunctionNotFound = 4
     NonExistentWorkflowError = 5
+    DeadLetterQueueError = 6
     MaxStepRetriesExceeded = 7
     NotAuthorized = 8
 
@@ -83,6 +84,16 @@ class CRAWLOSNonExistentWorkflowError(CRAWLOSException):
         super().__init__(
             f"Sent to non-existent destination workflow ID: {destination_id}",
             crawlos_error_code=CRAWLOSErrorCode.NonExistentWorkflowError.value,
+        )
+
+
+class CRAWLOSDeadLetterQueueError(CRAWLOSException):
+    """Exception raised when a workflow database record does not exist for a given ID."""
+
+    def __init__(self, wf_id: str, max_retries: int):
+        super().__init__(
+            f"Workflow {wf_id} has been moved to the dead-letter queue after exceeding the maximum of ${max_retries} retries",
+            crawlos_error_code=CRAWLOSErrorCode.DeadLetterQueueError.value,
         )
 
 

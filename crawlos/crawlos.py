@@ -42,6 +42,7 @@ from crawlos.decorators import classproperty
 from crawlos.queue import Queue, queue_thread
 from crawlos.recovery import _recover_pending_workflows, _startup_recovery_thread
 from crawlos.registrations import (
+    DEFAULT_MAX_RECOVERY_ATTEMPTS,
     CRAWLOSClassInfo,
     get_or_create_class_info,
     set_crawlos_func_name,
@@ -401,9 +402,11 @@ class CRAWLOS:
 
     # Decorators for CRAWLOS functionality
     @classmethod
-    def workflow(cls) -> Callable[[F], F]:
+    def workflow(
+        cls, *, max_recovery_attempts: int = DEFAULT_MAX_RECOVERY_ATTEMPTS
+    ) -> Callable[[F], F]:
         """Decorate a function for use as a CRAWLOS workflow."""
-        return _workflow(_get_or_create_crawlos_registry())
+        return _workflow(_get_or_create_crawlos_registry(), max_recovery_attempts)
 
     @classmethod
     def transaction(
