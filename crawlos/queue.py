@@ -1,9 +1,9 @@
 import threading
 import time
+import traceback
 from typing import TYPE_CHECKING, Optional
 
 from crawlos.core import P, R, _execute_workflow_id, _start_workflow
-from crawlos.error import CRAWLOSInitializationError
 
 if TYPE_CHECKING:
     from crawlos.crawlos import CRAWLOS, Workflow, WorkflowHandle
@@ -31,6 +31,13 @@ def queue_thread(stop_event: threading.Event, crawlos: "CRAWLOS") -> None:
     while not stop_event.is_set():
         time.sleep(1)
         for queue_name, queue in crawlos._registry.queue_info_map.items():
-            wf_ids = crawlos._sys_db.start_queued_workflows(queue_name, queue.concurrency)
-            for id in wf_ids:
-                _execute_workflow_id(crawlos, id)
+            try:
+                wf_ids = crawlos._sys_db.start_queued_workflows(
+                    queue_name, queue.concurrency
+                )
+                for id in wf_ids:
+                    _execute_workflow_id(crawlos, id)
+            except Exception:
+                crawlos.logger.warning(
+                    f"Exception encountered in queue thread: {traceback.format_exc()}"
+                )
