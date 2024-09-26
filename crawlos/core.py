@@ -185,7 +185,8 @@ def _execute_workflow(
         status["status"] = "SUCCESS"
         status["output"] = utils.serialize(output)
         if status["queue_name"] is not None:
-            crawlos._sys_db.remove_from_queue(status["workflow_uuid"])
+            queue = crawlos._registry.queue_info_map[status["queue_name"]]
+            crawlos._sys_db.remove_from_queue(status["workflow_uuid"], queue)
         crawlos._sys_db.buffer_workflow_status(status)
     except CRAWLOSWorkflowConflictIDError:
         # Retrieve the workflow handle and wait for the result.
@@ -199,7 +200,8 @@ def _execute_workflow(
         status["status"] = "ERROR"
         status["error"] = utils.serialize_exception(error)
         if status["queue_name"] is not None:
-            crawlos._sys_db.remove_from_queue(status["workflow_uuid"])
+            queue = crawlos._registry.queue_info_map[status["queue_name"]]
+            crawlos._sys_db.remove_from_queue(status["workflow_uuid"], queue)
         crawlos._sys_db.update_workflow_status(status)
         raise
 
@@ -222,7 +224,7 @@ def _execute_workflow_wthread(
         with EnterCRAWLOSWorkflow(attributes):
             try:
                 return _execute_workflow(crawlos, status, func, *args, **kwargs)
-            except Exception as e:
+            except Exception:
                 crawlos.logger.error(
                     f"Exception encountered in asynchronous workflow: {traceback.format_exc()}"
                 )
