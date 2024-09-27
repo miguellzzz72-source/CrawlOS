@@ -15,7 +15,7 @@ def queue_entries_are_cleaned_up(crawlos: CRAWLOS) -> bool:
     success = False
     for i in range(max_tries):
         with crawlos._sys_db.engine.begin() as c:
-            query = sa.select(sa.func.count()).select_from(SystemSchema.job_queue)
+            query = sa.select(sa.func.count()).select_from(SystemSchema.workflow_queue)
             row = c.execute(query).fetchone()
             assert row is not None
             count = row[0]
@@ -77,6 +77,7 @@ def test_one_at_a_time(crawlos: CRAWLOS) -> None:
 
     queue = Queue("test_queue", 1)
     handle1 = queue.enqueue(workflow_one)
+    assert handle1.get_status().queue_name == "test_queue"
     handle2 = queue.enqueue(workflow_two)
 
     main_thread_event.wait()
@@ -120,6 +121,39 @@ def test_one_at_a_time_with_limiter(crawlos: CRAWLOS) -> None:
     assert handle2.get_result() == None
     assert flag
     assert wf_counter == 1
+
+
+def test_queue_childwf(crawlos: CRAWLOS) -> None:
+    queue = Queue("child_queue", 3)
+
+    @CRAWLOS.workflow()
+    def test_child_wf(val: str) -> str:
+        CRAWLOS.recv("release", 30)
+        return val + "d"
+
+    @CRAWLOS.workflow()
+    def test_workflow(var1: str, var2: str) -> str:
+        wfh1 = queue.enqueue(test_child_wf, var1)
+        wfh2 = queue.enqueue(test_child_wf, var2)
+        wfh3 = queue.enqueue(test_child_wf, var1)
+        wfh4 = queue.enqueue(test_child_wf, var2)
+
+        CRAWLOS.sleep(1)
+        assert wfh4.get_status().status == "ENQUEUED"
+
+        CRAWLOS.send(wfh1.get_workflow_id(), "go", "release")
+        CRAWLOS.send(wfh2.get_workflow_id(), "go", "release")
+        CRAWLOS.send(wfh3.get_workflow_id(), "go", "release")
+        CRAWLOS.send(wfh4.get_workflow_id(), "go", "release")
+
+        return (
+            wfh1.get_result()
+            + wfh2.get_result()
+            + wfh3.get_result()
+            + wfh4.get_result()
+        )
+
+    assert test_workflow("a", "b") == "adbdadbd"
 
 
 def test_queue_step(crawlos: CRAWLOS) -> None:
