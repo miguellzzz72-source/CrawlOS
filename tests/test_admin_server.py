@@ -123,3 +123,39 @@ def test_admin_recovery(crawlos: CRAWLOS) -> None:
             time.sleep(1)
             print(f"Attempt {attempt + 1} failed. Retrying in 1 second...")
     assert succeeded, "Workflow did not recover"
+
+
+def test_admin_diff_port(cleanup_test_databases: None) -> None:
+    # Initialize singleton
+    CRAWLOS.destroy()  # In case of other tests leaving it
+
+    config_string = """name: test-app
+language: python
+database:
+  hostname: localhost
+  port: 5432
+  username: postgres
+  password: ${PGPASSWORD}
+  app_db_name: crawlostestpy
+runtimeConfig:
+  start:
+    - python3 main.py
+  admin_port: 8001
+"""
+    # Write the config to a text file for the moment
+    with open("crawlos-config.yaml", "w") as file:
+        file.write(config_string)
+
+    try:
+        # Initialize CRAWLOS
+        CRAWLOS()
+        CRAWLOS.launch()
+
+        # Test GET /crawlos-healthz
+        response = requests.get("http://localhost:8001/crawlos-healthz", timeout=5)
+        assert response.status_code == 200
+        assert response.text == "healthy"
+    finally:
+        # Clean up after the test
+        CRAWLOS.destroy()
+        os.remove("crawlos-config.yaml")
