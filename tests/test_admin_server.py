@@ -48,6 +48,13 @@ def test_admin_endpoints(crawlos: CRAWLOS) -> None:
     response = requests.post("http://localhost:3001/stuff", timeout=5)
     assert response.status_code == 404
 
+    response = requests.get("http://localhost:3001/deactivate", timeout=5)
+    assert response.status_code == 200
+
+    for event in crawlos.stop_events:
+        assert event.is_set(), "Event is not set!"
+
+
 
 def test_admin_recovery(crawlos: CRAWLOS) -> None:
     os.environ["CRAWLOS__VMID"] = "testexecutor"

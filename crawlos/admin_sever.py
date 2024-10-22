@@ -18,6 +18,7 @@ if TYPE_CHECKING:
 health_check_path = "/crawlos-healthz"
 workflow_recovery_path = "/crawlos-workflow-recovery"
 perf_path = "/crawlos-perf"
+deactivate_path = "/deactivate"
 
 
 class AdminServer:
@@ -66,6 +67,15 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
             self.send_response(200)
             self._end_headers()
             self.wfile.write(json.dumps(perf_util).encode("utf-8"))
+        elif self.path == deactivate_path:
+            crawlos_logger.info("Deactivating CRAWLOS")
+            # Stop all scheduled workflows, queues, and kafka loops
+            for event in self.crawlos.stop_events: 
+                event.set()
+
+            self.send_response(200)
+            self._end_headers()
+            self.wfile.write("deactivated".encode("utf-8"))
         else:
             self.send_response(404)
             self._end_headers()
