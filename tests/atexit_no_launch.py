@@ -1,5 +1,5 @@
 from crawlos import CRAWLOS
-from crawlos.crawlos_config import ConfigFile
+from crawlos._crawlos_config import ConfigFile
 
 
 @CRAWLOS.workflow()

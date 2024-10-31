@@ -12,9 +12,9 @@ import sqlalchemy as sa
 from crawlos import CRAWLOS, ConfigFile, SetWorkflowID, WorkflowHandle, WorkflowStatusString
 
 # Private API because this is a test
-from crawlos.context import assert_current_crawlos_context, get_local_crawlos_context
-from crawlos.error import CRAWLOSMaxStepRetriesExceeded
-from crawlos.system_database import GetWorkflowsInput
+from crawlos._context import assert_current_crawlos_context, get_local_crawlos_context
+from crawlos._error import CRAWLOSMaxStepRetriesExceeded
+from crawlos._sys_db import GetWorkflowsInput
 
 
 def test_simple_workflow(crawlos: CRAWLOS) -> None:

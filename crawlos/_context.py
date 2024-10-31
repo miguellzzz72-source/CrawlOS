@@ -7,14 +7,14 @@ from contextlib import AbstractContextManager
 from contextvars import ContextVar
 from enum import Enum
 from types import TracebackType
-from typing import TYPE_CHECKING, List, Literal, Optional, Type, TypedDict
+from typing import List, Literal, Optional, Type, TypedDict
 
 from opentelemetry.trace import Span, Status, StatusCode
 from sqlalchemy.orm import Session
 
-from .logger import crawlos_logger
-from .request import Request
-from .tracer import crawlos_tracer
+from ._logger import crawlos_logger
+from ._request import Request
+from ._tracer import crawlos_tracer
 
 
 # These are used to tag OTel traces
@@ -202,21 +202,21 @@ class CRAWLOSContext:
 ##############################################################
 
 
-crawlos_context_var: ContextVar[Optional[CRAWLOSContext]] = ContextVar(
+_crawlos_context_var: ContextVar[Optional[CRAWLOSContext]] = ContextVar(
     "crawlos_context", default=None
 )
 
 
-def set_local_crawlos_context(ctx: Optional[CRAWLOSContext]) -> None:
-    crawlos_context_var.set(ctx)
+def _set_local_crawlos_context(ctx: Optional[CRAWLOSContext]) -> None:
+    _crawlos_context_var.set(ctx)
 
 
-def clear_local_crawlos_context() -> None:
-    crawlos_context_var.set(None)
+def _clear_local_crawlos_context() -> None:
+    _crawlos_context_var.set(None)
 
 
 def get_local_crawlos_context() -> Optional[CRAWLOSContext]:
-    return crawlos_context_var.get()
+    return _crawlos_context_var.get()
 
 
 def assert_current_crawlos_context() -> CRAWLOSContext:
@@ -239,7 +239,7 @@ class CRAWLOSContextEnsure:
         ctx = get_local_crawlos_context()
         if ctx is None:
             self.created_ctx = True
-            set_local_crawlos_context(CRAWLOSContext())
+            _set_local_crawlos_context(CRAWLOSContext())
         return assert_current_crawlos_context()
 
     def __exit__(
@@ -250,7 +250,7 @@ class CRAWLOSContextEnsure:
     ) -> Literal[False]:
         # Code to clean up the basic context if we created it
         if self.created_ctx:
-            clear_local_crawlos_context()
+            _clear_local_crawlos_context()
         return False  # Did not handle
 
 
@@ -261,7 +261,7 @@ class CRAWLOSContextSwap:
 
     def __enter__(self) -> CRAWLOSContextSwap:
         self.prev_ctx = get_local_crawlos_context()
-        set_local_crawlos_context(self.next_ctx)
+        _set_local_crawlos_context(self.next_ctx)
         return self
 
     def __exit__(
@@ -271,7 +271,7 @@ class CRAWLOSContextSwap:
         traceback: Optional[TracebackType],
     ) -> Literal[False]:
         assert get_local_crawlos_context() == self.next_ctx
-        set_local_crawlos_context(self.prev_ctx)
+        _set_local_crawlos_context(self.prev_ctx)
         return False  # Did not handle
 
 
@@ -301,7 +301,7 @@ class SetWorkflowID:
         ctx = get_local_crawlos_context()
         if ctx is None:
             self.created_ctx = True
-            set_local_crawlos_context(CRAWLOSContext())
+            _set_local_crawlos_context(CRAWLOSContext())
         assert_current_crawlos_context().id_assigned_for_next_workflow = self.wfid
         return self
 
@@ -313,7 +313,7 @@ class SetWorkflowID:
     ) -> Literal[False]:
         # Code to clean up the basic context if we created it
         if self.created_ctx:
-            clear_local_crawlos_context()
+            _clear_local_crawlos_context()
         return False  # Did not handle
 
 
@@ -326,7 +326,7 @@ class SetWorkflowRecovery:
         ctx = get_local_crawlos_context()
         if ctx is None:
             self.created_ctx = True
-            set_local_crawlos_context(CRAWLOSContext())
+            _set_local_crawlos_context(CRAWLOSContext())
         assert_current_crawlos_context().in_recovery = True
 
         return self
@@ -341,7 +341,7 @@ class SetWorkflowRecovery:
         assert_current_crawlos_context().in_recovery = False
         # Code to clean up the basic context if we created it
         if self.created_ctx:
-            clear_local_crawlos_context()
+            _clear_local_crawlos_context()
         return False  # Did not handle
 
 
@@ -356,7 +356,7 @@ class EnterCRAWLOSWorkflow(AbstractContextManager[CRAWLOSContext, Literal[False]
         if ctx is None:
             self.created_ctx = True
             ctx = CRAWLOSContext()
-            set_local_crawlos_context(ctx)
+            _set_local_crawlos_context(ctx)
         assert not ctx.is_within_workflow()
         ctx.start_workflow(
             None, self.attributes
@@ -374,7 +374,7 @@ class EnterCRAWLOSWorkflow(AbstractContextManager[CRAWLOSContext, Literal[False]
         ctx.end_workflow(exc_value)
         # Code to clean up the basic context if we created it
         if self.created_ctx:
-            clear_local_crawlos_context()
+            _clear_local_crawlos_context()
         return False  # Did not handle
 
 
@@ -394,7 +394,7 @@ class EnterCRAWLOSChildWorkflow(AbstractContextManager[CRAWLOSContext, Literal[F
                 ctx.workflow_id + "-" + str(ctx.function_id)
             )
         self.child_ctx = ctx.create_child()
-        set_local_crawlos_context(self.child_ctx)
+        _set_local_crawlos_context(self.child_ctx)
         self.child_ctx.start_workflow(None, attributes=self.attributes)
         return self.child_ctx
 
@@ -409,7 +409,7 @@ class EnterCRAWLOSChildWorkflow(AbstractContextManager[CRAWLOSContext, Literal[F
         ctx.end_workflow(exc_value)
         # Return to parent ctx
         assert self.parent_ctx
-        set_local_crawlos_context(self.parent_ctx)
+        _set_local_crawlos_context(self.parent_ctx)
         return False  # Did not handle
 
 
@@ -473,7 +473,7 @@ class EnterCRAWLOSHandler:
         ctx = get_local_crawlos_context()
         if ctx is None:
             self.created_ctx = True
-            set_local_crawlos_context(CRAWLOSContext())
+            _set_local_crawlos_context(CRAWLOSContext())
         ctx = assert_current_crawlos_context()
         ctx.start_handler(self.attributes)
         return self
@@ -488,7 +488,7 @@ class EnterCRAWLOSHandler:
         ctx.end_handler(exc_value)
         # Code to clean up the basic context if we created it
         if self.created_ctx:
-            clear_local_crawlos_context()
+            _clear_local_crawlos_context()
         return False  # Did not handle
 
 
@@ -504,7 +504,7 @@ class CRAWLOSContextSetAuth(CRAWLOSContextEnsure):
         ctx = get_local_crawlos_context()
         if ctx is None:
             self.created_ctx = True
-            set_local_crawlos_context(CRAWLOSContext())
+            _set_local_crawlos_context(CRAWLOSContext())
         ctx = assert_current_crawlos_context()
         self.prev_user = ctx.authenticated_user
         self.prev_roles = ctx.authenticated_roles
@@ -521,7 +521,7 @@ class CRAWLOSContextSetAuth(CRAWLOSContextEnsure):
         ctx.set_authentication(self.prev_user, self.prev_roles)
         # Clean up the basic context if we created it
         if self.created_ctx:
-            clear_local_crawlos_context()
+            _clear_local_crawlos_context()
         return False  # Did not handle
 
 

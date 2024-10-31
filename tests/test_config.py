@@ -7,8 +7,8 @@ import pytest
 
 # Public API
 from crawlos import load_config
-from crawlos.crawlos_config import set_env_vars
-from crawlos.error import CRAWLOSInitializationError
+from crawlos._crawlos_config import _set_env_vars
+from crawlos._error import CRAWLOSInitializationError
 
 mock_filename = "test.yaml"
 original_open = __builtins__["open"]
@@ -62,7 +62,7 @@ def test_valid_config(mocker):
     assert configFile["env"]["foo"] == "FOOFOO"
     assert configFile["env"]["bob"] is None  # Unset environment variable
 
-    set_env_vars(configFile)
+    _set_env_vars(configFile)
     assert os.environ["bazbaz"] == "BAZBAZ"
     assert os.environ["foo"] == "FOOFOO"
     assert "bob" not in os.environ

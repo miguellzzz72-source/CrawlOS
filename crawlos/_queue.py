@@ -2,10 +2,10 @@ import threading
 import traceback
 from typing import TYPE_CHECKING, Optional, TypedDict
 
-from crawlos.core import P, R, _execute_workflow_id, _start_workflow
+from ._core import P, R, execute_workflow_by_id, start_workflow
 
 if TYPE_CHECKING:
-    from crawlos.crawlos import CRAWLOS, Workflow, WorkflowHandle
+    from ._crawlos import CRAWLOS, Workflow, WorkflowHandle
 
 
 class QueueRateLimit(TypedDict):
@@ -37,7 +37,7 @@ class Queue:
         self.name = name
         self.concurrency = concurrency
         self.limiter = limiter
-        from crawlos.crawlos import _get_or_create_crawlos_registry
+        from ._crawlos import _get_or_create_crawlos_registry
 
         registry = _get_or_create_crawlos_registry()
         registry.queue_info_map[self.name] = self
@@ -45,13 +45,13 @@ class Queue:
     def enqueue(
         self, func: "Workflow[P, R]", *args: P.args, **kwargs: P.kwargs
     ) -> "WorkflowHandle[R]":
-        from crawlos.crawlos import _get_crawlos_instance
+        from ._crawlos import _get_crawlos_instance
 
         crawlos = _get_crawlos_instance()
-        return _start_workflow(crawlos, func, self.name, False, *args, **kwargs)
+        return start_workflow(crawlos, func, self.name, False, *args, **kwargs)
 
 
-def queue_thread(stop_event: threading.Event, crawlos: "CRAWLOS") -> None:
+def _queue_thread(stop_event: threading.Event, crawlos: "CRAWLOS") -> None:
     while not stop_event.is_set():
         if stop_event.wait(timeout=1):
             return
@@ -59,7 +59,7 @@ def queue_thread(stop_event: threading.Event, crawlos: "CRAWLOS") -> None:
             try:
                 wf_ids = crawlos._sys_db.start_queued_workflows(queue)
                 for id in wf_ids:
-                    _execute_workflow_id(crawlos, id)
+                    execute_workflow_by_id(crawlos, id)
             except Exception:
                 crawlos.logger.warning(
                     f"Exception encountered in queue thread: {traceback.format_exc()}"

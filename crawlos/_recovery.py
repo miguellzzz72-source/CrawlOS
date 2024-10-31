@@ -4,15 +4,15 @@ import time
 import traceback
 from typing import TYPE_CHECKING, Any, List
 
-from crawlos.context import SetWorkflowRecovery
-from crawlos.core import _execute_workflow_id
-from crawlos.error import CRAWLOSWorkflowFunctionNotFoundError
+from ._context import SetWorkflowRecovery
+from ._core import execute_workflow_by_id
+from ._error import CRAWLOSWorkflowFunctionNotFoundError
 
 if TYPE_CHECKING:
-    from crawlos.crawlos import CRAWLOS, WorkflowHandle
+    from ._crawlos import CRAWLOS, WorkflowHandle
 
 
-def _startup_recovery_thread(crawlos: "CRAWLOS", workflow_ids: List[str]) -> None:
+def startup_recovery_thread(crawlos: "CRAWLOS", workflow_ids: List[str]) -> None:
     """Attempt to recover local pending workflows on startup using a background thread."""
     stop_event = threading.Event()
     crawlos.stop_events.append(stop_event)
@@ -20,7 +20,7 @@ def _startup_recovery_thread(crawlos: "CRAWLOS", workflow_ids: List[str]) -> Non
         try:
             for workflowID in list(workflow_ids):
                 with SetWorkflowRecovery():
-                    _execute_workflow_id(crawlos, workflowID)
+                    execute_workflow_by_id(crawlos, workflowID)
                 workflow_ids.remove(workflowID)
         except CRAWLOSWorkflowFunctionNotFoundError:
             time.sleep(1)
@@ -31,7 +31,7 @@ def _startup_recovery_thread(crawlos: "CRAWLOS", workflow_ids: List[str]) -> Non
             raise e
 
 
-def _recover_pending_workflows(
+def recover_pending_workflows(
     crawlos: "CRAWLOS", executor_ids: List[str] = ["local"]
 ) -> List["WorkflowHandle[Any]"]:
     workflow_handles: List["WorkflowHandle[Any]"] = []
@@ -46,7 +46,7 @@ def _recover_pending_workflows(
 
         for workflowID in workflow_ids:
             with SetWorkflowRecovery():
-                handle = _execute_workflow_id(crawlos, workflowID)
+                handle = execute_workflow_by_id(crawlos, workflowID)
             workflow_handles.append(handle)
 
     crawlos.logger.info("Recovered pending workflows")

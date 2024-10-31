@@ -10,7 +10,7 @@ import pytest
 from crawlos import CRAWLOS, SetWorkflowID, WorkflowHandle
 
 # Private API used because this is a test
-from crawlos.context import CRAWLOSContextEnsure, assert_current_crawlos_context
+from crawlos._context import CRAWLOSContextEnsure, assert_current_crawlos_context
 from tests.conftest import default_config
 
 

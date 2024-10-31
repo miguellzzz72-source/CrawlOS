@@ -5,7 +5,7 @@ import sqlalchemy as sa
 from flask import Flask, Response, jsonify
 
 from crawlos import CRAWLOS
-from crawlos.context import assert_current_crawlos_context
+from crawlos._context import assert_current_crawlos_context
 
 
 def test_flask_endpoint(crawlos_flask: Tuple[CRAWLOS, Flask]) -> None:

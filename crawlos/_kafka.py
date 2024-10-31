@@ -3,24 +3,24 @@ from typing import TYPE_CHECKING, Any, Callable, NoReturn
 
 from confluent_kafka import Consumer, KafkaError, KafkaException
 
-from crawlos.queue import Queue
+from ._queue import Queue
 
 if TYPE_CHECKING:
-    from crawlos.crawlos import _CRAWLOSRegistry
+    from ._crawlos import CRAWLOSRegistry
 
-from .context import SetWorkflowID
-from .error import CRAWLOSInitializationError
-from .kafka_message import KafkaMessage
-from .logger import crawlos_logger
+from ._context import SetWorkflowID
+from ._error import CRAWLOSInitializationError
+from ._kafka_message import KafkaMessage
+from ._logger import crawlos_logger
 
-KafkaConsumerWorkflow = Callable[[KafkaMessage], None]
+_KafkaConsumerWorkflow = Callable[[KafkaMessage], None]
 
-kafka_queue: Queue
-in_order_kafka_queues: dict[str, Queue] = {}
+_kafka_queue: Queue
+_in_order_kafka_queues: dict[str, Queue] = {}
 
 
 def _kafka_consumer_loop(
-    func: KafkaConsumerWorkflow,
+    func: _KafkaConsumerWorkflow,
     config: dict[str, Any],
     topics: list[str],
     stop_event: threading.Event,
@@ -76,19 +76,19 @@ def _kafka_consumer_loop(
                 ):
                     if in_order:
                         assert msg.topic is not None
-                        queue = in_order_kafka_queues[msg.topic]
+                        queue = _in_order_kafka_queues[msg.topic]
                         queue.enqueue(func, msg)
                     else:
-                        kafka_queue.enqueue(func, msg)
+                        _kafka_queue.enqueue(func, msg)
 
     finally:
         consumer.close()
 
 
 def kafka_consumer(
-    crawlosreg: "_CRAWLOSRegistry", config: dict[str, Any], topics: list[str], in_order: bool
-) -> Callable[[KafkaConsumerWorkflow], KafkaConsumerWorkflow]:
-    def decorator(func: KafkaConsumerWorkflow) -> KafkaConsumerWorkflow:
+    crawlosreg: "CRAWLOSRegistry", config: dict[str, Any], topics: list[str], in_order: bool
+) -> Callable[[_KafkaConsumerWorkflow], _KafkaConsumerWorkflow]:
+    def decorator(func: _KafkaConsumerWorkflow) -> _KafkaConsumerWorkflow:
         if in_order:
             for topic in topics:
                 if topic.startswith("^"):
@@ -96,10 +96,10 @@ def kafka_consumer(
                         f"Error: in-order processing is not supported for regular expression topic selectors ({topic})"
                     )
                 queue = Queue(f"_crawlos_kafka_queue_topic_{topic}", concurrency=1)
-                in_order_kafka_queues[topic] = queue
+                _in_order_kafka_queues[topic] = queue
         else:
-            global kafka_queue
-            kafka_queue = Queue("_crawlos_internal_queue")
+            global _kafka_queue
+            _kafka_queue = Queue("_crawlos_internal_queue")
         stop_event = threading.Event()
         crawlosreg.register_poller(
             stop_event, _kafka_consumer_loop, func, config, topics, stop_event, in_order

@@ -9,8 +9,8 @@ from sqlalchemy.exc import OperationalError
 
 # Public API
 from crawlos import CRAWLOS, GetWorkflowsInput, SetWorkflowID
-from crawlos.error import CRAWLOSDeadLetterQueueError, CRAWLOSErrorCode, CRAWLOSException
-from crawlos.system_database import WorkflowStatusString
+from crawlos._error import CRAWLOSDeadLetterQueueError, CRAWLOSErrorCode, CRAWLOSException
+from crawlos._sys_db import WorkflowStatusString
 
 
 def test_transaction_errors(crawlos: CRAWLOS) -> None:

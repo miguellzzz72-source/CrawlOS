@@ -28,7 +28,7 @@ from time import sleep
 import dateutil.tz
 import pytz
 
-from crawlos.scheduler.croniter import (
+from crawlos._croniter import (
     CroniterBadCronError,
     CroniterBadDateError,
     CroniterNotAlphaError,

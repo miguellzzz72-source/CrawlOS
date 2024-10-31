@@ -17,10 +17,10 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from crawlos import CRAWLOS, CRAWLOSContextSetAuth
 
 # Private API because this is a unit test
-from crawlos.context import assert_current_crawlos_context
-from crawlos.error import CRAWLOSInitializationError, CRAWLOSNotAuthorizedError
-from crawlos.system_database import GetWorkflowsInput
-from crawlos.tracer import crawlos_tracer
+from crawlos._context import assert_current_crawlos_context
+from crawlos._error import CRAWLOSInitializationError, CRAWLOSNotAuthorizedError
+from crawlos._sys_db import GetWorkflowsInput
+from crawlos._tracer import crawlos_tracer
 
 
 @pytest.mark.order(1)

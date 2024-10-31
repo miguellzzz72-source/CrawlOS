@@ -6,7 +6,7 @@ import sqlalchemy as sa
 from crawlos import CRAWLOS, CRAWLOSConfiguredInstance
 
 # Private API used because this is a test
-from crawlos.context import assert_current_crawlos_context
+from crawlos._context import assert_current_crawlos_context
 
 
 @CRAWLOS.crawlos_class()

@@ -5,9 +5,9 @@ import uuid
 import sqlalchemy as sa
 
 from crawlos import CRAWLOS, Queue, SetWorkflowID
-from crawlos.crawlos import WorkflowHandle
-from crawlos.schemas.system_database import SystemSchema
-from crawlos.system_database import WorkflowStatusString
+from crawlos._crawlos import WorkflowHandle
+from crawlos._schemas.system_database import SystemSchema
+from crawlos._sys_db import WorkflowStatusString
 
 
 def queue_entries_are_cleaned_up(crawlos: CRAWLOS) -> bool:

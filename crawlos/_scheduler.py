@@ -2,14 +2,14 @@ import threading
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Callable
 
-from crawlos.logger import crawlos_logger
-from crawlos.queue import Queue
+from ._logger import crawlos_logger
+from ._queue import Queue
 
 if TYPE_CHECKING:
-    from crawlos.crawlos import _CRAWLOSRegistry
+    from ._crawlos import CRAWLOSRegistry
 
-from ..context import SetWorkflowID
-from .croniter import croniter  # type: ignore
+from ._context import SetWorkflowID
+from ._croniter import croniter  # type: ignore
 
 ScheduledWorkflow = Callable[[datetime, datetime], None]
 
@@ -35,7 +35,7 @@ def scheduler_loop(
 
 
 def scheduled(
-    crawlosreg: "_CRAWLOSRegistry", cron: str
+    crawlosreg: "CRAWLOSRegistry", cron: str
 ) -> Callable[[ScheduledWorkflow], ScheduledWorkflow]:
     def decorator(func: ScheduledWorkflow) -> ScheduledWorkflow:
         global scheduler_queue

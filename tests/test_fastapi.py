@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from crawlos import CRAWLOS
 
 # Private API because this is a unit test
-from crawlos.context import assert_current_crawlos_context
+from crawlos._context import assert_current_crawlos_context
 
 
 def test_simple_endpoint(crawlos_fastapi: Tuple[CRAWLOS, FastAPI]) -> None:

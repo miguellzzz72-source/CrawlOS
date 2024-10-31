@@ -6,15 +6,15 @@ from concurrent.futures import Future
 from functools import wraps
 from typing import TYPE_CHECKING, Any, Callable, Generic, Optional, Tuple, TypeVar, cast
 
-from crawlos.application_database import ApplicationDatabase, TransactionResultInternal
+from ._app_db import ApplicationDatabase, TransactionResultInternal
 
 if sys.version_info < (3, 10):
     from typing_extensions import ParamSpec
 else:
     from typing import ParamSpec
 
-from crawlos import utils
-from crawlos.context import (
+from . import _serialization
+from ._context import (
     CRAWLOSAssumeRole,
     CRAWLOSContext,
     CRAWLOSContextEnsure,
@@ -29,7 +29,7 @@ from crawlos.context import (
     assert_current_crawlos_context,
     get_local_crawlos_context,
 )
-from crawlos.error import (
+from ._error import (
     CRAWLOSException,
     CRAWLOSMaxStepRetriesExceeded,
     CRAWLOSNonExistentWorkflowError,
@@ -37,7 +37,7 @@ from crawlos.error import (
     CRAWLOSWorkflowConflictIDError,
     CRAWLOSWorkflowFunctionNotFoundError,
 )
-from crawlos.registrations import (
+from ._registrations import (
     DEFAULT_MAX_RECOVERY_ATTEMPTS,
     get_config_name,
     get_crawlos_class_name,
@@ -48,18 +48,24 @@ from crawlos.registrations import (
     set_crawlos_func_name,
     set_temp_workflow_type,
 )
-from crawlos.roles import check_required_roles
-from crawlos.system_database import (
+from ._roles import check_required_roles
+from ._serialization import WorkflowInputs
+from ._sys_db import (
     GetEventWorkflowContext,
     OperationResultInternal,
     WorkflowStatusInternal,
     WorkflowStatusString,
 )
-from crawlos.utils import WorkflowInputs
 
 if TYPE_CHECKING:
-    from crawlos.crawlos import CRAWLOS, Workflow, WorkflowHandle, WorkflowStatus, _CRAWLOSRegistry
-    from crawlos.crawlos import IsolationLevel
+    from ._crawlos import (
+        CRAWLOS,
+        Workflow,
+        WorkflowHandle,
+        WorkflowStatus,
+        CRAWLOSRegistry,
+        IsolationLevel,
+    )
 
 from sqlalchemy.exc import DBAPIError
 
@@ -70,7 +76,7 @@ F = TypeVar("F", bound=Callable[..., Any])
 TEMP_SEND_WF_NAME = "<temp>.temp_send_workflow"
 
 
-class _WorkflowHandleFuture(Generic[R]):
+class WorkflowHandleFuture(Generic[R]):
 
     def __init__(self, workflow_id: str, future: Future[R], crawlos: "CRAWLOS"):
         self.workflow_id = workflow_id
@@ -90,7 +96,7 @@ class _WorkflowHandleFuture(Generic[R]):
         return stat
 
 
-class _WorkflowHandlePolling(Generic[R]):
+class WorkflowHandlePolling(Generic[R]):
 
     def __init__(self, workflow_id: str, crawlos: "CRAWLOS"):
         self.workflow_id = workflow_id
@@ -141,7 +147,9 @@ def _init_workflow(
         "app_id": ctx.app_id,
         "app_version": ctx.app_version,
         "executor_id": ctx.executor_id,
-        "request": (utils.serialize(ctx.request) if ctx.request is not None else None),
+        "request": (
+            _serialization.serialize(ctx.request) if ctx.request is not None else None
+        ),
         "recovery_attempts": None,
         "authenticated_user": ctx.authenticated_user,
         "authenticated_roles": (
@@ -162,10 +170,10 @@ def _init_workflow(
         crawlos._sys_db.update_workflow_status(
             status, False, ctx.in_recovery, max_recovery_attempts=max_recovery_attempts
         )
-        crawlos._sys_db.update_workflow_inputs(wfid, utils.serialize_args(inputs))
+        crawlos._sys_db.update_workflow_inputs(wfid, _serialization.serialize_args(inputs))
     else:
         # Buffer the inputs for single-transaction workflows, but don't buffer the status
-        crawlos._sys_db.buffer_workflow_inputs(wfid, utils.serialize_args(inputs))
+        crawlos._sys_db.buffer_workflow_inputs(wfid, _serialization.serialize_args(inputs))
 
     if queue is not None:
         crawlos._sys_db.enqueue(wfid, queue)
@@ -183,7 +191,7 @@ def _execute_workflow(
     try:
         output = func(*args, **kwargs)
         status["status"] = "SUCCESS"
-        status["output"] = utils.serialize(output)
+        status["output"] = _serialization.serialize(output)
         if status["queue_name"] is not None:
             queue = crawlos._registry.queue_info_map[status["queue_name"]]
             crawlos._sys_db.remove_from_queue(status["workflow_uuid"], queue)
@@ -198,7 +206,7 @@ def _execute_workflow(
         return output
     except Exception as error:
         status["status"] = "ERROR"
-        status["error"] = utils.serialize_exception(error)
+        status["error"] = _serialization.serialize_exception(error)
         if status["queue_name"] is not None:
             queue = crawlos._registry.queue_info_map[status["queue_name"]]
             crawlos._sys_db.remove_from_queue(status["workflow_uuid"], queue)
@@ -231,7 +239,7 @@ def _execute_workflow_wthread(
                 raise
 
 
-def _execute_workflow_id(crawlos: "CRAWLOS", workflow_id: str) -> "WorkflowHandle[Any]":
+def execute_workflow_by_id(crawlos: "CRAWLOS", workflow_id: str) -> "WorkflowHandle[Any]":
     status = crawlos._sys_db.get_workflow_status(workflow_id)
     if not status:
         raise CRAWLOSRecoveryError(workflow_id, "Workflow status not found")
@@ -246,7 +254,9 @@ def _execute_workflow_id(crawlos: "CRAWLOS", workflow_id: str) -> "WorkflowHandl
     with CRAWLOSContextEnsure():
         ctx = assert_current_crawlos_context()
         request = status["request"]
-        ctx.request = utils.deserialize(request) if request is not None else None
+        ctx.request = (
+            _serialization.deserialize(request) if request is not None else None
+        )
         if status["config_name"] is not None:
             config_name = status["config_name"]
             class_name = status["class_name"]
@@ -257,7 +267,7 @@ def _execute_workflow_id(crawlos: "CRAWLOS", workflow_id: str) -> "WorkflowHandl
                     f"Cannot execute workflow because instance '{iname}' is not registered",
                 )
             with SetWorkflowID(workflow_id):
-                return _start_workflow(
+                return start_workflow(
                     crawlos,
                     wf_func,
                     status["queue_name"],
@@ -274,7 +284,7 @@ def _execute_workflow_id(crawlos: "CRAWLOS", workflow_id: str) -> "WorkflowHandl
                     f"Cannot execute workflow because class '{class_name}' is not registered",
                 )
             with SetWorkflowID(workflow_id):
-                return _start_workflow(
+                return start_workflow(
                     crawlos,
                     wf_func,
                     status["queue_name"],
@@ -285,7 +295,7 @@ def _execute_workflow_id(crawlos: "CRAWLOS", workflow_id: str) -> "WorkflowHandl
                 )
         else:
             with SetWorkflowID(workflow_id):
-                return _start_workflow(
+                return start_workflow(
                     crawlos,
                     wf_func,
                     status["queue_name"],
@@ -295,69 +305,7 @@ def _execute_workflow_id(crawlos: "CRAWLOS", workflow_id: str) -> "WorkflowHandl
                 )
 
 
-def _workflow_wrapper(
-    crawlosreg: "_CRAWLOSRegistry",
-    func: F,
-    max_recovery_attempts: int = DEFAULT_MAX_RECOVERY_ATTEMPTS,
-) -> F:
-    func.__orig_func = func  # type: ignore
-
-    fi = get_or_create_func_info(func)
-    fi.max_recovery_attempts = max_recovery_attempts
-
-    @wraps(func)
-    def wrapper(*args: Any, **kwargs: Any) -> Any:
-        if crawlosreg.crawlos is None:
-            raise CRAWLOSException(
-                f"Function {func.__name__} invoked before CRAWLOS initialized"
-            )
-        crawlos = crawlosreg.crawlos
-
-        rr: Optional[str] = check_required_roles(func, fi)
-        attributes: TracedAttributes = {
-            "name": func.__name__,
-            "operationType": OperationType.WORKFLOW.value,
-        }
-        inputs: WorkflowInputs = {
-            "args": args,
-            "kwargs": kwargs,
-        }
-        ctx = get_local_crawlos_context()
-        enterWorkflowCtxMgr = (
-            EnterCRAWLOSChildWorkflow if ctx and ctx.is_workflow() else EnterCRAWLOSWorkflow
-        )
-        with enterWorkflowCtxMgr(attributes), CRAWLOSAssumeRole(rr):
-            ctx = assert_current_crawlos_context()  # Now the child ctx
-            status = _init_workflow(
-                crawlos,
-                ctx,
-                inputs=inputs,
-                wf_name=get_crawlos_func_name(func),
-                class_name=get_crawlos_class_name(fi, func, args),
-                config_name=get_config_name(fi, func, args),
-                temp_wf_type=get_temp_workflow_type(func),
-                max_recovery_attempts=max_recovery_attempts,
-            )
-
-            crawlos.logger.debug(
-                f"Running workflow, id: {ctx.workflow_id}, name: {get_crawlos_func_name(func)}"
-            )
-            return _execute_workflow(crawlos, status, func, *args, **kwargs)
-
-    wrapped_func = cast(F, wrapper)
-    return wrapped_func
-
-
-def _workflow(reg: "_CRAWLOSRegistry", max_recovery_attempts: int) -> Callable[[F], F]:
-    def _workflow_decorator(func: F) -> F:
-        wrapped_func = _workflow_wrapper(reg, func, max_recovery_attempts)
-        reg.register_wf_function(func.__qualname__, wrapped_func)
-        return wrapped_func
-
-    return _workflow_decorator
-
-
-def _start_workflow(
+def start_workflow(
     crawlos: "CRAWLOS",
     func: "Workflow[P, R]",
     queue_name: Optional[str],
@@ -420,7 +368,7 @@ def _start_workflow(
     )
 
     if not execute_workflow:
-        return _WorkflowHandlePolling(new_wf_id, crawlos)
+        return WorkflowHandlePolling(new_wf_id, crawlos)
 
     if fself is not None:
         future = crawlos._executor.submit(
@@ -443,11 +391,75 @@ def _start_workflow(
             *args,
             **kwargs,
         )
-    return _WorkflowHandleFuture(new_wf_id, future, crawlos)
+    return WorkflowHandleFuture(new_wf_id, future, crawlos)
 
 
-def _transaction(
-    crawlosreg: "_CRAWLOSRegistry", isolation_level: "IsolationLevel" = "SERIALIZABLE"
+def workflow_wrapper(
+    crawlosreg: "CRAWLOSRegistry",
+    func: F,
+    max_recovery_attempts: int = DEFAULT_MAX_RECOVERY_ATTEMPTS,
+) -> F:
+    func.__orig_func = func  # type: ignore
+
+    fi = get_or_create_func_info(func)
+    fi.max_recovery_attempts = max_recovery_attempts
+
+    @wraps(func)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        if crawlosreg.crawlos is None:
+            raise CRAWLOSException(
+                f"Function {func.__name__} invoked before CRAWLOS initialized"
+            )
+        crawlos = crawlosreg.crawlos
+
+        rr: Optional[str] = check_required_roles(func, fi)
+        attributes: TracedAttributes = {
+            "name": func.__name__,
+            "operationType": OperationType.WORKFLOW.value,
+        }
+        inputs: WorkflowInputs = {
+            "args": args,
+            "kwargs": kwargs,
+        }
+        ctx = get_local_crawlos_context()
+        enterWorkflowCtxMgr = (
+            EnterCRAWLOSChildWorkflow if ctx and ctx.is_workflow() else EnterCRAWLOSWorkflow
+        )
+        with enterWorkflowCtxMgr(attributes), CRAWLOSAssumeRole(rr):
+            ctx = assert_current_crawlos_context()  # Now the child ctx
+            status = _init_workflow(
+                crawlos,
+                ctx,
+                inputs=inputs,
+                wf_name=get_crawlos_func_name(func),
+                class_name=get_crawlos_class_name(fi, func, args),
+                config_name=get_config_name(fi, func, args),
+                temp_wf_type=get_temp_workflow_type(func),
+                max_recovery_attempts=max_recovery_attempts,
+            )
+
+            crawlos.logger.debug(
+                f"Running workflow, id: {ctx.workflow_id}, name: {get_crawlos_func_name(func)}"
+            )
+            return _execute_workflow(crawlos, status, func, *args, **kwargs)
+
+    wrapped_func = cast(F, wrapper)
+    return wrapped_func
+
+
+def decorate_workflow(
+    reg: "CRAWLOSRegistry", max_recovery_attempts: int
+) -> Callable[[F], F]:
+    def _workflow_decorator(func: F) -> F:
+        wrapped_func = workflow_wrapper(reg, func, max_recovery_attempts)
+        reg.register_wf_function(func.__qualname__, wrapped_func)
+        return wrapped_func
+
+    return _workflow_decorator
+
+
+def decorate_transaction(
+    crawlosreg: "CRAWLOSRegistry", isolation_level: "IsolationLevel" = "SERIALIZABLE"
 ) -> Callable[[F], F]:
     def decorator(func: F) -> F:
         def invoke_tx(*args: Any, **kwargs: Any) -> Any:
@@ -498,14 +510,14 @@ def _transaction(
                                     )
                                     if recorded_output["error"]:
                                         deserialized_error = (
-                                            utils.deserialize_exception(
+                                            _serialization.deserialize_exception(
                                                 recorded_output["error"]
                                             )
                                         )
                                         has_recorded_error = True
                                         raise deserialized_error
                                     elif recorded_output["output"]:
-                                        return utils.deserialize(
+                                        return _serialization.deserialize(
                                             recorded_output["output"]
                                         )
                                     else:
@@ -518,7 +530,7 @@ def _transaction(
                                     )
 
                                 output = func(*args, **kwargs)
-                                txn_output["output"] = utils.serialize(output)
+                                txn_output["output"] = _serialization.serialize(output)
                                 assert (
                                     ctx.sql_session is not None
                                 ), "Cannot find a database connection"
@@ -543,7 +555,9 @@ def _transaction(
                         except Exception as error:
                             # Don't record the error if it was already recorded
                             if not has_recorded_error:
-                                txn_output["error"] = utils.serialize_exception(error)
+                                txn_output["error"] = (
+                                    _serialization.serialize_exception(error)
+                                )
                                 crawlos._app_db.record_transaction_error(txn_output)
                             raise
             return output
@@ -571,7 +585,7 @@ def _transaction(
         def temp_wf(*args: Any, **kwargs: Any) -> Any:
             return wrapper(*args, **kwargs)
 
-        wrapped_wf = _workflow_wrapper(crawlosreg, temp_wf)
+        wrapped_wf = workflow_wrapper(crawlosreg, temp_wf)
         set_crawlos_func_name(temp_wf, "<temp>." + func.__qualname__)
         set_temp_workflow_type(temp_wf, "transaction")
         crawlosreg.register_wf_function(get_crawlos_func_name(temp_wf), wrapped_wf)
@@ -582,8 +596,8 @@ def _transaction(
     return decorator
 
 
-def _step(
-    crawlosreg: "_CRAWLOSRegistry",
+def decorate_step(
+    crawlosreg: "CRAWLOSRegistry",
     *,
     retries_allowed: bool = False,
     interval_seconds: float = 1.0,
@@ -618,12 +632,12 @@ def _step(
                         f"Replaying step, id: {ctx.function_id}, name: {attributes['name']}"
                     )
                     if recorded_output["error"] is not None:
-                        deserialized_error = utils.deserialize_exception(
+                        deserialized_error = _serialization.deserialize_exception(
                             recorded_output["error"]
                         )
                         raise deserialized_error
                     elif recorded_output["output"] is not None:
-                        return utils.deserialize(recorded_output["output"])
+                        return _serialization.deserialize(recorded_output["output"])
                     else:
                         raise Exception("Output and error are both None")
                 else:
@@ -639,7 +653,7 @@ def _step(
                 for attempt in range(1, local_max_attempts + 1):
                     try:
                         output = func(*args, **kwargs)
-                        step_output["output"] = utils.serialize(output)
+                        step_output["output"] = _serialization.serialize(output)
                         error = None
                         break
                     except Exception as err:
@@ -665,7 +679,9 @@ def _step(
                                 )
 
                 step_output["error"] = (
-                    utils.serialize_exception(error) if error is not None else None
+                    _serialization.serialize_exception(error)
+                    if error is not None
+                    else None
                 )
                 crawlos._sys_db.record_operation_result(step_output)
 
@@ -698,7 +714,7 @@ def _step(
         def temp_wf(*args: Any, **kwargs: Any) -> Any:
             return wrapper(*args, **kwargs)
 
-        wrapped_wf = _workflow_wrapper(crawlosreg, temp_wf)
+        wrapped_wf = workflow_wrapper(crawlosreg, temp_wf)
         set_crawlos_func_name(temp_wf, "<temp>." + func.__qualname__)
         set_temp_workflow_type(temp_wf, "step")
         crawlosreg.register_wf_function(get_crawlos_func_name(temp_wf), wrapped_wf)
@@ -709,7 +725,7 @@ def _step(
     return decorator
 
 
-def _send(
+def send(
     crawlos: "CRAWLOS", destination_id: str, message: Any, topic: Optional[str] = None
 ) -> None:
     def do_send(destination_id: str, message: Any, topic: Optional[str]) -> None:
@@ -735,9 +751,7 @@ def _send(
         wffn(destination_id, message, topic)
 
 
-def _recv(
-    crawlos: "CRAWLOS", topic: Optional[str] = None, timeout_seconds: float = 60
-) -> Any:
+def recv(crawlos: "CRAWLOS", topic: Optional[str] = None, timeout_seconds: float = 60) -> Any:
     cur_ctx = get_local_crawlos_context()
     if cur_ctx is not None:
         # Must call it within a workflow
@@ -760,7 +774,7 @@ def _recv(
         raise CRAWLOSException("recv() must be called from within a workflow")
 
 
-def _set_event(crawlos: "CRAWLOS", key: str, value: Any) -> None:
+def set_event(crawlos: "CRAWLOS", key: str, value: Any) -> None:
     cur_ctx = get_local_crawlos_context()
     if cur_ctx is not None:
         # Must call it within a workflow
@@ -779,7 +793,7 @@ def _set_event(crawlos: "CRAWLOS", key: str, value: Any) -> None:
         raise CRAWLOSException("set_event() must be called from within a workflow")
 
 
-def _get_event(
+def get_event(
     crawlos: "CRAWLOS", workflow_id: str, key: str, timeout_seconds: float = 60
 ) -> Any:
     cur_ctx = get_local_crawlos_context()

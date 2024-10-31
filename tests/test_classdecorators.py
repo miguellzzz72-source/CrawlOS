@@ -7,7 +7,7 @@ import sqlalchemy as sa
 from crawlos import CRAWLOS, CRAWLOSConfiguredInstance, SetWorkflowID
 
 # Private API used because this is a test
-from crawlos.context import CRAWLOSContextEnsure, assert_current_crawlos_context
+from crawlos._context import CRAWLOSContextEnsure, assert_current_crawlos_context
 
 
 def test_required_roles(crawlos: CRAWLOS) -> None:
