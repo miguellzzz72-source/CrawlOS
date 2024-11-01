@@ -38,6 +38,13 @@ def scheduled(
     crawlosreg: "CRAWLOSRegistry", cron: str
 ) -> Callable[[ScheduledWorkflow], ScheduledWorkflow]:
     def decorator(func: ScheduledWorkflow) -> ScheduledWorkflow:
+        try:
+            croniter(cron, datetime.now(timezone.utc), second_at_beginning=True)
+        except Exception as e:
+            raise ValueError(
+                f'Invalid crontab "{cron}" for scheduled function function {func.__name__}.'
+            )
+
         global scheduler_queue
         scheduler_queue = Queue("_crawlos_internal_queue")
         stop_event = threading.Event()
