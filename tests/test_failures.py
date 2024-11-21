@@ -8,8 +8,8 @@ from psycopg.errors import SerializationFailure
 from sqlalchemy.exc import OperationalError
 
 # Public API
-from crawlos import CRAWLOS, GetWorkflowsInput, SetWorkflowID
-from crawlos._error import CRAWLOSDeadLetterQueueError, CRAWLOSErrorCode, CRAWLOSException
+from crawlos import CRAWLOS, GetWorkflowsInput, Queue, SetWorkflowID
+from crawlos._error import CRAWLOSDeadLetterQueueError
 from crawlos._sys_db import WorkflowStatusString
 
 
@@ -145,6 +145,47 @@ def test_dead_letter_queue(crawlos: CRAWLOS) -> None:
     with SetWorkflowID(handle.get_workflow_id()):
         CRAWLOS.start_workflow(dead_letter_workflow)
     assert recovery_count == max_recovery_attempts + 2
+
+    event.set()
+    assert handle.get_result() == None
+    crawlos._sys_db.wait_for_buffer_flush()
+    assert handle.get_status().status == WorkflowStatusString.SUCCESS.value
+
+
+def test_enqueued_dead_letter_queue(crawlos: CRAWLOS) -> None:
+    function_started_event = threading.Event()
+    event = threading.Event()
+    max_concurrency = 1
+    max_recovery_attempts = 10
+    recovery_count = 0
+
+    @CRAWLOS.workflow(max_recovery_attempts=max_recovery_attempts)
+    def dead_letter_workflow() -> None:
+        function_started_event.set()
+        nonlocal recovery_count
+        recovery_count += 1
+        event.wait()
+
+    @CRAWLOS.workflow()
+    def regular_workflow() -> None:
+        return
+
+    queue = Queue("test_queue", concurrency=max_concurrency)
+    handle = queue.enqueue(dead_letter_workflow)
+    function_started_event.wait()
+
+    for i in range(max_recovery_attempts):
+        CRAWLOS.recover_pending_workflows()
+        assert recovery_count == i + 2
+
+    regular_handle = queue.enqueue(regular_workflow)
+
+    with pytest.raises(Exception) as exc_info:
+        CRAWLOS.recover_pending_workflows()
+    assert exc_info.errisinstance(CRAWLOSDeadLetterQueueError)
+    assert handle.get_status().status == WorkflowStatusString.RETRIES_EXCEEDED.value
+
+    assert regular_handle.get_result() == None
 
     event.set()
     assert handle.get_result() == None
