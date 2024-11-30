@@ -238,13 +238,14 @@ class CRAWLOS:
         return _crawlos_global_instance
 
     @classmethod
-    def destroy(cls) -> None:
+    def destroy(cls, *, destroy_registry: bool = True) -> None:
         global _crawlos_global_instance
-        global _crawlos_global_registry
         if _crawlos_global_instance is not None:
             _crawlos_global_instance._destroy()
         _crawlos_global_instance = None
-        _crawlos_global_registry = None
+        if destroy_registry:
+            global _crawlos_global_registry
+            _crawlos_global_registry = None
 
     def __init__(
         self,
