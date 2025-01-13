@@ -76,15 +76,14 @@ else:
 from ._admin_server import AdminServer
 from ._app_db import ApplicationDatabase
 from ._context import (
-    CRAWLOSContext,
     EnterCRAWLOSStep,
     TracedAttributes,
     assert_current_crawlos_context,
     get_local_crawlos_context,
 )
-from ._crawlos_config import ConfigFile, _set_env_vars, load_config
+from ._crawlos_config import ConfigFile, load_config, set_env_vars
 from ._error import CRAWLOSException, CRAWLOSNonExistentWorkflowError
-from ._logger import add_otlp_to_all_loggers, config_logger, crawlos_logger, init_logger
+from ._logger import add_otlp_to_all_loggers, crawlos_logger, init_logger
 from ._sys_db import SystemDatabase
 
 # Most CRAWLOS functions are just any callable F, so decorators / wrappers work on F
@@ -264,11 +263,9 @@ class CRAWLOS:
             return
 
         self._initialized: bool = True
-        init_logger()
         if config is None:
             config = load_config()
-        config_logger(config)
-        _set_env_vars(config)
+        set_env_vars(config)
         crawlos_tracer.config(config)
         crawlos_logger.info("Initializing CRAWLOS")
         self.config: ConfigFile = config
