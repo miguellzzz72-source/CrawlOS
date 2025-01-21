@@ -1,12 +1,7 @@
 from typing import Optional
 
-import sqlalchemy as sa
-
 # Public API
-from crawlos import CRAWLOS, CRAWLOSConfiguredInstance
-
-# Private API used because this is a test
-from crawlos._context import assert_current_crawlos_context
+from crawlos import CRAWLOS
 
 
 @CRAWLOS.crawlos_class()
