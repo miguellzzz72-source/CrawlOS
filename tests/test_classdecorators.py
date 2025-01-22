@@ -187,6 +187,7 @@ def test_required_roles_class(crawlos: CRAWLOS) -> None:
 
 # We can put classes in functions to test decorators for now...
 def test_simple_workflow_static(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.crawlos_class()
     class CRAWLOSTestClassStatic:
         txn_counter: int = 0
         wf_counter: int = 0

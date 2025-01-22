@@ -26,6 +26,7 @@ def default_config() -> ConfigFile:
 q = Queue("testq", concurrency=1, limiter={"limit": 1, "period": 1})
 
 
+@CRAWLOS.crawlos_class()
 class WF:
     @staticmethod
     @CRAWLOS.workflow()
