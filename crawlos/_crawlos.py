@@ -83,7 +83,7 @@ from ._context import (
 )
 from ._crawlos_config import ConfigFile, load_config, set_env_vars
 from ._error import CRAWLOSException, CRAWLOSNonExistentWorkflowError
-from ._logger import add_otlp_to_all_loggers, crawlos_logger, init_logger
+from ._logger import add_otlp_to_all_loggers, crawlos_logger
 from ._sys_db import SystemDatabase
 
 # Most CRAWLOS functions are just any callable F, so decorators / wrappers work on F
