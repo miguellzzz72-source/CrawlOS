@@ -35,6 +35,7 @@ class CRAWLOSErrorCode(Enum):
     DeadLetterQueueError = 6
     MaxStepRetriesExceeded = 7
     NotAuthorized = 8
+    ConflictingWorkflowError = 9
 
 
 class CRAWLOSWorkflowConflictIDError(CRAWLOSException):
@@ -44,6 +45,16 @@ class CRAWLOSWorkflowConflictIDError(CRAWLOSException):
         super().__init__(
             f"Conflicting workflow ID {workflow_id}",
             crawlos_error_code=CRAWLOSErrorCode.ConflictingIDError.value,
+        )
+
+
+class CRAWLOSConflictingWorkflowError(CRAWLOSException):
+    """Exception raised different workflows started with the same workflow ID."""
+
+    def __init__(self, workflow_id: str, message: Optional[str] = None):
+        super().__init__(
+            f"Conflicting workflow invocation with the same ID ({workflow_id}): {message}",
+            crawlos_error_code=CRAWLOSErrorCode.ConflictingWorkflowError.value,
         )
 
 

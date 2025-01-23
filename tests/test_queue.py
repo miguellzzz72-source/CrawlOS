@@ -1,3 +1,4 @@
+import logging
 import os
 import subprocess
 import threading
@@ -5,10 +6,17 @@ import time
 import uuid
 from multiprocessing import Process
 
+import pytest
 import sqlalchemy as sa
 
-from crawlos import CRAWLOS, ConfigFile, Queue, SetWorkflowID
-from crawlos._crawlos import WorkflowHandle
+from crawlos import (
+    CRAWLOS,
+    ConfigFile,
+    CRAWLOSConfiguredInstance,
+    Queue,
+    SetWorkflowID,
+    WorkflowHandle,
+)
 from crawlos._schemas.system_database import SystemSchema
 from crawlos._sys_db import WorkflowStatusString
 from tests.conftest import default_config
@@ -468,3 +476,108 @@ def test_worker_concurrency_with_n_crawlos_instances(crawlos: CRAWLOS) -> None:
 
     for process in processes:
         process.join()
+
+
+# Test error cases where we have duplicated workflows starting with the same workflow ID.
+def test_duplicate_workflow_id(crawlos: CRAWLOS, caplog: pytest.LogCaptureFixture) -> None:
+    wfid = str(uuid.uuid4())
+
+    @CRAWLOS.workflow()
+    def test_workflow(var1: str) -> str:
+        CRAWLOS.sleep(1)
+        return var1
+
+    @CRAWLOS.workflow()
+    def test_dup_workflow() -> None:
+        CRAWLOS.sleep(0.1)
+        return
+
+    @CRAWLOS.crawlos_class()
+    class TestDup:
+        @classmethod
+        @CRAWLOS.workflow()
+        def test_workflow(cls, var1: str) -> str:
+            CRAWLOS.sleep(0.1)
+            return var1
+
+    @CRAWLOS.crawlos_class()
+    class TestDupInst(CRAWLOSConfiguredInstance):
+        def __init__(self, config_name: str):
+            self.config_name = config_name
+            super().__init__(config_name)
+
+        @CRAWLOS.workflow()
+        def test_workflow(self, var1: str) -> str:
+            CRAWLOS.sleep(0.1)
+            return self.config_name + ":" + var1
+
+    original_propagate = logging.getLogger("crawlos").propagate
+    caplog.set_level(logging.WARNING, "crawlos")
+    logging.getLogger("crawlos").propagate = True
+
+    with SetWorkflowID(wfid):
+        origHandle = CRAWLOS.start_workflow(test_workflow, "abc")
+        # The second one will generate a warning message but no error.
+        test_dup_workflow()
+
+    assert "Multiple workflows started in the same SetWorkflowID block." in caplog.text
+
+    # It's okay to call the same workflow with the same ID again.
+    with SetWorkflowID(wfid):
+        same_handle = CRAWLOS.start_workflow(test_workflow, "abc")
+
+    # Call with a different function name is not allowed.
+    with SetWorkflowID(wfid):
+        with pytest.raises(Exception) as exc_info:
+            CRAWLOS.start_workflow(test_dup_workflow)
+        assert "Workflow already exists with a different function name" in str(
+            exc_info.value
+        )
+
+    # Call the same function name in a different class is not allowed.
+    with SetWorkflowID(wfid):
+        with pytest.raises(Exception) as exc_info:
+            CRAWLOS.start_workflow(TestDup.test_workflow, "abc")
+        assert "Workflow already exists with a different function name" in str(
+            exc_info.value
+        )
+    # Normal invocation is fine.
+    res = TestDup.test_workflow("abc")
+    assert res == "abc"
+
+    # Call the same function name from a different instance is not allowed.
+    wfid2 = str(uuid.uuid4())
+    inst = TestDupInst("myconfig")
+    with SetWorkflowID(wfid2):
+        # Normal invocation is fine.
+        res = inst.test_workflow("abc")
+        assert res == "myconfig:abc"
+
+    inst2 = TestDupInst("myconfig2")
+    with SetWorkflowID(wfid2):
+        with pytest.raises(Exception) as exc_info:
+            inst2.test_workflow("abc")
+        assert "Workflow already exists with a different config name" in str(
+            exc_info.value
+        )
+
+    # Call the same function in a different queue would generate a warning, but is allowed.
+    queue = Queue("test_queue")
+    with SetWorkflowID(wfid):
+        handle = queue.enqueue(test_workflow, "abc")
+    assert handle.get_result() == "abc"
+    assert "Workflow already exists in queue" in caplog.text
+
+    # Call with a different input would generate a warning, but still use the recorded input.
+    with SetWorkflowID(wfid):
+        res = test_workflow("def")
+        # We want to see the warning message, but the result is non-deterministic
+        # TODO: in the future, we may want to always use the recorded inputs.
+        assert res == "abc" or res == "def"
+    assert f"Workflow inputs for {wfid} changed since the first call" in caplog.text
+
+    assert origHandle.get_result() == "abc"
+    assert same_handle.get_result() == "abc"
+
+    # Reset logging
+    logging.getLogger("crawlos").propagate = original_propagate
