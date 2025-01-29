@@ -94,7 +94,11 @@ def setup_fastapi_middleware(app: FastAPI, crawlos: CRAWLOS) -> None:
         with EnterCRAWLOSHandler(attributes):
             ctx = assert_current_crawlos_context()
             ctx.request = _make_request(request)
-            workflow_id = request.headers.get("crawlos-idempotency-key", "")
-            with SetWorkflowID(workflow_id):
+            workflow_id = request.headers.get("crawlos-idempotency-key")
+            if workflow_id is not None:
+                # Set the workflow ID for the handler
+                with SetWorkflowID(workflow_id):
+                    response = await call_next(request)
+            else:
                 response = await call_next(request)
         return response

@@ -1,6 +1,8 @@
+import logging
 import uuid
 from typing import Tuple
 
+import pytest
 import sqlalchemy as sa
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -12,7 +14,9 @@ from crawlos import CRAWLOS
 from crawlos._context import assert_current_crawlos_context
 
 
-def test_simple_endpoint(crawlos_fastapi: Tuple[CRAWLOS, FastAPI]) -> None:
+def test_simple_endpoint(
+    crawlos_fastapi: Tuple[CRAWLOS, FastAPI], caplog: pytest.LogCaptureFixture
+) -> None:
     crawlos, app = crawlos_fastapi
     client = TestClient(app)
 
@@ -32,6 +36,7 @@ def test_simple_endpoint(crawlos_fastapi: Tuple[CRAWLOS, FastAPI]) -> None:
         res2 = test_step(var2)
         return res1 + res2
 
+    @app.get("/transaction/{var}")
     @CRAWLOS.transaction()
     def test_transaction(var: str) -> str:
         rows = CRAWLOS.sql_session.execute(sa.text("SELECT 1")).fetchall()
@@ -41,13 +46,27 @@ def test_simple_endpoint(crawlos_fastapi: Tuple[CRAWLOS, FastAPI]) -> None:
     def test_step(var: str) -> str:
         return var
 
+    original_propagate = logging.getLogger("crawlos").propagate
+    caplog.set_level(logging.WARNING, "crawlos")
+    logging.getLogger("crawlos").propagate = True
+
     response = client.get("/workflow/bob/bob")
     assert response.status_code == 200
     assert response.text == '"bob1bob"'
+    assert caplog.text == ""
 
     response = client.get("/endpoint/bob/bob")
     assert response.status_code == 200
     assert response.text == '"bob1bob"'
+    assert caplog.text == ""
+
+    response = client.get("/transaction/bob")
+    assert response.status_code == 200
+    assert response.text == '"bob1"'
+    assert caplog.text == ""
+
+    # Reset logging
+    logging.getLogger("crawlos").propagate = original_propagate
 
 
 def test_start_workflow(crawlos_fastapi: Tuple[CRAWLOS, FastAPI]) -> None:

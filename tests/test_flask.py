@@ -1,6 +1,8 @@
+import logging
 import uuid
 from typing import Tuple
 
+import pytest
 import sqlalchemy as sa
 from flask import Flask, Response, jsonify
 
@@ -8,7 +10,9 @@ from crawlos import CRAWLOS
 from crawlos._context import assert_current_crawlos_context
 
 
-def test_flask_endpoint(crawlos_flask: Tuple[CRAWLOS, Flask]) -> None:
+def test_flask_endpoint(
+    crawlos_flask: Tuple[CRAWLOS, Flask], caplog: pytest.LogCaptureFixture
+) -> None:
     _, app = crawlos_flask
 
     @app.route("/endpoint/<var1>/<var2>")
@@ -27,6 +31,7 @@ def test_flask_endpoint(crawlos_flask: Tuple[CRAWLOS, Flask]) -> None:
         result = res1 + res2
         return jsonify({"result": result})
 
+    @app.route("/transaction/<var>")
     @CRAWLOS.transaction()
     def test_transaction(var: str) -> str:
         rows = CRAWLOS.sql_session.execute(sa.text("SELECT 1")).fetchall()
@@ -39,13 +44,27 @@ def test_flask_endpoint(crawlos_flask: Tuple[CRAWLOS, Flask]) -> None:
     app.config["TESTING"] = True
     client = app.test_client()
 
+    original_propagate = logging.getLogger("crawlos").propagate
+    caplog.set_level(logging.WARNING, "crawlos")
+    logging.getLogger("crawlos").propagate = True
+
     response = client.get("/endpoint/a/b")
     assert response.status_code == 200
     assert response.json == {"result": "a1b"}
+    assert caplog.text == ""
 
     response = client.get("/workflow/a/b")
     assert response.status_code == 200
     assert response.json == {"result": "a1b"}
+    assert caplog.text == ""
+
+    response = client.get("/transaction/bob")
+    assert response.status_code == 200
+    assert response.text == "bob1"
+    assert caplog.text == ""
+
+    # Reset logging
+    logging.getLogger("crawlos").propagate = original_propagate
 
 
 def test_endpoint_recovery(crawlos_flask: Tuple[CRAWLOS, Flask]) -> None:
