@@ -157,3 +157,31 @@ def test_endpoint_recovery(crawlos_fastapi: Tuple[CRAWLOS, FastAPI]) -> None:
     workflow_handles = CRAWLOS.recover_pending_workflows()
     assert len(workflow_handles) == 1
     assert workflow_handles[0].get_result() == ("a", wfuuid)
+
+
+def test_stacked_decorators_wf(crawlos_fastapi: Tuple[CRAWLOS, FastAPI]) -> None:
+    crawlos, app = crawlos_fastapi
+    client = TestClient(app)
+
+    @app.get("/endpoint/{var1}/{var2}")
+    @CRAWLOS.workflow()
+    async def test_endpoint(var1: str, var2: str) -> str:
+        return f"{var1}, {var2}!"
+
+    response = client.get("/endpoint/plums/deify")
+    assert response.status_code == 200
+    assert response.text == '"plums, deify!"'
+
+
+def test_stacked_decorators_step(crawlos_fastapi: Tuple[CRAWLOS, FastAPI]) -> None:
+    crawlos, app = crawlos_fastapi
+    client = TestClient(app)
+
+    @app.get("/endpoint/{var1}/{var2}")
+    @CRAWLOS.step()
+    async def test_endpoint(var1: str, var2: str) -> str:
+        return f"{var1}, {var2}!"
+
+    response = client.get("/endpoint/plums/deify")
+    assert response.status_code == 200
+    assert response.text == '"plums, deify!"'
