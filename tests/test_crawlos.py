@@ -1212,3 +1212,19 @@ def test_debug_logging(crawlos: CRAWLOS, caplog: pytest.LogCaptureFixture) -> No
 
     # Reset logging
     logging.getLogger("crawlos").propagate = original_propagate
+
+
+def test_destroy_semantics(crawlos: CRAWLOS, config: ConfigFile) -> None:
+
+    @CRAWLOS.workflow()
+    def test_workflow(var: str) -> str:
+        return var
+
+    var = "test"
+    assert test_workflow(var) == var
+
+    CRAWLOS.destroy()
+    CRAWLOS(config=config)
+    CRAWLOS.launch()
+
+    assert test_workflow(var) == var

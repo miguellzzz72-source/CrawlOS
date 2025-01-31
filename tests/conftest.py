@@ -98,7 +98,7 @@ def cleanup_test_databases(config: ConfigFile, postgres_db_engine: sa.Engine) ->
 def crawlos(
     config: ConfigFile, cleanup_test_databases: None
 ) -> Generator[CRAWLOS, Any, None]:
-    CRAWLOS.destroy()
+    CRAWLOS.destroy(destroy_registry=True)
 
     # This launches for test convenience.
     #    Tests add to running CRAWLOS and then call stuff without adding
@@ -109,14 +109,14 @@ def crawlos(
     CRAWLOS.launch()
 
     yield crawlos
-    CRAWLOS.destroy()
+    CRAWLOS.destroy(destroy_registry=True)
 
 
 @pytest.fixture()
 def crawlos_fastapi(
     config: ConfigFile, cleanup_test_databases: None
 ) -> Generator[Tuple[CRAWLOS, FastAPI], Any, None]:
-    CRAWLOS.destroy()
+    CRAWLOS.destroy(destroy_registry=True)
     app = FastAPI()
     crawlos = CRAWLOS(fastapi=app, config=config)
 
@@ -125,14 +125,14 @@ def crawlos_fastapi(
     CRAWLOS.launch()
 
     yield crawlos, app
-    CRAWLOS.destroy()
+    CRAWLOS.destroy(destroy_registry=True)
 
 
 @pytest.fixture()
 def crawlos_flask(
     config: ConfigFile, cleanup_test_databases: None
 ) -> Generator[Tuple[CRAWLOS, Flask], Any, None]:
-    CRAWLOS.destroy()
+    CRAWLOS.destroy(destroy_registry=True)
     app = Flask(__name__)
 
     crawlos = CRAWLOS(flask=app, config=config)
@@ -142,7 +142,7 @@ def crawlos_flask(
     CRAWLOS.launch()
 
     yield crawlos, app
-    CRAWLOS.destroy()
+    CRAWLOS.destroy(destroy_registry=True)
 
 
 # Pretty-print test names

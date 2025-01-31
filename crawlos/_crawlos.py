@@ -245,7 +245,7 @@ class CRAWLOS:
         return _crawlos_global_instance
 
     @classmethod
-    def destroy(cls, *, destroy_registry: bool = True) -> None:
+    def destroy(cls, *, destroy_registry: bool = False) -> None:
         global _crawlos_global_instance
         if _crawlos_global_instance is not None:
             _crawlos_global_instance._destroy()
