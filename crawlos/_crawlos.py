@@ -56,7 +56,7 @@ from ._registrations import (
 )
 from ._roles import default_required_roles, required_roles
 from ._scheduler import ScheduledWorkflow, scheduled
-from ._sys_db import WorkflowStatusString
+from ._sys_db import WorkflowStatusString, reset_system_database
 from ._tracer import crawlos_tracer
 
 if TYPE_CHECKING:
@@ -408,6 +408,22 @@ class CRAWLOS:
         except Exception:
             crawlos_logger.error(f"CRAWLOS failed to launch: {traceback.format_exc()}")
             raise
+
+    @classmethod
+    def reset_system_database(cls) -> None:
+        """
+        Destroy the CRAWLOS system database. Useful for resetting the state of CRAWLOS between tests.
+        This is a destructive operation and should only be used in a test environment.
+        More information on testing CRAWLOS apps: https://docs.crawlos.dev/python/tutorials/testing
+        """
+        if _crawlos_global_instance is not None:
+            _crawlos_global_instance._reset_system_database()
+
+    def _reset_system_database(self) -> None:
+        assert (
+            not self._launched
+        ), "The system database cannot be reset after CRAWLOS is launched. Resetting the system database is a destructive operation that should only be used in a test environment."
+        reset_system_database(self.config)
 
     def _destroy(self) -> None:
         self._initialized = False
