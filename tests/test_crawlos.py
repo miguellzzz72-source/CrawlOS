@@ -14,6 +14,7 @@ from crawlos import CRAWLOS, ConfigFile, SetWorkflowID, WorkflowHandle, Workflow
 # Private API because this is a test
 from crawlos._context import assert_current_crawlos_context, get_local_crawlos_context
 from crawlos._error import CRAWLOSMaxStepRetriesExceeded
+from crawlos._schemas.system_database import SystemSchema
 from crawlos._sys_db import GetWorkflowsInput
 
 
@@ -61,6 +62,23 @@ def test_simple_workflow(crawlos: CRAWLOS) -> None:
     handle = CRAWLOS.execute_workflow_id(wfuuid)
     assert handle.get_result() == "alice1alice"
     assert wf_counter == 4
+
+
+def test_simple_workflow_attempts_counter(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.workflow()
+    def noop() -> None:
+        pass
+
+    wfuuid = str(uuid.uuid4())
+    with crawlos._sys_db.engine.connect() as c:
+        stmt = sa.select(SystemSchema.workflow_status.c.recovery_attempts).where(
+            SystemSchema.workflow_status.c.workflow_uuid == wfuuid
+        )
+        for i in range(10):
+            with SetWorkflowID(wfuuid):
+                noop()
+            result = c.execute(stmt).scalar()
+            assert result == i + 1
 
 
 def test_child_workflow(crawlos: CRAWLOS) -> None:
@@ -365,26 +383,12 @@ def test_recovery_workflow(crawlos: CRAWLOS) -> None:
 
     crawlos._sys_db.wait_for_buffer_flush()
     # Change the workflow status to pending
-    crawlos._sys_db.update_workflow_status(
-        {
-            "workflow_uuid": wfuuid,
-            "status": "PENDING",
-            "name": test_workflow.__qualname__,
-            "class_name": None,
-            "config_name": None,
-            "output": None,
-            "error": None,
-            "executor_id": None,
-            "app_id": None,
-            "app_version": None,
-            "request": None,
-            "recovery_attempts": None,
-            "authenticated_user": None,
-            "authenticated_roles": None,
-            "assumed_role": None,
-            "queue_name": None,
-        }
-    )
+    with crawlos._sys_db.engine.begin() as c:
+        c.execute(
+            sa.update(SystemSchema.workflow_status)
+            .values({"status": "PENDING", "name": test_workflow.__qualname__})
+            .where(SystemSchema.workflow_status.c.workflow_uuid == wfuuid)
+        )
 
     # Recovery should execute the workflow again but skip the transaction
     workflow_handles = CRAWLOS.recover_pending_workflows()
@@ -397,7 +401,7 @@ def test_recovery_workflow(crawlos: CRAWLOS) -> None:
     # Test that there was a recovery attempt of this
     stat = workflow_handles[0].get_status()
     assert stat
-    assert stat.recovery_attempts == 1
+    assert stat.recovery_attempts == 2  # original attempt + recovery attempt
 
 
 def test_recovery_workflow_step(crawlos: CRAWLOS) -> None:
@@ -425,26 +429,12 @@ def test_recovery_workflow_step(crawlos: CRAWLOS) -> None:
 
     crawlos._sys_db.wait_for_buffer_flush()
     # Change the workflow status to pending
-    crawlos._sys_db.update_workflow_status(
-        {
-            "workflow_uuid": wfuuid,
-            "status": "PENDING",
-            "name": test_workflow.__qualname__,
-            "class_name": None,
-            "config_name": None,
-            "output": None,
-            "error": None,
-            "executor_id": None,
-            "app_id": None,
-            "app_version": None,
-            "request": None,
-            "recovery_attempts": None,
-            "authenticated_user": None,
-            "authenticated_roles": None,
-            "assumed_role": None,
-            "queue_name": None,
-        }
-    )
+    with crawlos._sys_db.engine.begin() as c:
+        c.execute(
+            sa.update(SystemSchema.workflow_status)
+            .values({"status": "PENDING", "name": test_workflow.__qualname__})
+            .where(SystemSchema.workflow_status.c.workflow_uuid == wfuuid)
+        )
 
     # Recovery should execute the workflow again but skip the transaction
     workflow_handles = CRAWLOS.recover_pending_workflows()
@@ -456,7 +446,7 @@ def test_recovery_workflow_step(crawlos: CRAWLOS) -> None:
     # Test that there was a recovery attempt of this
     stat = workflow_handles[0].get_status()
     assert stat
-    assert stat.recovery_attempts == 1
+    assert stat.recovery_attempts == 2
 
 
 def test_workflow_returns_none(crawlos: CRAWLOS) -> None:
@@ -484,26 +474,12 @@ def test_workflow_returns_none(crawlos: CRAWLOS) -> None:
     assert wf_counter == 2
 
     # Change the workflow status to pending
-    crawlos._sys_db.update_workflow_status(
-        {
-            "workflow_uuid": wfuuid,
-            "status": "PENDING",
-            "name": test_workflow.__qualname__,
-            "class_name": None,
-            "config_name": None,
-            "output": None,
-            "error": None,
-            "executor_id": None,
-            "app_id": None,
-            "app_version": None,
-            "request": None,
-            "recovery_attempts": None,
-            "authenticated_user": None,
-            "authenticated_roles": None,
-            "assumed_role": None,
-            "queue_name": None,
-        }
-    )
+    with crawlos._sys_db.engine.begin() as c:
+        c.execute(
+            sa.update(SystemSchema.workflow_status)
+            .values({"status": "PENDING", "name": test_workflow.__qualname__})
+            .where(SystemSchema.workflow_status.c.workflow_uuid == wfuuid)
+        )
 
     workflow_handles = CRAWLOS.recover_pending_workflows()
     assert len(workflow_handles) == 1
@@ -513,7 +489,7 @@ def test_workflow_returns_none(crawlos: CRAWLOS) -> None:
     # Test that there was a recovery attempt of this
     stat = workflow_handles[0].get_status()
     assert stat
-    assert stat.recovery_attempts == 1
+    assert stat.recovery_attempts == 3  # 2 calls to test_workflow + 1 recovery attempt
 
 
 def test_recovery_temp_workflow(crawlos: CRAWLOS) -> None:
@@ -545,26 +521,12 @@ def test_recovery_temp_workflow(crawlos: CRAWLOS) -> None:
     assert wfi["name"].startswith("<temp>")
 
     # Change the workflow status to pending
-    crawlos._sys_db.update_workflow_status(
-        {
-            "workflow_uuid": wfuuid,
-            "status": "PENDING",
-            "name": wfi["name"],
-            "class_name": None,
-            "config_name": None,
-            "output": None,
-            "error": None,
-            "executor_id": None,
-            "app_id": None,
-            "app_version": None,
-            "request": None,
-            "recovery_attempts": None,
-            "authenticated_user": None,
-            "authenticated_roles": None,
-            "assumed_role": None,
-            "queue_name": None,
-        }
-    )
+    with crawlos._sys_db.engine.begin() as c:
+        c.execute(
+            sa.update(SystemSchema.workflow_status)
+            .values({"status": "PENDING", "name": wfi["name"]})
+            .where(SystemSchema.workflow_status.c.workflow_uuid == wfuuid)
+        )
 
     # Recovery should execute the workflow again but skip the transaction
     workflow_handles = CRAWLOS.recover_pending_workflows()
@@ -787,19 +749,19 @@ def test_retrieve_workflow_in_workflow(crawlos: CRAWLOS) -> None:
     with SetWorkflowID("parent_b"):
         assert test_workflow_status_b() == "PENDINGrun_this_once_bSUCCESS"
 
-    # Test that there were no recovery attempts of this
+    # Test that the number of attempts matches the number of calls
     stat = crawlos.get_workflow_status("parent_a")
     assert stat
-    assert stat.recovery_attempts == 0
+    assert stat.recovery_attempts == 2
     stat = crawlos.get_workflow_status("parent_b")
     assert stat
-    assert stat.recovery_attempts == 0
+    assert stat.recovery_attempts == 2
     stat = crawlos.get_workflow_status("run_this_once_a")
     assert stat
-    assert stat.recovery_attempts == 0
+    assert stat.recovery_attempts == 2
     stat = crawlos.get_workflow_status("run_this_once_b")
     assert stat
-    assert stat.recovery_attempts == 0
+    assert stat.recovery_attempts == 2
 
 
 def test_sleep(crawlos: CRAWLOS) -> None:
