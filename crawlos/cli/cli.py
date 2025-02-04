@@ -100,7 +100,7 @@ def init(
 ) -> None:
     try:
 
-        git_templates = ["crawlos-app-starter", "crawlos-cron-starter"]
+        git_templates = ["crawlos-toolbox", "crawlos-app-starter", "crawlos-cron-starter"]
         templates_dir = get_templates_directory()
         templates = git_templates + [
             x.name for x in os.scandir(templates_dir) if x.is_dir()
