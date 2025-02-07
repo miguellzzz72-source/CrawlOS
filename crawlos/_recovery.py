@@ -6,20 +6,29 @@ from typing import TYPE_CHECKING, Any, List
 
 from ._core import execute_workflow_by_id
 from ._error import CRAWLOSWorkflowFunctionNotFoundError
+from ._sys_db import GetPendingWorkflowsOutput
 
 if TYPE_CHECKING:
     from ._crawlos import CRAWLOS, WorkflowHandle
 
 
-def startup_recovery_thread(crawlos: "CRAWLOS", workflow_ids: List[str]) -> None:
+def startup_recovery_thread(
+    crawlos: "CRAWLOS", pending_workflows: List[GetPendingWorkflowsOutput]
+) -> None:
     """Attempt to recover local pending workflows on startup using a background thread."""
     stop_event = threading.Event()
     crawlos.stop_events.append(stop_event)
-    while not stop_event.is_set() and len(workflow_ids) > 0:
+    while not stop_event.is_set() and len(pending_workflows) > 0:
         try:
-            for workflowID in list(workflow_ids):
-                execute_workflow_by_id(crawlos, workflowID)
-                workflow_ids.remove(workflowID)
+            for pending_workflow in list(pending_workflows):
+                if (
+                    pending_workflow.queue_name
+                    and pending_workflow.queue_name != "_crawlos_internal_queue"
+                ):
+                    crawlos._sys_db.clear_queue_assignment(pending_workflow.workflow_uuid)
+                    continue
+                execute_workflow_by_id(crawlos, pending_workflow.workflow_uuid)
+                pending_workflows.remove(pending_workflow)
         except CRAWLOSWorkflowFunctionNotFoundError:
             time.sleep(1)
         except Exception as e:
@@ -39,12 +48,23 @@ def recover_pending_workflows(
                 f"Skip local recovery because it's running in a VM: {os.environ.get('CRAWLOS__VMID')}"
             )
         crawlos.logger.debug(f"Recovering pending workflows for executor: {executor_id}")
-        workflow_ids = crawlos._sys_db.get_pending_workflows(executor_id)
-        crawlos.logger.debug(f"Pending workflows: {workflow_ids}")
-
-        for workflowID in workflow_ids:
-            handle = execute_workflow_by_id(crawlos, workflowID)
-            workflow_handles.append(handle)
+        pending_workflows = crawlos._sys_db.get_pending_workflows(executor_id)
+        for pending_workflow in pending_workflows:
+            if (
+                pending_workflow.queue_name
+                and pending_workflow.queue_name != "_crawlos_internal_queue"
+            ):
+                try:
+                    crawlos._sys_db.clear_queue_assignment(pending_workflow.workflow_uuid)
+                    workflow_handles.append(
+                        crawlos.retrieve_workflow(pending_workflow.workflow_uuid)
+                    )
+                except Exception as e:
+                    crawlos.logger.error(e)
+            else:
+                workflow_handles.append(
+                    execute_workflow_by_id(crawlos, pending_workflow.workflow_uuid)
+                )
 
     crawlos.logger.info("Recovered pending workflows")
     return workflow_handles

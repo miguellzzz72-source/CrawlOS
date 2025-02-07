@@ -9,7 +9,7 @@ from psycopg.errors import SerializationFailure
 from sqlalchemy.exc import InvalidRequestError, OperationalError
 
 # Public API
-from crawlos import CRAWLOS, GetWorkflowsInput, Queue, SetWorkflowID
+from crawlos import CRAWLOS, GetWorkflowsInput, SetWorkflowID
 from crawlos._error import CRAWLOSDeadLetterQueueError, CRAWLOSException
 from crawlos._sys_db import WorkflowStatusString
 
