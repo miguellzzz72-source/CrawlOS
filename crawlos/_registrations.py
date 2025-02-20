@@ -1,4 +1,5 @@
 import inspect
+from dataclasses import dataclass
 from enum import Enum
 from types import FunctionType
 from typing import Any, Callable, List, Literal, Optional, Tuple, Type, cast
@@ -31,9 +32,9 @@ def set_temp_workflow_type(f: Any, name: TempWorkflowType) -> None:
     setattr(f, "crawlos_temp_workflow_type", name)
 
 
+@dataclass
 class CRAWLOSClassInfo:
-    def __init__(self) -> None:
-        self.def_required_roles: Optional[List[str]] = None
+    def_required_roles: Optional[List[str]] = None
 
 
 class CRAWLOSFuncType(Enum):
@@ -44,12 +45,12 @@ class CRAWLOSFuncType(Enum):
     Instance = 4
 
 
+@dataclass
 class CRAWLOSFuncInfo:
-    def __init__(self) -> None:
-        self.class_info: Optional[CRAWLOSClassInfo] = None
-        self.func_type: CRAWLOSFuncType = CRAWLOSFuncType.Unknown
-        self.required_roles: Optional[List[str]] = None
-        self.max_recovery_attempts = DEFAULT_MAX_RECOVERY_ATTEMPTS
+    class_info: Optional[CRAWLOSClassInfo] = None
+    func_type: CRAWLOSFuncType = CRAWLOSFuncType.Unknown
+    required_roles: Optional[List[str]] = None
+    max_recovery_attempts: int = DEFAULT_MAX_RECOVERY_ATTEMPTS
 
 
 def get_or_create_class_info(cls: Type[Any]) -> CRAWLOSClassInfo:
@@ -108,6 +109,10 @@ def get_or_create_func_info(func: Callable[..., Any]) -> CRAWLOSFuncInfo:
     fi = CRAWLOSFuncInfo()
     setattr(func, "crawlos_func_decorator_info", fi)
     return fi
+
+
+def set_func_info(func: Callable[..., Any], fi: CRAWLOSFuncInfo) -> None:
+    setattr(func, "crawlos_func_decorator_info", fi)
 
 
 def get_class_info(cls: Type[Any]) -> Optional[CRAWLOSClassInfo]:
