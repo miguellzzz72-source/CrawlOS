@@ -5,7 +5,7 @@ import uuid
 import requests
 
 # Public API
-from crawlos import CRAWLOS, ConfigFile, SetWorkflowID, _workflow_commands
+from crawlos import CRAWLOS, ConfigFile, Queue, SetWorkflowID, _workflow_commands
 
 
 def test_admin_endpoints(crawlos: CRAWLOS) -> None:
@@ -22,6 +22,27 @@ def test_admin_endpoints(crawlos: CRAWLOS) -> None:
     )
     assert response.status_code == 200
     assert response.json() == []
+
+    # Test GET /crawlos-workflow-queues-metadata
+    Queue("q1")
+    Queue("q2", concurrency=1)
+    Queue("q3", concurrency=1, worker_concurrency=1)
+    Queue("q4", concurrency=1, worker_concurrency=1, limiter={"limit": 0, "period": 0})
+    response = requests.get(
+        "http://localhost:3001/crawlos-workflow-queues-metadata", timeout=5
+    )
+    assert response.status_code == 200
+    assert response.json() == [
+        {"name": "q1"},
+        {"name": "q2", "concurrency": 1},
+        {"name": "q3", "concurrency": 1, "workerConcurrency": 1},
+        {
+            "name": "q4",
+            "concurrency": 1,
+            "workerConcurrency": 1,
+            "rateLimit": {"limit": 0, "period": 0},
+        },
+    ]
 
     # Test GET not found
     response = requests.get("http://localhost:3001/stuff", timeout=5)
