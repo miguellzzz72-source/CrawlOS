@@ -43,12 +43,10 @@ def recover_pending_workflows(
 ) -> List["WorkflowHandle[Any]"]:
     workflow_handles: List["WorkflowHandle[Any]"] = []
     for executor_id in executor_ids:
-        if executor_id == "local" and os.environ.get("CRAWLOS__VMID"):
-            crawlos.logger.debug(
-                f"Skip local recovery because it's running in a VM: {os.environ.get('CRAWLOS__VMID')}"
-            )
         crawlos.logger.debug(f"Recovering pending workflows for executor: {executor_id}")
-        pending_workflows = crawlos._sys_db.get_pending_workflows(executor_id)
+        pending_workflows = crawlos._sys_db.get_pending_workflows(
+            executor_id, crawlos.app_version
+        )
         for pending_workflow in pending_workflows:
             if (
                 pending_workflow.queue_name
@@ -65,6 +63,7 @@ def recover_pending_workflows(
                 workflow_handles.append(
                     execute_workflow_by_id(crawlos, pending_workflow.workflow_uuid)
                 )
-
-    crawlos.logger.info("Recovered pending workflows")
+        crawlos.logger.info(
+            f"Recovering {len(pending_workflows)} workflows from version {crawlos.app_version}"
+        )
     return workflow_handles
