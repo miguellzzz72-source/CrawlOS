@@ -16,7 +16,7 @@ from crawlos import CRAWLOS, ConfigFile, SetWorkflowID, WorkflowHandle, Workflow
 
 # Private API because this is a test
 from crawlos._context import assert_current_crawlos_context, get_local_crawlos_context
-from crawlos._error import CRAWLOSMaxStepRetriesExceeded
+from crawlos._error import CRAWLOSConflictingRegistrationError, CRAWLOSMaxStepRetriesExceeded
 from crawlos._schemas.system_database import SystemSchema
 from crawlos._sys_db import GetWorkflowsInput
 
@@ -1206,6 +1206,20 @@ def test_destroy_semantics(crawlos: CRAWLOS, config: ConfigFile) -> None:
     CRAWLOS.launch()
 
     assert test_workflow(var) == var
+
+
+def test_double_decoration(crawlos: CRAWLOS) -> None:
+    with pytest.raises(
+        CRAWLOSConflictingRegistrationError,
+        match="is already registered with a conflicting function type",
+    ):
+
+        @CRAWLOS.step()
+        @CRAWLOS.transaction()
+        def my_function() -> None:
+            pass
+
+        my_function()
 
 
 def test_app_version(config: ConfigFile) -> None:

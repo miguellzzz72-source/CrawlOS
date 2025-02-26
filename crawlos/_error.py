@@ -36,6 +36,7 @@ class CRAWLOSErrorCode(Enum):
     MaxStepRetriesExceeded = 7
     NotAuthorized = 8
     ConflictingWorkflowError = 9
+    ConflictingRegistrationError = 25
 
 
 class CRAWLOSWorkflowConflictIDError(CRAWLOSException):
@@ -126,4 +127,14 @@ class CRAWLOSMaxStepRetriesExceeded(CRAWLOSException):
         super().__init__(
             "Step reached maximum retries.",
             crawlos_error_code=CRAWLOSErrorCode.MaxStepRetriesExceeded.value,
+        )
+
+
+class CRAWLOSConflictingRegistrationError(CRAWLOSException):
+    """Exception raised when conflicting decorators are applied to the same function."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(
+            f"Operation (Name: {name}) is already registered with a conflicting function type",
+            crawlos_error_code=CRAWLOSErrorCode.ConflictingRegistrationError.value,
         )
