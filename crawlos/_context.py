@@ -12,6 +12,8 @@ from typing import List, Literal, Optional, Type, TypedDict
 from opentelemetry.trace import Span, Status, StatusCode
 from sqlalchemy.orm import Session
 
+from crawlos._utils import GlobalParams
+
 from ._logger import crawlos_logger
 from ._request import Request
 from ._tracer import crawlos_tracer
@@ -48,7 +50,7 @@ class TracedAttributes(TypedDict, total=False):
 
 class CRAWLOSContext:
     def __init__(self) -> None:
-        self.executor_id = os.environ.get("CRAWLOS__VMID", "local")
+        self.executor_id = GlobalParams.executor_id
         self.app_id = os.environ.get("CRAWLOS__APPID", "")
 
         self.logger = crawlos_logger

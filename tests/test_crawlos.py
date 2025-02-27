@@ -19,6 +19,7 @@ from crawlos._context import assert_current_crawlos_context, get_local_crawlos_c
 from crawlos._error import CRAWLOSConflictingRegistrationError, CRAWLOSMaxStepRetriesExceeded
 from crawlos._schemas.system_database import SystemSchema
 from crawlos._sys_db import GetWorkflowsInput
+from crawlos._utils import GlobalParams
 
 
 def test_simple_workflow(crawlos: CRAWLOS) -> None:
@@ -1240,11 +1241,12 @@ def test_app_version(config: ConfigFile) -> None:
     CRAWLOS.launch()
 
     # Verify that app version is correctly set to a hex string
-    app_version = crawlos.app_version
+    app_version = GlobalParams.app_version
     assert len(app_version) > 0
     assert is_hex(app_version)
 
     CRAWLOS.destroy(destroy_registry=True)
+    assert GlobalParams.app_version == ""
     crawlos = CRAWLOS(config=config)
 
     @CRAWLOS.workflow()
@@ -1258,7 +1260,7 @@ def test_app_version(config: ConfigFile) -> None:
     CRAWLOS.launch()
 
     # Verify stability--the same workflow source produces the same app version.
-    assert crawlos.app_version == app_version
+    assert GlobalParams.app_version == app_version
 
     CRAWLOS.destroy(destroy_registry=True)
     crawlos = CRAWLOS(config=config)
@@ -1269,7 +1271,7 @@ def test_app_version(config: ConfigFile) -> None:
 
     # Verify that changing the workflow source changes the workflow version
     CRAWLOS.launch()
-    assert crawlos.app_version != app_version
+    assert GlobalParams.app_version != app_version
 
     # Verify that version can be overriden with an environment variable
     app_version = "12345"
@@ -1283,7 +1285,7 @@ def test_app_version(config: ConfigFile) -> None:
         return x
 
     CRAWLOS.launch()
-    assert crawlos.app_version == app_version
+    assert GlobalParams.app_version == app_version
 
     del os.environ["CRAWLOS__APPVERSION"]
 

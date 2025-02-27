@@ -9,6 +9,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 
 from crawlos import CRAWLOS
 from crawlos._tracer import crawlos_tracer
+from crawlos._utils import GlobalParams
 
 
 def test_spans(crawlos: CRAWLOS) -> None:
@@ -36,7 +37,7 @@ def test_spans(crawlos: CRAWLOS) -> None:
 
     for span in spans:
         assert span.attributes is not None
-        assert span.attributes["applicationVersion"] == crawlos.app_version
+        assert span.attributes["applicationVersion"] == GlobalParams.app_version
         assert span.context is not None
 
     assert spans[0].name == test_step.__name__
@@ -74,7 +75,7 @@ async def test_spans_async(crawlos: CRAWLOS) -> None:
 
     for span in spans:
         assert span.attributes is not None
-        assert span.attributes["applicationVersion"] == crawlos.app_version
+        assert span.attributes["applicationVersion"] == GlobalParams.app_version
         assert span.context is not None
 
     assert spans[0].name == test_step.__name__
@@ -111,7 +112,7 @@ def test_temp_wf_fastapi(crawlos_fastapi: Tuple[CRAWLOS, FastAPI]) -> None:
 
     for span in spans:
         assert span.attributes is not None
-        assert span.attributes["applicationVersion"] == crawlos.app_version
+        assert span.attributes["applicationVersion"] == GlobalParams.app_version
         assert span.context is not None
 
     assert spans[0].name == test_step_endpoint.__name__

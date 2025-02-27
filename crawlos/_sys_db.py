@@ -27,6 +27,8 @@ from alembic.config import Config
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.sql import func
 
+from crawlos._utils import GlobalParams
+
 from . import _serialization
 from ._crawlos_config import ConfigFile
 from ._error import (
@@ -192,9 +194,7 @@ class SystemDatabase:
             port=config["database"]["port"],
             database="postgres",
             # fills the "application_name" column in pg_stat_activity
-            query={
-                "application_name": f"crawlos_{os.environ.get('CRAWLOS__VMID', 'local')}"
-            },
+            query={"application_name": f"crawlos_{GlobalParams.executor_id}"},
         )
         engine = sa.create_engine(postgres_db_url)
         with engine.connect() as conn:
@@ -214,9 +214,7 @@ class SystemDatabase:
             port=config["database"]["port"],
             database=sysdb_name,
             # fills the "application_name" column in pg_stat_activity
-            query={
-                "application_name": f"crawlos_{os.environ.get('CRAWLOS__VMID', 'local')}"
-            },
+            query={"application_name": f"crawlos_{GlobalParams.executor_id}"},
         )
 
         # Create a connection pool for the system database

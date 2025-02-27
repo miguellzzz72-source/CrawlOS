@@ -5,6 +5,8 @@ from typing import TYPE_CHECKING, Optional, TypedDict
 from psycopg import errors
 from sqlalchemy.exc import OperationalError
 
+from crawlos._utils import GlobalParams
+
 from ._core import P, R, execute_workflow_by_id, start_workflow
 
 if TYPE_CHECKING:
@@ -71,7 +73,9 @@ def queue_thread(stop_event: threading.Event, crawlos: "CRAWLOS") -> None:
             return
         for _, queue in crawlos._registry.queue_info_map.items():
             try:
-                wf_ids = crawlos._sys_db.start_queued_workflows(queue, crawlos._executor_id)
+                wf_ids = crawlos._sys_db.start_queued_workflows(
+                    queue, GlobalParams.executor_id
+                )
                 for id in wf_ids:
                     execute_workflow_by_id(crawlos, id)
             except OperationalError as e:

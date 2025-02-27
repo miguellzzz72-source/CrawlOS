@@ -6,6 +6,7 @@ import requests
 
 # Public API
 from crawlos import CRAWLOS, ConfigFile, Queue, SetWorkflowID, _workflow_commands
+from crawlos._utils import GlobalParams
 
 
 def test_admin_endpoints(crawlos: CRAWLOS) -> None:
@@ -59,10 +60,13 @@ def test_admin_endpoints(crawlos: CRAWLOS) -> None:
         assert event.is_set(), "Event is not set!"
 
 
-def test_admin_recovery(crawlos: CRAWLOS) -> None:
+def test_admin_recovery(config: ConfigFile) -> None:
     os.environ["CRAWLOS__VMID"] = "testexecutor"
     os.environ["CRAWLOS__APPVERSION"] = "testversion"
     os.environ["CRAWLOS__APPID"] = "testappid"
+    CRAWLOS.destroy(destroy_registry=True)
+    crawlos = CRAWLOS(config=config)
+    CRAWLOS.launch()
 
     step_counter: int = 0
     wf_counter: int = 0
