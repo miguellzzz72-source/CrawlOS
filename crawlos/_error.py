@@ -36,6 +36,7 @@ class CRAWLOSErrorCode(Enum):
     MaxStepRetriesExceeded = 7
     NotAuthorized = 8
     ConflictingWorkflowError = 9
+    WorkflowCancelled = 10
     ConflictingRegistrationError = 25
 
 
@@ -127,6 +128,16 @@ class CRAWLOSMaxStepRetriesExceeded(CRAWLOSException):
         super().__init__(
             "Step reached maximum retries.",
             crawlos_error_code=CRAWLOSErrorCode.MaxStepRetriesExceeded.value,
+        )
+
+
+class CRAWLOSWorkflowCancelledError(CRAWLOSException):
+    """Exception raised when the workflow has already been cancelled."""
+
+    def __init__(self, msg: str) -> None:
+        super().__init__(
+            msg,
+            crawlos_error_code=CRAWLOSErrorCode.WorkflowCancelled.value,
         )
 
 

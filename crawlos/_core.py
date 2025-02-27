@@ -51,6 +51,7 @@ from ._error import (
     CRAWLOSMaxStepRetriesExceeded,
     CRAWLOSNonExistentWorkflowError,
     CRAWLOSRecoveryError,
+    CRAWLOSWorkflowCancelledError,
     CRAWLOSWorkflowConflictIDError,
     CRAWLOSWorkflowFunctionNotFoundError,
 )
@@ -224,6 +225,8 @@ def _get_wf_invoke_func(
             )
             output = wf_handle.get_result()
             return output
+        except CRAWLOSWorkflowCancelledError as error:
+            raise
         except Exception as error:
             status["status"] = "ERROR"
             status["error"] = _serialization.serialize_exception(error)
@@ -539,6 +542,13 @@ def decorate_transaction(
                 raise CRAWLOSException(
                     f"Function {func.__name__} invoked before CRAWLOS initialized"
                 )
+
+            ctx = assert_current_crawlos_context()
+            if crawlosreg.is_workflow_cancelled(ctx.workflow_id):
+                raise CRAWLOSWorkflowCancelledError(
+                    f"Workflow {ctx.workflow_id} is cancelled. Aborting transaction {func.__name__}."
+                )
+
             crawlos = crawlosreg.crawlos
             with crawlos._app_db.sessionmaker() as session:
                 attributes: TracedAttributes = {
@@ -560,6 +570,12 @@ def decorate_transaction(
                     backoff_factor = 1.5
                     max_retry_wait_seconds = 2.0
                     while True:
+
+                        if crawlosreg.is_workflow_cancelled(ctx.workflow_id):
+                            raise CRAWLOSWorkflowCancelledError(
+                                f"Workflow {ctx.workflow_id} is cancelled. Aborting transaction {func.__name__}."
+                            )
+
                         has_recorded_error = False
                         txn_error: Optional[Exception] = None
                         try:
@@ -710,6 +726,13 @@ def decorate_step(
                 "operationType": OperationType.STEP.value,
             }
 
+            # Check if the workflow is cancelled
+            ctx = assert_current_crawlos_context()
+            if crawlosreg.is_workflow_cancelled(ctx.workflow_id):
+                raise CRAWLOSWorkflowCancelledError(
+                    f"Workflow {ctx.workflow_id} is cancelled. Aborting step {func.__name__}."
+                )
+
             attempts = max_attempts if retries_allowed else 1
             max_retry_interval_seconds: float = 3600  # 1 Hour
 
@@ -800,6 +823,7 @@ def decorate_step(
             ctx = get_local_crawlos_context()
             if ctx and ctx.is_step():
                 # Call the original function directly
+
                 return func(*args, **kwargs)
             if ctx and ctx.is_within_workflow():
                 assert ctx.is_workflow(), "Steps must be called from within workflows"
