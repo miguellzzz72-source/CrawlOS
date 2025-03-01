@@ -53,7 +53,7 @@ one, run:
 
 ```bash
 export PGPASSWORD=crawlos
-python3 crawlos/_templates/hello/start_postgres_docker.py
+python3 crawlos/_templates/crawlos-db-starter/start_postgres_docker.py
 ```
 
 A successful test run results in the following output:
