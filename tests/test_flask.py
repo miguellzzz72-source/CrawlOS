@@ -115,6 +115,8 @@ def test_endpoint_recovery(crawlos_flask: Tuple[CRAWLOS, Flask]) -> None:
             "authenticated_roles": None,
             "assumed_role": None,
             "queue_name": None,
+            "created_at": None,
+            "updated_at": None,
         }
     )
 

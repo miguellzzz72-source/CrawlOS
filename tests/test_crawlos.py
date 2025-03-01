@@ -302,11 +302,11 @@ def test_temp_workflow(crawlos: CRAWLOS) -> None:
     wfs = crawlos._sys_db.get_workflows(gwi)
     assert len(wfs.workflow_uuids) == 2
 
-    wfi1 = crawlos._sys_db.get_workflow_info(wfs.workflow_uuids[0], False)
+    wfi1 = crawlos._sys_db.get_workflow_status(wfs.workflow_uuids[0])
     assert wfi1
     assert wfi1["name"].startswith("<temp>")
 
-    wfi2 = crawlos._sys_db.get_workflow_info(wfs.workflow_uuids[1], False)
+    wfi2 = crawlos._sys_db.get_workflow_status(wfs.workflow_uuids[1])
     assert wfi2
     assert wfi2["name"].startswith("<temp>")
 
@@ -528,7 +528,7 @@ def test_recovery_temp_workflow(crawlos: CRAWLOS) -> None:
     assert len(wfs.workflow_uuids) == 1
     assert wfs.workflow_uuids[0] == wfuuid
 
-    wfi = crawlos._sys_db.get_workflow_info(wfs.workflow_uuids[0], False)
+    wfi = crawlos._sys_db.get_workflow_status(wfs.workflow_uuids[0])
     assert wfi
     assert wfi["name"].startswith("<temp>")
 
@@ -550,7 +550,7 @@ def test_recovery_temp_workflow(crawlos: CRAWLOS) -> None:
     assert wfs.workflow_uuids[0] == wfuuid
 
     crawlos._sys_db.wait_for_buffer_flush()
-    wfi = crawlos._sys_db.get_workflow_info(wfs.workflow_uuids[0], False)
+    wfi = crawlos._sys_db.get_workflow_status(wfs.workflow_uuids[0])
     assert wfi
     assert wfi["name"].startswith("<temp>")
     assert wfi["status"] == "SUCCESS"
@@ -598,6 +598,8 @@ def test_recovery_thread(config: ConfigFile) -> None:
             "authenticated_roles": None,
             "assumed_role": None,
             "queue_name": None,
+            "created_at": None,
+            "updated_at": None,
         }
     )
 
@@ -925,7 +927,7 @@ def test_send_recv_temp_wf(crawlos: CRAWLOS) -> None:
     assert wfs.workflow_uuids[0] == dest_uuid
     assert wfs.workflow_uuids[1] != dest_uuid
 
-    wfi = crawlos._sys_db.get_workflow_info(wfs.workflow_uuids[1], False)
+    wfi = crawlos._sys_db.get_workflow_status(wfs.workflow_uuids[1])
     assert wfi
     assert wfi["name"] == "<temp>.temp_send_workflow"
 
