@@ -313,6 +313,7 @@ class CRAWLOS:
         crawlos_logger.info("Initializing CRAWLOS")
         self.config: ConfigFile = config
         self._launched: bool = False
+        self._debug_mode: bool = False
         self._sys_db_field: Optional[SystemDatabase] = None
         self._app_db_field: Optional[ApplicationDatabase] = None
         self._registry: CRAWLOSRegistry = _get_or_create_crawlos_registry()
@@ -380,23 +381,32 @@ class CRAWLOS:
         rv: AdminServer = self._admin_server_field
         return rv
 
-    @classmethod
-    def launch(cls) -> None:
-        if _crawlos_global_instance is not None:
-            _crawlos_global_instance._launch()
+    @property
+    def debug_mode(self) -> bool:
+        return self._debug_mode
 
-    def _launch(self) -> None:
+    @classmethod
+    def launch(cls, *, debug_mode: bool = False) -> None:
+        if _crawlos_global_instance is not None:
+            _crawlos_global_instance._launch(debug_mode=debug_mode)
+
+    def _launch(self, *, debug_mode: bool = False) -> None:
         try:
             if self._launched:
                 crawlos_logger.warning(f"CRAWLOS was already launched")
                 return
             self._launched = True
+            self._debug_mode = debug_mode
             if GlobalParams.app_version == "":
                 GlobalParams.app_version = self._registry.compute_app_version()
             crawlos_logger.info(f"Application version: {GlobalParams.app_version}")
             self._executor_field = ThreadPoolExecutor(max_workers=64)
-            self._sys_db_field = SystemDatabase(self.config)
-            self._app_db_field = ApplicationDatabase(self.config)
+            self._sys_db_field = SystemDatabase(self.config, debug_mode=debug_mode)
+            self._app_db_field = ApplicationDatabase(self.config, debug_mode=debug_mode)
+
+            if debug_mode:
+                return
+
             admin_port = self.config["runtimeConfig"].get("admin_port")
             if admin_port is None:
                 admin_port = 3001
