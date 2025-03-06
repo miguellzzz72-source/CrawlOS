@@ -47,7 +47,6 @@ def recover_pending_workflows(
     """Attempt to recover pending workflows for a list of specific executors and return workflow handles for them."""
     workflow_handles: List["WorkflowHandle[Any]"] = []
     for executor_id in executor_ids:
-        crawlos.logger.debug(f"Recovering pending workflows for executor: {executor_id}")
         pending_workflows = crawlos._sys_db.get_pending_workflows(
             executor_id, GlobalParams.app_version
         )
@@ -73,6 +72,6 @@ def recover_pending_workflows(
                     execute_workflow_by_id(crawlos, pending_workflow.workflow_uuid)
                 )
         crawlos.logger.info(
-            f"Recovering {len(pending_workflows)} workflows from version {GlobalParams.app_version}"
+            f"Recovering {len(pending_workflows)} workflows for executor {executor_id} from version {GlobalParams.app_version}"
         )
     return workflow_handles
