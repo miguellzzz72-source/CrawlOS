@@ -27,8 +27,9 @@ def startup_recovery_thread(
                     pending_workflow.queue_name
                     and pending_workflow.queue_name != "_crawlos_internal_queue"
                 ):
-                    crawlos._sys_db.clear_queue_assignment(pending_workflow.workflow_uuid)
-                    continue
+                    cleared = crawlos._sys_db.clear_queue_assignment(pending_workflow.workflow_uuid)
+                    if cleared:
+                        continue
                 execute_workflow_by_id(crawlos, pending_workflow.workflow_uuid)
                 pending_workflows.remove(pending_workflow)
         except CRAWLOSWorkflowFunctionNotFoundError:
@@ -56,10 +57,15 @@ def recover_pending_workflows(
                 and pending_workflow.queue_name != "_crawlos_internal_queue"
             ):
                 try:
-                    crawlos._sys_db.clear_queue_assignment(pending_workflow.workflow_uuid)
-                    workflow_handles.append(
-                        crawlos.retrieve_workflow(pending_workflow.workflow_uuid)
-                    )
+                    cleared = crawlos._sys_db.clear_queue_assignment(pending_workflow.workflow_uuid)
+                    if cleared:
+                        workflow_handles.append(
+                            crawlos.retrieve_workflow(pending_workflow.workflow_uuid)
+                        )
+                    else:
+                        workflow_handles.append(
+                            execute_workflow_by_id(crawlos, pending_workflow.workflow_uuid)
+                        )
                 except Exception as e:
                     crawlos.logger.error(e)
             else:
