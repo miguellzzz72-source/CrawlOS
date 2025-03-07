@@ -14,6 +14,16 @@ if TYPE_CHECKING:
     from ._crawlos import CRAWLOS, WorkflowHandle
 
 
+def _recover_workflow(
+    crawlos: "CRAWLOS", workflow: GetPendingWorkflowsOutput
+) -> "WorkflowHandle[Any]":
+    if workflow.queue_name and workflow.queue_name != "_crawlos_internal_queue":
+        cleared = crawlos._sys_db.clear_queue_assignment(workflow.workflow_uuid)
+        if cleared:
+            return crawlos.retrieve_workflow(workflow.workflow_uuid)
+    return execute_workflow_by_id(crawlos, workflow.workflow_uuid)
+
+
 def startup_recovery_thread(
     crawlos: "CRAWLOS", pending_workflows: List[GetPendingWorkflowsOutput]
 ) -> None:
@@ -23,14 +33,7 @@ def startup_recovery_thread(
     while not stop_event.is_set() and len(pending_workflows) > 0:
         try:
             for pending_workflow in list(pending_workflows):
-                if (
-                    pending_workflow.queue_name
-                    and pending_workflow.queue_name != "_crawlos_internal_queue"
-                ):
-                    cleared = crawlos._sys_db.clear_queue_assignment(pending_workflow.workflow_uuid)
-                    if cleared:
-                        continue
-                execute_workflow_by_id(crawlos, pending_workflow.workflow_uuid)
+                _recover_workflow(crawlos, pending_workflow)
                 pending_workflows.remove(pending_workflow)
         except CRAWLOSWorkflowFunctionNotFoundError:
             time.sleep(1)
@@ -51,26 +54,14 @@ def recover_pending_workflows(
             executor_id, GlobalParams.app_version
         )
         for pending_workflow in pending_workflows:
-            if (
-                pending_workflow.queue_name
-                and pending_workflow.queue_name != "_crawlos_internal_queue"
-            ):
-                try:
-                    cleared = crawlos._sys_db.clear_queue_assignment(pending_workflow.workflow_uuid)
-                    if cleared:
-                        workflow_handles.append(
-                            crawlos.retrieve_workflow(pending_workflow.workflow_uuid)
-                        )
-                    else:
-                        workflow_handles.append(
-                            execute_workflow_by_id(crawlos, pending_workflow.workflow_uuid)
-                        )
-                except Exception as e:
-                    crawlos.logger.error(e)
-            else:
-                workflow_handles.append(
-                    execute_workflow_by_id(crawlos, pending_workflow.workflow_uuid)
+            try:
+                handle = _recover_workflow(crawlos, pending_workflow)
+                workflow_handles.append(handle)
+            except Exception as e:
+                crawlos.logger.error(
+                    f"Exception encountered when recovering workflows: {traceback.format_exc()}"
                 )
+                raise e
         crawlos.logger.info(
             f"Recovering {len(pending_workflows)} workflows for executor {executor_id} from version {GlobalParams.app_version}"
         )
