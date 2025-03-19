@@ -423,7 +423,6 @@ def run_crawlos_test_in_process(
 ) -> None:
     crawlos_config: ConfigFile = {
         "name": "test-app",
-        "language": "python",
         "database": {
             "hostname": "localhost",
             "port": 5432,
@@ -437,7 +436,6 @@ def run_crawlos_test_in_process(
         },
         "telemetry": {},
         "env": {},
-        "application": {},
     }
     crawlos = CRAWLOS(config=crawlos_config)
     CRAWLOS.launch()

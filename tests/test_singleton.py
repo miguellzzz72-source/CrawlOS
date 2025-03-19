@@ -168,14 +168,11 @@ def test_config_before_singleton(cleanup_test_databases: None) -> None:
         #    then imports more
         from tests.classdefs import CRAWLOSTestClass
 
-        x = CRAWLOS.config.get("language")
-        assert x == "python"
-        y = CRAWLOS.config["language"]
-        assert y == "python"
-        url = CRAWLOS.config["application"]["service_url"]
-        assert url == "https://service.org"
-        port = CRAWLOS.config["application"]["service_config"]["port"]
-        assert port == 80
+        port = CRAWLOS.config["database"]["hostname"]
+        assert port == "localhost"
+
+        name = CRAWLOS.config["name"]
+        assert name == "test-app"
 
         # This is OK, it meant load_config anyway
         crawlos: CRAWLOS = CRAWLOS()
