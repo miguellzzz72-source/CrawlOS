@@ -41,7 +41,7 @@ def _on_windows() -> bool:
     help="Start your CRAWLOS application using the start commands in 'crawlos-config.yaml'"
 )
 def start() -> None:
-    config = load_config()
+    config = load_config(run_process_config=False, silent=True)
     start_commands = config["runtimeConfig"]["start"]
     typer.echo("Executing start commands from 'crawlos-config.yaml'")
     for command in start_commands:
