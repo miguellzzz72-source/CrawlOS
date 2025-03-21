@@ -145,7 +145,7 @@ async def test_send_recv_async(crawlos: CRAWLOS) -> None:
     )
 
     with SetWorkflowID(dest_uuid):
-        handle = crawlos.start_workflow(test_recv_workflow, "testtopic")
+        handle = await crawlos.start_workflow_async(test_recv_workflow, "testtopic")
         assert handle.get_workflow_id() == dest_uuid
 
     send_uuid = str(uuid.uuid4())
@@ -153,7 +153,7 @@ async def test_send_recv_async(crawlos: CRAWLOS) -> None:
         res = await test_send_workflow(handle.get_workflow_id(), "testtopic")
         assert res == dest_uuid
     begin_time = time.time()
-    assert handle.get_result() == "test2-test1-test3"
+    assert (await handle.get_result()) == "test2-test1-test3"
     duration = time.time() - begin_time
     assert duration < 3.0  # Shouldn't take more than 3 seconds to run
 
@@ -329,3 +329,50 @@ async def test_async_step_temp(crawlos: CRAWLOS) -> None:
         assert result == "alicestep1"
 
     assert step_counter == 1
+
+
+@pytest.mark.asyncio
+async def test_start_workflow_async(crawlos: CRAWLOS) -> None:
+    wf_counter: int = 0
+    step_counter: int = 0
+    wfuuid = f"test_start_workflow_async-{time.time_ns()}"
+    wf_el_id: int = 0
+    step_el_id: int = 0
+
+    @CRAWLOS.workflow()
+    async def test_workflow(var1: str, var2: str) -> str:
+        nonlocal wf_el_id
+        wf_el_id = id(asyncio.get_running_loop())
+        nonlocal wf_counter
+        wf_counter += 1
+        res2 = test_step(var2)
+        CRAWLOS.logger.info("I'm test_workflow")
+        return var1 + res2
+
+    @CRAWLOS.step()
+    def test_step(var: str) -> str:
+        nonlocal step_el_id
+        step_el_id = id(asyncio.get_running_loop())
+        nonlocal step_counter
+        step_counter += 1
+        CRAWLOS.logger.info("I'm test_step")
+        return var + f"step{step_counter}"
+
+    with SetWorkflowID(wfuuid):
+        handle = await CRAWLOS.start_workflow_async(test_workflow, "alice", "bob")
+
+    assert handle.get_workflow_id() == wfuuid
+    result = await handle.get_result()
+    assert result == "alicebobstep1"
+
+    with SetWorkflowID(wfuuid):
+        handle = await CRAWLOS.start_workflow_async(test_workflow, "alice", "bob")
+
+    assert handle.get_workflow_id() == wfuuid
+    result = await handle.get_result()
+    assert result == "alicebobstep1"
+
+    assert wf_counter == 2
+    assert step_counter == 1
+    assert wf_el_id == id(asyncio.get_running_loop())
+    assert step_el_id == id(asyncio.get_running_loop())
