@@ -4,6 +4,9 @@ from typing import NoReturn, Optional, Union
 
 from crawlos.cli.cli import app
 
+# This is used by the debugger to execute CRAWLOS as a module.
+# Never used otherwise.
+
 
 def main() -> NoReturn:
     # Modify sys.argv[0] to remove script or executable extensions
