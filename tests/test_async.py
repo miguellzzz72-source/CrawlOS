@@ -8,6 +8,7 @@ import sqlalchemy as sa
 
 # Public API
 from crawlos import CRAWLOS, SetWorkflowID
+from crawlos._crawlos import WorkflowHandleAsync
 from crawlos._crawlos_config import ConfigFile
 from crawlos._error import CRAWLOSException
 
@@ -376,3 +377,29 @@ async def test_start_workflow_async(crawlos: CRAWLOS) -> None:
     assert step_counter == 1
     assert wf_el_id == id(asyncio.get_running_loop())
     assert step_el_id == id(asyncio.get_running_loop())
+
+
+@pytest.mark.asyncio
+async def test_retrieve_workflow_async(crawlos: CRAWLOS) -> None:
+    wfuuid = f"test_retrieve_workflow_async-{time.time_ns()}"
+
+    @CRAWLOS.workflow()
+    async def test_workflow(var1: str, var2: str) -> str:
+        var1 = await test_step(var1)
+        await CRAWLOS.sleep_async(5)
+        return var1 + var2
+
+    @CRAWLOS.step()
+    async def test_step(var: str) -> str:
+        return var + "d"
+
+    with SetWorkflowID(wfuuid):
+        await CRAWLOS.start_workflow_async(test_workflow, "alice", "bob")
+
+    handle: WorkflowHandleAsync[str] = await CRAWLOS.retrieve_workflow_async(wfuuid)
+    assert handle.get_workflow_id() == wfuuid
+    result = await handle.get_result()
+    assert result == "alicedbob"
+    wfstatus = await handle.get_status()
+    assert wfstatus.status == "SUCCESS"
+    assert wfstatus.workflow_id == wfuuid
