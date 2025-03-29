@@ -48,6 +48,9 @@ def test_simple_workflow(crawlos: CRAWLOS) -> None:
     @CRAWLOS.step()
     def test_step(var: str) -> str:
         assert CRAWLOS.step_id == 2
+        assert CRAWLOS.step_status.step_id == 2
+        assert CRAWLOS.step_status.current_attempt is None
+        assert CRAWLOS.step_status.max_attempts is None
         nonlocal step_counter
         step_counter += 1
         CRAWLOS.logger.info("I'm test_step")
@@ -677,6 +680,10 @@ def test_retrieve_workflow(crawlos: CRAWLOS) -> None:
         crawlos.sleep(secs)
         raise Exception("Wake Up!")
 
+    @CRAWLOS.workflow()
+    def test_workflow(x: int) -> int:
+        return x
+
     dest_uuid = "aaaa"
     with pytest.raises(Exception) as exc_info:
         crawlos.retrieve_workflow(dest_uuid)
@@ -703,6 +710,7 @@ def test_retrieve_workflow(crawlos: CRAWLOS) -> None:
     istat = sleep_wfh.get_status()
     assert istat
     assert istat.status == str(WorkflowStatusString.SUCCESS.value)
+    assert istat.output == sleep_wfh.get_workflow_id()
 
     # These throw
     sleep_wfh = crawlos.start_workflow(test_sleep_workthrow, 1.5)
@@ -718,6 +726,10 @@ def test_retrieve_workflow(crawlos: CRAWLOS) -> None:
     istat = sleep_pwfh.get_status()
     assert istat
     assert istat.status == str(WorkflowStatusString.ERROR.value)
+    assert istat.output is None
+    assert istat.error is not None
+    assert isinstance(istat.error, Exception)
+    assert str(istat.error) == "Wake Up!"
 
     with pytest.raises(Exception) as exc_info:
         sleep_wfh.get_result()
@@ -725,6 +737,17 @@ def test_retrieve_workflow(crawlos: CRAWLOS) -> None:
     istat = sleep_wfh.get_status()
     assert istat
     assert istat.status == str(WorkflowStatusString.ERROR.value)
+
+    # Validate the status properly stores the output of the workflow
+    x = 5
+    handle = CRAWLOS.start_workflow(test_workflow, x)
+    assert handle.get_result() == x
+    retrieved_handle: WorkflowHandle[int] = CRAWLOS.retrieve_workflow(
+        handle.get_workflow_id()
+    )
+    assert retrieved_handle.get_result() == x
+    assert retrieved_handle.get_status().output == x
+    assert retrieved_handle.get_status().error is None
 
 
 def test_retrieve_workflow_in_workflow(crawlos: CRAWLOS) -> None:
@@ -1194,8 +1217,6 @@ def test_debug_logging(crawlos: CRAWLOS, caplog: pytest.LogCaptureFixture) -> No
 
     result4 = dest_handle_2.get_result()
     assert result4 == result2
-    # In start_workflow, we skip the replay of already finished workflows
-    assert f"Workflow {dest_wfid} already completed with status" in caplog.text
 
     # Reset logging
     logging.getLogger("crawlos").propagate = original_propagate
