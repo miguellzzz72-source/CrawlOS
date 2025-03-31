@@ -419,7 +419,7 @@ def test_class_recovery(crawlos: CRAWLOS) -> None:
 def test_inst_recovery(crawlos: CRAWLOS) -> None:
     wfid = str(uuid.uuid4())
     exc_cnt: int = 0
-    last_inst: Optional[TestClass] = None
+    last_inst: Optional["TestClass"] = None
 
     @CRAWLOS.crawlos_class()
     class TestClass(CRAWLOSConfiguredInstance):

@@ -81,7 +81,6 @@ from ._sys_db import (
 if TYPE_CHECKING:
     from ._crawlos import (
         CRAWLOS,
-        Workflow,
         WorkflowHandle,
         WorkflowHandleAsync,
         CRAWLOSRegistry,
@@ -304,7 +303,7 @@ def _get_wf_invoke_func(
 def _execute_workflow_wthread(
     crawlos: "CRAWLOS",
     status: WorkflowStatusInternal,
-    func: "Workflow[P, R]",
+    func: "Callable[P, R]",
     ctx: CRAWLOSContext,
     *args: Any,
     **kwargs: Any,
@@ -335,7 +334,7 @@ def _execute_workflow_wthread(
 async def _execute_workflow_async(
     crawlos: "CRAWLOS",
     status: WorkflowStatusInternal,
-    func: "Workflow[P, Coroutine[Any, Any, R]]",
+    func: "Callable[P, Coroutine[Any, Any, R]]",
     ctx: CRAWLOSContext,
     *args: Any,
     **kwargs: Any,
@@ -449,7 +448,7 @@ def _get_new_wf() -> tuple[str, CRAWLOSContext]:
 
 def start_workflow(
     crawlos: "CRAWLOS",
-    func: "Workflow[P, Union[R, Coroutine[Any, Any, R]]]",
+    func: "Callable[P, Union[R, Coroutine[Any, Any, R]]]",
     queue_name: Optional[str],
     execute_workflow: bool,
     *args: P.args,
@@ -531,7 +530,7 @@ def start_workflow(
 
 async def start_workflow_async(
     crawlos: "CRAWLOS",
-    func: "Workflow[P, Coroutine[Any, Any, R]]",
+    func: "Callable[P, Coroutine[Any, Any, R]]",
     queue_name: Optional[str],
     execute_workflow: bool,
     *args: P.args,
