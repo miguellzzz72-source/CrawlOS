@@ -548,6 +548,8 @@ class CRAWLOS:
         """
         if _crawlos_global_instance is not None:
             _crawlos_global_instance._reset_system_database()
+        else:
+            crawlos_logger.warning("reset_system_database has no effect because global CRAWLOS object does not exist")
 
     def _reset_system_database(self) -> None:
         assert (
