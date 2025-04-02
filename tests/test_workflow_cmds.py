@@ -1,6 +1,7 @@
 import threading
 import uuid
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
 import pytest
 
@@ -187,7 +188,7 @@ def test_get_workflow(crawlos: CRAWLOS, config: ConfigFile, sys_db: SystemDataba
         assert info.workflow_id == wfUuid, f"Expected workflow_uuid to be {wfUuid}"
 
 
-def test_queued_workflows(crawlos: CRAWLOS) -> None:
+def test_queued_workflows(crawlos: CRAWLOS, sys_db: SystemDatabase) -> None:
     queued_steps = 5
     step_events = [threading.Event() for _ in range(queued_steps)]
     event = threading.Event()
@@ -291,6 +292,34 @@ def test_queued_workflows(crawlos: CRAWLOS) -> None:
     workflows = CRAWLOS.list_queued_workflows()
     assert len(workflows) == 0
 
+    # Test the steps are listed properly
+    steps = _workflow_commands.list_workflow_steps(sys_db, handle.workflow_id)
+    assert len(steps) == queued_steps * 2
+    for i in range(queued_steps):
+        # Check the enqueues
+        assert steps[i]["function_id"] == i + 1
+        assert steps[i]["function_name"] == f"<temp>.{blocking_step.__qualname__}"
+        assert steps[i]["child_workflow_id"] is not None
+        assert steps[i]["output"] is None
+        assert steps[i]["error"] is None
+        # Check the get_results
+        assert steps[i + queued_steps]["function_id"] == queued_steps + i + 1
+        assert steps[i + queued_steps]["function_name"] == "CRAWLOS.getResult"
+        assert steps[i + queued_steps]["child_workflow_id"] is not None
+        assert steps[i + queued_steps]["output"] == i
+        assert steps[i + queued_steps]["error"] is None
+
+    child_workflows = CRAWLOS.list_workflows(name=f"<temp>.{blocking_step.__qualname__}")
+    assert (len(child_workflows)) == queued_steps
+    for i, c in enumerate(child_workflows):
+        steps = _workflow_commands.list_workflow_steps(sys_db, c.workflow_id)
+        assert len(steps) == 1
+        assert steps[0]["function_id"] == 1
+        assert steps[0]["function_name"] == blocking_step.__qualname__
+        assert steps[0]["child_workflow_id"] is None
+        assert steps[0]["output"] == i
+        assert steps[0]["error"] is None
+
 
 def test_list_2steps_sleep(crawlos: CRAWLOS, sys_db: SystemDatabase) -> None:
 
@@ -315,8 +344,8 @@ def test_list_2steps_sleep(crawlos: CRAWLOS, sys_db: SystemDatabase) -> None:
 
     wfsteps = _workflow_commands.list_workflow_steps(sys_db, wfid)
     assert len(wfsteps) == 3
-    assert wfsteps[0]["function_name"] == "stepOne"
-    assert wfsteps[1]["function_name"] == "stepTwo"
+    assert wfsteps[0]["function_name"] == stepOne.__qualname__
+    assert wfsteps[1]["function_name"] == stepTwo.__qualname__
     assert wfsteps[2]["function_name"] == "CRAWLOS.sleep"
 
 
@@ -350,13 +379,14 @@ def test_send_recv(crawlos: CRAWLOS, sys_db: SystemDatabase) -> None:
 
 
 def test_set_get_event(crawlos: CRAWLOS, sys_db: SystemDatabase) -> None:
+    value = "Hello, World!"
 
     @CRAWLOS.workflow()
-    def set_get_workflow() -> None:
-        CRAWLOS.set_event("key", "Hello, World!")
+    def set_get_workflow() -> Any:
+        CRAWLOS.set_event("key", value)
         stepOne()
-        CRAWLOS.get_event("wfid", "key", 1)
-        return
+        CRAWLOS.get_event("fake_id", "fake_value", 0)
+        return CRAWLOS.get_event(CRAWLOS.workflow_id, "key", 1)
 
     @CRAWLOS.step()
     def stepOne() -> None:
@@ -364,24 +394,31 @@ def test_set_get_event(crawlos: CRAWLOS, sys_db: SystemDatabase) -> None:
 
     wfid = str(uuid.uuid4())
     with SetWorkflowID(wfid):
-        set_get_workflow()
+        assert set_get_workflow() == value
 
     wfsteps = _workflow_commands.list_workflow_steps(sys_db, wfid)
-    assert len(wfsteps) == 4
+    assert len(wfsteps) == 5
     assert wfsteps[0]["function_name"] == "CRAWLOS.setEvent"
-    assert wfsteps[1]["function_name"] == "stepOne"
+    assert wfsteps[1]["function_name"] == stepOne.__qualname__
     assert wfsteps[2]["function_name"] == "CRAWLOS.sleep"
     assert wfsteps[3]["function_name"] == "CRAWLOS.getEvent"
+    assert wfsteps[3]["child_workflow_id"] == None
+    assert wfsteps[3]["output"] == None
+    assert wfsteps[3]["error"] == None
+    assert wfsteps[4]["function_name"] == "CRAWLOS.getEvent"
+    assert wfsteps[4]["child_workflow_id"] == None
+    assert wfsteps[4]["output"] == value
+    assert wfsteps[4]["error"] == None
 
 
 def test_callchild_first_sync(crawlos: CRAWLOS, sys_db: SystemDatabase) -> None:
 
     @CRAWLOS.workflow()
-    def parentWorkflow() -> None:
-        child_workflow()
+    def parentWorkflow() -> str:
+        child_id = child_workflow()
         stepOne()
         stepTwo()
-        return
+        return child_id
 
     @CRAWLOS.step()
     def stepOne() -> None:
@@ -392,18 +429,65 @@ def test_callchild_first_sync(crawlos: CRAWLOS, sys_db: SystemDatabase) -> None:
         return
 
     @CRAWLOS.workflow()
-    def child_workflow() -> None:
-        return
+    def child_workflow() -> str:
+        return CRAWLOS.workflow_id
 
     wfid = str(uuid.uuid4())
     with SetWorkflowID(wfid):
-        parentWorkflow()
+        child_id = parentWorkflow()
 
     wfsteps = _workflow_commands.list_workflow_steps(sys_db, wfid)
-    assert len(wfsteps) == 3
-    assert wfsteps[0]["function_name"] == "child_workflow"
-    assert wfsteps[1]["function_name"] == "stepOne"
-    assert wfsteps[2]["function_name"] == "stepTwo"
+    assert len(wfsteps) == 4
+    assert wfsteps[0]["function_name"] == child_workflow.__qualname__
+    assert wfsteps[0]["child_workflow_id"] == child_id
+    assert wfsteps[0]["output"] == None
+    assert wfsteps[0]["error"] == None
+    assert wfsteps[1]["function_name"] == "CRAWLOS.getResult"
+    assert wfsteps[1]["child_workflow_id"] == child_id
+    assert wfsteps[1]["output"] == child_id
+    assert wfsteps[1]["error"] == None
+    assert wfsteps[2]["function_name"] == stepOne.__qualname__
+    assert wfsteps[3]["function_name"] == stepTwo.__qualname__
+
+
+@pytest.mark.asyncio
+async def test_callchild_direct_asyncio(crawlos: CRAWLOS, sys_db: SystemDatabase) -> None:
+
+    @CRAWLOS.workflow()
+    async def parentWorkflow() -> str:
+        child_id = await child_workflow()
+        await stepOne()
+        await stepTwo()
+        return child_id
+
+    @CRAWLOS.step()
+    async def stepOne() -> None:
+        return
+
+    @CRAWLOS.step()
+    async def stepTwo() -> None:
+        return
+
+    @CRAWLOS.workflow()
+    async def child_workflow() -> str:
+        return CRAWLOS.workflow_id
+
+    wfid = str(uuid.uuid4())
+    with SetWorkflowID(wfid):
+        child_id = await parentWorkflow()
+
+    wfsteps = _workflow_commands.list_workflow_steps(sys_db, wfid)
+    assert len(wfsteps) == 4
+    assert wfsteps[0]["function_name"] == child_workflow.__qualname__
+    assert wfsteps[0]["child_workflow_id"] == child_id
+    assert wfsteps[0]["output"] == None
+    assert wfsteps[0]["error"] == None
+    assert wfsteps[1]["function_name"] == "CRAWLOS.getResult"
+    assert wfsteps[1]["child_workflow_id"] == child_id
+    assert wfsteps[1]["output"] == child_id
+    assert wfsteps[1]["error"] == None
+    assert wfsteps[2]["function_name"] == stepOne.__qualname__
+    assert wfsteps[3]["function_name"] == stepTwo.__qualname__
 
 
 def test_callchild_last_sync(crawlos: CRAWLOS, sys_db: SystemDatabase) -> None:
@@ -432,10 +516,11 @@ def test_callchild_last_sync(crawlos: CRAWLOS, sys_db: SystemDatabase) -> None:
         parentWorkflow()
 
     wfsteps = _workflow_commands.list_workflow_steps(sys_db, wfid)
-    assert len(wfsteps) == 3
-    assert wfsteps[0]["function_name"] == "stepOne"
-    assert wfsteps[1]["function_name"] == "stepTwo"
-    assert wfsteps[2]["function_name"] == "child_workflow"
+    assert len(wfsteps) == 4
+    assert wfsteps[0]["function_name"] == stepOne.__qualname__
+    assert wfsteps[1]["function_name"] == stepTwo.__qualname__
+    assert wfsteps[2]["function_name"] == child_workflow.__qualname__
+    assert wfsteps[3]["function_name"] == "CRAWLOS.getResult"
 
 
 def test_callchild_first_async_thread(crawlos: CRAWLOS, sys_db: SystemDatabase) -> None:
@@ -466,43 +551,191 @@ def test_callchild_first_async_thread(crawlos: CRAWLOS, sys_db: SystemDatabase) 
 
     wfsteps = _workflow_commands.list_workflow_steps(sys_db, wfid)
     assert len(wfsteps) == 4
-    assert wfsteps[0]["function_name"] == "child_workflow"
+    assert wfsteps[0]["function_name"] == child_workflow.__qualname__
     assert wfsteps[1]["function_name"] == "CRAWLOS.getStatus"
-    assert wfsteps[2]["function_name"] == "stepOne"
-    assert wfsteps[3]["function_name"] == "stepTwo"
+    assert wfsteps[2]["function_name"] == stepOne.__qualname__
+    assert wfsteps[3]["function_name"] == stepTwo.__qualname__
+
+
+def test_list_steps_errors(crawlos: CRAWLOS, sys_db: SystemDatabase) -> None:
+    queue = Queue("test-queue")
+
+    @CRAWLOS.step()
+    def failing_step() -> None:
+        raise Exception("fail")
+
+    @CRAWLOS.workflow()
+    def call_step() -> None:
+        return failing_step()
+
+    @CRAWLOS.workflow()
+    def start_step() -> None:
+        handle = CRAWLOS.start_workflow(failing_step)
+        return handle.get_result()
+
+    @CRAWLOS.workflow()
+    def enqueue_step() -> None:
+        handle = queue.enqueue(failing_step)
+        return handle.get_result()
+
+    # Test calling a failing step directly
+    wfid = str(uuid.uuid4())
+    with SetWorkflowID(wfid):
+        with pytest.raises(Exception):
+            call_step()
+    wfsteps = _workflow_commands.list_workflow_steps(sys_db, wfid)
+    assert len(wfsteps) == 1
+    assert wfsteps[0]["function_name"] == failing_step.__qualname__
+    assert wfsteps[0]["child_workflow_id"] == None
+    assert wfsteps[0]["output"] == None
+    assert isinstance(wfsteps[0]["error"], Exception)
+
+    # Test start_workflow on a failing step
+    wfid = str(uuid.uuid4())
+    with SetWorkflowID(wfid):
+        with pytest.raises(Exception):
+            start_step()
+    wfsteps = _workflow_commands.list_workflow_steps(sys_db, wfid)
+    assert len(wfsteps) == 2
+    assert wfsteps[0]["function_name"] == f"<temp>.{failing_step.__qualname__}"
+    assert wfsteps[0]["child_workflow_id"] == f"{wfid}-1"
+    assert wfsteps[0]["output"] == None
+    assert wfsteps[0]["error"] == None
+    assert wfsteps[1]["function_name"] == f"CRAWLOS.getResult"
+    assert wfsteps[1]["child_workflow_id"] == f"{wfid}-1"
+    assert wfsteps[1]["output"] == None
+    assert isinstance(wfsteps[1]["error"], Exception)
+
+    # Test enqueueing a failing step
+    wfid = str(uuid.uuid4())
+    with SetWorkflowID(wfid):
+        with pytest.raises(Exception):
+            enqueue_step()
+    wfsteps = _workflow_commands.list_workflow_steps(sys_db, wfid)
+    assert len(wfsteps) == 2
+    assert wfsteps[0]["function_name"] == f"<temp>.{failing_step.__qualname__}"
+    assert wfsteps[0]["child_workflow_id"] == f"{wfid}-1"
+    assert wfsteps[0]["output"] == None
+    assert wfsteps[0]["error"] == None
+    assert wfsteps[1]["function_name"] == f"CRAWLOS.getResult"
+    assert wfsteps[1]["child_workflow_id"] == f"{wfid}-1"
+    assert wfsteps[1]["output"] == None
+    assert isinstance(wfsteps[1]["error"], Exception)
+
+
+@pytest.mark.asyncio
+async def test_list_steps_errors_async(crawlos: CRAWLOS, sys_db: SystemDatabase) -> None:
+    queue = Queue("test-queue")
+
+    @CRAWLOS.step()
+    async def failing_step() -> None:
+        raise Exception("fail")
+
+    @CRAWLOS.workflow()
+    async def call_step() -> None:
+        return await failing_step()
+
+    @CRAWLOS.workflow()
+    async def start_step() -> None:
+        handle = await CRAWLOS.start_workflow_async(failing_step)
+        return await handle.get_result()
+
+    @CRAWLOS.workflow()
+    async def enqueue_step() -> None:
+        handle = await queue.enqueue_async(failing_step)
+        return await handle.get_result()
+
+    # Test calling a failing step directly
+    wfid = str(uuid.uuid4())
+    with SetWorkflowID(wfid):
+        with pytest.raises(Exception):
+            await call_step()
+    wfsteps = _workflow_commands.list_workflow_steps(sys_db, wfid)
+    assert len(wfsteps) == 1
+    assert wfsteps[0]["function_name"] == failing_step.__qualname__
+    assert wfsteps[0]["child_workflow_id"] == None
+    assert wfsteps[0]["output"] == None
+    assert isinstance(wfsteps[0]["error"], Exception)
+
+    # Test start_workflow on a failing step
+    wfid = str(uuid.uuid4())
+    with SetWorkflowID(wfid):
+        with pytest.raises(Exception):
+            await start_step()
+    wfsteps = _workflow_commands.list_workflow_steps(sys_db, wfid)
+    assert len(wfsteps) == 2
+    assert wfsteps[0]["function_name"] == f"<temp>.{failing_step.__qualname__}"
+    assert wfsteps[0]["child_workflow_id"] == f"{wfid}-1"
+    assert wfsteps[0]["output"] == None
+    assert wfsteps[0]["error"] == None
+    assert wfsteps[1]["function_name"] == f"CRAWLOS.getResult"
+    assert wfsteps[1]["child_workflow_id"] == f"{wfid}-1"
+    assert wfsteps[1]["output"] == None
+    assert isinstance(wfsteps[1]["error"], Exception)
+
+    # Test enqueueing a failing step
+    wfid = str(uuid.uuid4())
+    with SetWorkflowID(wfid):
+        with pytest.raises(Exception):
+            await enqueue_step()
+    wfsteps = _workflow_commands.list_workflow_steps(sys_db, wfid)
+    assert len(wfsteps) == 2
+    assert wfsteps[0]["function_name"] == f"<temp>.{failing_step.__qualname__}"
+    assert wfsteps[0]["child_workflow_id"] == f"{wfid}-1"
+    assert wfsteps[0]["output"] == None
+    assert wfsteps[0]["error"] == None
+    assert wfsteps[1]["function_name"] == f"CRAWLOS.getResult"
+    assert wfsteps[1]["child_workflow_id"] == f"{wfid}-1"
+    assert wfsteps[1]["output"] == None
+    assert isinstance(wfsteps[1]["error"], Exception)
 
 
 def test_callchild_middle_async_thread(crawlos: CRAWLOS, sys_db: SystemDatabase) -> None:
 
     @CRAWLOS.workflow()
-    def parentWorkflow() -> None:
+    def parentWorkflow() -> str:
         stepOne()
         handle = crawlos.start_workflow(child_workflow)
         handle.get_status()
         stepTwo()
-        return
+        handle.get_result()
+        return handle.workflow_id
 
     @CRAWLOS.step()
-    def stepOne() -> None:
-        return
+    def stepOne() -> str:
+        return CRAWLOS.workflow_id
 
     @CRAWLOS.step()
     def stepTwo() -> None:
         return
 
     @CRAWLOS.workflow()
-    def child_workflow() -> None:
-        return
+    def child_workflow() -> str:
+        return CRAWLOS.workflow_id
 
     wfid = str(uuid.uuid4())
     with SetWorkflowID(wfid):
-        parentWorkflow()
+        child_id = parentWorkflow()
 
     wfsteps = _workflow_commands.list_workflow_steps(sys_db, wfid)
-    assert wfsteps[0]["function_name"] == "stepOne"
-    assert wfsteps[1]["function_name"] == "child_workflow"
+    assert len(wfsteps) == 5
+    assert wfsteps[0]["function_name"] == stepOne.__qualname__
+    assert wfsteps[0]["child_workflow_id"] == None
+    assert wfsteps[0]["output"] == wfid
+    assert wfsteps[0]["error"] == None
+    assert wfsteps[1]["function_name"] == child_workflow.__qualname__
+    assert wfsteps[1]["child_workflow_id"] == child_id
+    assert wfsteps[1]["output"] == None
+    assert wfsteps[1]["error"] == None
     assert wfsteps[2]["function_name"] == "CRAWLOS.getStatus"
-    assert wfsteps[3]["function_name"] == "stepTwo"
+    assert wfsteps[3]["function_name"] == stepTwo.__qualname__
+    assert wfsteps[3]["child_workflow_id"] == None
+    assert wfsteps[3]["output"] == None
+    assert wfsteps[3]["error"] == None
+    assert wfsteps[4]["function_name"] == "CRAWLOS.getResult"
+    assert wfsteps[4]["child_workflow_id"] == child_id
+    assert wfsteps[4]["output"] == child_id
+    assert wfsteps[4]["error"] == None
 
 
 @pytest.mark.asyncio
@@ -511,14 +744,14 @@ async def test_callchild_first_asyncio(crawlos: CRAWLOS, sys_db: SystemDatabase)
     @CRAWLOS.workflow()
     async def parentWorkflow() -> str:
         handle = await crawlos.start_workflow_async(child_workflow)
-        await handle.get_result()
+        child_id = await handle.get_result()
         stepOne()
         stepTwo()
-        return "done"
+        return child_id
 
     @CRAWLOS.step()
-    def stepOne() -> None:
-        return
+    def stepOne() -> str:
+        return CRAWLOS.workflow_id
 
     @CRAWLOS.step()
     def stepTwo() -> None:
@@ -526,20 +759,33 @@ async def test_callchild_first_asyncio(crawlos: CRAWLOS, sys_db: SystemDatabase)
 
     @CRAWLOS.workflow()
     async def child_workflow() -> str:
-        return "done"
+        return CRAWLOS.workflow_id
 
     wfid = str(uuid.uuid4())
     with SetWorkflowID(wfid):
         handle = await crawlos.start_workflow_async(parentWorkflow)
-        await handle.get_result()
+        child_id = await handle.get_result()
 
     crawlos._sys_db._flush_workflow_status_buffer()
 
     wfsteps = _workflow_commands.list_workflow_steps(sys_db, wfid)
-    assert len(wfsteps) == 3
-    assert wfsteps[0]["function_name"] == "child_workflow"
-    assert wfsteps[1]["function_name"] == "stepOne"
-    assert wfsteps[2]["function_name"] == "stepTwo"
+    assert len(wfsteps) == 4
+    assert wfsteps[0]["function_name"] == child_workflow.__qualname__
+    assert wfsteps[0]["child_workflow_id"] == child_id
+    assert wfsteps[0]["output"] == None
+    assert wfsteps[0]["error"] == None
+    assert wfsteps[1]["function_name"] == "CRAWLOS.getResult"
+    assert wfsteps[1]["child_workflow_id"] == child_id
+    assert wfsteps[1]["output"] == child_id
+    assert wfsteps[1]["error"] == None
+    assert wfsteps[2]["function_name"] == stepOne.__qualname__
+    assert wfsteps[2]["child_workflow_id"] == None
+    assert wfsteps[2]["output"] == wfid
+    assert wfsteps[2]["error"] == None
+    assert wfsteps[3]["function_name"] == stepTwo.__qualname__
+    assert wfsteps[3]["child_workflow_id"] == None
+    assert wfsteps[3]["output"] == None
+    assert wfsteps[3]["error"] == None
 
 
 def test_callchild_rerun_async_thread(crawlos: CRAWLOS) -> None:
