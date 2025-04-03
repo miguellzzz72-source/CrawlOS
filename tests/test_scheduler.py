@@ -205,7 +205,6 @@ def test_scheduler_oaoo(crawlos: CRAWLOS) -> None:
     for event in crawlos.stop_events:
         event.set()
 
-    crawlos._sys_db.wait_for_buffer_flush()
     crawlos._sys_db.update_workflow_status(
         {
             "workflow_uuid": workflow_id,

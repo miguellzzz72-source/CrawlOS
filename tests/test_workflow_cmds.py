@@ -27,7 +27,6 @@ def test_list_workflow(crawlos: CRAWLOS) -> None:
     wfid = str(uuid.uuid4)
     with SetWorkflowID(wfid):
         assert simple_workflow(1) == 2
-    crawlos._sys_db._flush_workflow_status_buffer()
 
     # List the workflow, then test every output
     outputs = CRAWLOS.list_workflows()
@@ -765,8 +764,6 @@ async def test_callchild_first_asyncio(crawlos: CRAWLOS, sys_db: SystemDatabase)
     with SetWorkflowID(wfid):
         handle = await crawlos.start_workflow_async(parentWorkflow)
         child_id = await handle.get_result()
-
-    crawlos._sys_db._flush_workflow_status_buffer()
 
     wfsteps = _workflow_commands.list_workflow_steps(sys_db, wfid)
     assert len(wfsteps) == 4

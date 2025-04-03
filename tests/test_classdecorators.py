@@ -413,7 +413,7 @@ def test_class_recovery(crawlos: CRAWLOS) -> None:
     # Test we can execute the workflow by uuid as recovery would do
     handle = CRAWLOS.execute_workflow_id("run1")
     assert handle.get_result() == "ran"
-    assert exc_cnt == 2
+    assert exc_cnt == 1
 
 
 def test_inst_recovery(crawlos: CRAWLOS) -> None:
@@ -446,8 +446,9 @@ def test_inst_recovery(crawlos: CRAWLOS) -> None:
     last_inst = None
     handle = CRAWLOS.execute_workflow_id(wfid)
     assert handle.get_result() == "ran2"
-    assert exc_cnt == 2
-    assert last_inst is inst
+    assert exc_cnt == 1
+    # Workflow has finished so last_inst should be None
+    assert last_inst is None
 
     status = CRAWLOS.retrieve_workflow(wfid).get_status()
     assert status.class_name == "TestClass"
@@ -806,14 +807,12 @@ def test_inst_txn(crawlos: CRAWLOS) -> None:
 
     with SetWorkflowID(wfid):
         assert inst.transaction(input) == input * multiplier
-    crawlos._sys_db.wait_for_buffer_flush()
     status = CRAWLOS.retrieve_workflow(wfid).get_status()
     assert status.class_name == "TestClass"
     assert status.config_name == "test_class"
 
     handle = CRAWLOS.start_workflow(inst.transaction, input)
     assert handle.get_result() == input * multiplier
-    crawlos._sys_db.wait_for_buffer_flush()
     status = handle.get_status()
     assert status.class_name == "TestClass"
     assert status.config_name == "test_class"

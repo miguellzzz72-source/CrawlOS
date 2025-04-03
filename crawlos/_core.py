@@ -279,25 +279,14 @@ def _init_workflow(
             raise CRAWLOSNonExistentWorkflowError(wfid)
         wf_status = get_status_result["status"]
     else:
-        if temp_wf_type != "transaction" or queue is not None:
-            # Synchronously record the status and inputs for workflows and single-step workflows
-            # We also have to do this for single-step workflows because of the foreign key constraint on the operation outputs table
-            # TODO: Make this transactional (and with the queue step below)
-            wf_status = crawlos._sys_db.insert_workflow_status(
-                status, max_recovery_attempts=max_recovery_attempts
-            )
+        # Synchronously record the status and inputs for workflows
+        # TODO: Make this transactional (and with the queue step below)
+        wf_status = crawlos._sys_db.insert_workflow_status(
+            status, max_recovery_attempts=max_recovery_attempts
+        )
 
-            # TODO: Modify the inputs if they were changed by `update_workflow_inputs`
-            crawlos._sys_db.update_workflow_inputs(
-                wfid, _serialization.serialize_args(inputs)
-            )
-
-        else:
-            # Buffer the inputs for single-transaction workflows, but don't buffer the status
-
-            crawlos._sys_db.buffer_workflow_inputs(
-                wfid, _serialization.serialize_args(inputs)
-            )
+        # TODO: Modify the inputs if they were changed by `update_workflow_inputs`
+        crawlos._sys_db.update_workflow_inputs(wfid, _serialization.serialize_args(inputs))
 
         if queue is not None and wf_status == WorkflowStatusString.ENQUEUED.value:
             crawlos._sys_db.enqueue(wfid, queue)
@@ -311,6 +300,18 @@ def _get_wf_invoke_func(
     status: WorkflowStatusInternal,
 ) -> Callable[[Callable[[], R]], R]:
     def persist(func: Callable[[], R]) -> R:
+        if not crawlos.debug_mode and (
+            status["status"] == WorkflowStatusString.ERROR.value
+            or status["status"] == WorkflowStatusString.SUCCESS.value
+        ):
+            crawlos.logger.debug(
+                f"Workflow {status['workflow_uuid']} is already completed with status {status['status']}"
+            )
+            # Directly return the result if the workflow is already completed
+            recorded_result: R = crawlos._sys_db.await_workflow_result(
+                status["workflow_uuid"]
+            )
+            return recorded_result
         try:
             output = func()
             status["status"] = "SUCCESS"
@@ -319,7 +320,7 @@ def _get_wf_invoke_func(
                 if status["queue_name"] is not None:
                     queue = crawlos._registry.queue_info_map[status["queue_name"]]
                     crawlos._sys_db.remove_from_queue(status["workflow_uuid"], queue)
-                crawlos._sys_db.buffer_workflow_status(status)
+                crawlos._sys_db.update_workflow_status(status)
             return output
         except CRAWLOSWorkflowConflictIDError:
             # Await the workflow result
