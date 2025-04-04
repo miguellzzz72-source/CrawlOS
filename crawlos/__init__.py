@@ -1,4 +1,5 @@
 from . import _error as error
+from ._client import CRAWLOSClient, EnqueueOptions
 from ._context import CRAWLOSContextEnsure, CRAWLOSContextSetAuth, SetWorkflowID
 from ._crawlos import CRAWLOS, CRAWLOSConfiguredInstance, WorkflowHandle
 from ._crawlos_config import ConfigFile, CRAWLOSConfig, get_crawlos_database_url, load_config
@@ -11,9 +12,11 @@ __all__ = [
     "ConfigFile",
     "CRAWLOSConfig",
     "CRAWLOS",
+    "CRAWLOSClient",
     "CRAWLOSConfiguredInstance",
     "CRAWLOSContextEnsure",
     "CRAWLOSContextSetAuth",
+    "EnqueueOptions",
     "GetWorkflowsInput",
     "KafkaMessage",
     "SetWorkflowID",
