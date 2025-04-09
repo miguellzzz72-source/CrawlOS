@@ -82,7 +82,8 @@ def queue_thread(stop_event: threading.Event, crawlos: "CRAWLOS") -> None:
     while not stop_event.is_set():
         if stop_event.wait(timeout=1):
             return
-        for _, queue in crawlos._registry.queue_info_map.items():
+        queues = dict(crawlos._registry.queue_info_map)
+        for _, queue in queues.items():
             try:
                 wf_ids = crawlos._sys_db.start_queued_workflows(
                     queue, GlobalParams.executor_id, GlobalParams.app_version

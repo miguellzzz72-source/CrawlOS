@@ -201,9 +201,8 @@ def test_scheduler_oaoo(crawlos: CRAWLOS) -> None:
             else:
                 time.sleep(1)
 
-    # Stop all scheduled workflows
-    for event in crawlos.stop_events:
-        event.set()
+    # Stop the scheduled workflow
+    crawlos.stop_events[0].set()
 
     crawlos._sys_db.update_workflow_status(
         {

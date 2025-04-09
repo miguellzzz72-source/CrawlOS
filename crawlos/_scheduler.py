@@ -52,7 +52,7 @@ def scheduled(
             )
 
         global scheduler_queue
-        scheduler_queue = Queue("_crawlos_internal_queue")
+        scheduler_queue = crawlosreg.get_internal_queue()
         stop_event = threading.Event()
         crawlosreg.register_poller(stop_event, scheduler_loop, func, cron, stop_event)
         return func

@@ -178,15 +178,8 @@ def test_dead_letter_queue(crawlos: CRAWLOS) -> None:
             dead_letter_workflow()
     assert exc_info.errisinstance(CRAWLOSDeadLetterQueueError)
 
-    # Resume the workflow. Verify it returns to PENDING status without error.
+    # Resume the workflow. Verify it can recover again without error.
     resumed_handle = crawlos.resume_workflow(wfid)
-    assert (
-        handle.get_status().status
-        == resumed_handle.get_status().status
-        == WorkflowStatusString.PENDING.value
-    )
-
-    # Verify the workflow can recover again without error.
     CRAWLOS.recover_pending_workflows()
 
     # Complete the blocked workflow

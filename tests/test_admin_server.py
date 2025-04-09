@@ -13,7 +13,7 @@ from requests.exceptions import ConnectionError
 from crawlos import CRAWLOS, ConfigFile, CRAWLOSConfig, Queue, SetWorkflowID, _workflow_commands
 from crawlos._schemas.system_database import SystemSchema
 from crawlos._sys_db import SystemDatabase, WorkflowStatusString
-from crawlos._utils import GlobalParams
+from crawlos._utils import INTERNAL_QUEUE_NAME, GlobalParams
 
 
 def test_admin_endpoints(crawlos: CRAWLOS) -> None:
@@ -41,6 +41,7 @@ def test_admin_endpoints(crawlos: CRAWLOS) -> None:
     )
     assert response.status_code == 200
     assert response.json() == [
+        {"name": INTERNAL_QUEUE_NAME},
         {"name": "q1"},
         {"name": "q2", "concurrency": 1},
         {"name": "q3", "concurrency": 1, "workerConcurrency": 1},
