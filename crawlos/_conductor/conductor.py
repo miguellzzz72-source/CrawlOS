@@ -254,6 +254,7 @@ class ConductorWebsocket(threading.Thread):
                             try:
                                 step_info = list_workflow_steps(
                                     self.crawlos._sys_db,
+                                    self.crawlos._app_db,
                                     list_steps_message.workflow_id,
                                 )
                             except Exception as e:
