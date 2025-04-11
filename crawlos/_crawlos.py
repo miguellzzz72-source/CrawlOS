@@ -172,6 +172,12 @@ class CRAWLOSRegistry:
         if name in self.function_type_map:
             if self.function_type_map[name] != functype:
                 raise CRAWLOSConflictingRegistrationError(name)
+            if name != TEMP_SEND_WF_NAME:
+                # Remove the `<temp>` prefix from the function name to avoid confusion
+                truncated_name = name.replace("<temp>.", "")
+                crawlos_logger.warning(
+                    f"Duplicate registration of function '{truncated_name}'. A function named '{truncated_name}' has already been registered with CRAWLOS. All functions registered with CRAWLOS must have unique names."
+                )
         self.function_type_map[name] = functype
         self.workflow_info_map[name] = wrapped_func
 

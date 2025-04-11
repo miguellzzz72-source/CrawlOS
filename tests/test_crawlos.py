@@ -1257,6 +1257,63 @@ def test_double_decoration(crawlos: CRAWLOS) -> None:
         my_function()
 
 
+def test_duplicate_registration(
+    crawlos: CRAWLOS, caplog: pytest.LogCaptureFixture, config: ConfigFile
+) -> None:
+    original_propagate = logging.getLogger("crawlos").propagate
+    caplog.set_level(logging.WARNING, "crawlos")
+    logging.getLogger("crawlos").propagate = True
+
+    @CRAWLOS.transaction()
+    def my_transaction() -> None:
+        pass
+
+    @CRAWLOS.transaction()
+    def my_transaction() -> None:
+        pass
+
+    assert (
+        "Duplicate registration of function 'test_duplicate_registration.<locals>.my_transaction'"
+        in caplog.text
+    )
+
+    @CRAWLOS.step()
+    def my_step() -> None:
+        pass
+
+    @CRAWLOS.step()
+    def my_step() -> None:
+        pass
+
+    assert (
+        "Duplicate registration of function 'test_duplicate_registration.<locals>.my_step'"
+        in caplog.text
+    )
+
+    @CRAWLOS.workflow()
+    def my_workflow() -> None:
+        my_step()
+        my_transaction()
+
+    @CRAWLOS.workflow()
+    def my_workflow() -> None:
+        my_step()
+        my_transaction()
+
+    assert (
+        "Duplicate registration of function 'test_duplicate_registration.<locals>.my_workflow'"
+        in caplog.text
+    )
+
+    CRAWLOS.destroy()
+    CRAWLOS(config=config)
+    CRAWLOS.launch()
+    assert "Duplicate registration of function 'temp_send_workflow'" not in caplog.text
+
+    # Reset logging
+    logging.getLogger("crawlos").propagate = original_propagate
+
+
 def test_app_version(config: ConfigFile) -> None:
     def is_hex(s: str) -> bool:
         return all(c in "0123456789abcdefABCDEF" for c in s)
