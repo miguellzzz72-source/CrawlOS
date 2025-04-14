@@ -70,7 +70,7 @@ def test_simple_workflow(crawlos: CRAWLOS) -> None:
     assert wf_counter == 2  # Only increment once
 
     # Test we can execute the workflow by uuid
-    handle = CRAWLOS.execute_workflow_id(wfuuid)
+    handle = CRAWLOS._execute_workflow_id(wfuuid)
     assert handle.get_result() == "alice1alice"
     assert wf_counter == 2
 
@@ -257,7 +257,7 @@ def test_exception_workflow(crawlos: CRAWLOS) -> None:
     assert bad_txn_counter == 2  # Only increment once
 
     # Test we can execute the workflow by uuid, shouldn't throw errors
-    handle = CRAWLOS.execute_workflow_id(wfuuid)
+    handle = CRAWLOS._execute_workflow_id(wfuuid)
     with pytest.raises(Exception) as exc_info:
         handle.get_result()
     assert "test error" == str(exc_info.value)
@@ -399,7 +399,7 @@ def test_recovery_workflow(crawlos: CRAWLOS) -> None:
         )
 
     # Recovery should execute the workflow again but skip the transaction
-    workflow_handles = CRAWLOS.recover_pending_workflows()
+    workflow_handles = CRAWLOS._recover_pending_workflows()
     assert len(workflow_handles) == 1
     assert workflow_handles[0].get_result() == "bob1bob"
     assert wf_counter == 2
@@ -444,7 +444,7 @@ def test_recovery_workflow_step(crawlos: CRAWLOS) -> None:
         )
 
     # Recovery should execute the workflow again but skip the transaction
-    workflow_handles = CRAWLOS.recover_pending_workflows()
+    workflow_handles = CRAWLOS._recover_pending_workflows()
     assert len(workflow_handles) == 1
     assert workflow_handles[0].get_result() == "bob"
     assert wf_counter == 2
@@ -487,7 +487,7 @@ def test_workflow_returns_none(crawlos: CRAWLOS) -> None:
             .where(SystemSchema.workflow_status.c.workflow_uuid == wfuuid)
         )
 
-    workflow_handles = CRAWLOS.recover_pending_workflows()
+    workflow_handles = CRAWLOS._recover_pending_workflows()
     assert len(workflow_handles) == 1
     assert workflow_handles[0].get_result() is None
     assert wf_counter == 2
@@ -534,7 +534,7 @@ def test_recovery_temp_workflow(crawlos: CRAWLOS) -> None:
         )
 
     # Recovery should execute the workflow again but skip the transaction
-    workflow_handles = CRAWLOS.recover_pending_workflows()
+    workflow_handles = CRAWLOS._recover_pending_workflows()
     assert len(workflow_handles) == 1
     assert workflow_handles[0].get_result() == "bob1"
 
@@ -1418,7 +1418,7 @@ def test_recovery_appversion(config: ConfigFile) -> None:
     CRAWLOS.launch()
 
     # The workflow should successfully recover
-    workflow_handles = CRAWLOS.recover_pending_workflows(["testexecutor"])
+    workflow_handles = CRAWLOS._recover_pending_workflows(["testexecutor"])
     assert len(workflow_handles) == 1
     assert workflow_handles[0].get_result() == input
 
@@ -1441,7 +1441,7 @@ def test_recovery_appversion(config: ConfigFile) -> None:
     CRAWLOS.launch()
 
     # The workflow should not recover
-    workflow_handles = CRAWLOS.recover_pending_workflows(["testexecutor"])
+    workflow_handles = CRAWLOS._recover_pending_workflows(["testexecutor"])
     assert len(workflow_handles) == 0
 
     # Clean up the environment variable

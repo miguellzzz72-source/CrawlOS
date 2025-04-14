@@ -53,7 +53,7 @@ class WF:
 def main() -> None:
     CRAWLOS(config=default_config())
     CRAWLOS.launch()
-    CRAWLOS.recover_pending_workflows()
+    CRAWLOS._recover_pending_workflows()
 
     with SetWorkflowID("testqueuedwfcrash"):
         WF.enqueue_5_tasks()

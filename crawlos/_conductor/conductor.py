@@ -67,7 +67,7 @@ class ConductorWebsocket(threading.Thread):
                             recovery_message = p.RecoveryRequest.from_json(message)
                             success = True
                             try:
-                                self.crawlos.recover_pending_workflows(
+                                self.crawlos._recover_pending_workflows(
                                     recovery_message.executor_ids
                                 )
                             except Exception as e:

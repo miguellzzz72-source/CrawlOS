@@ -28,7 +28,7 @@ def debug_workflow(workflow_id: str, entrypoint: Union[str, PythonModule]) -> No
 
     CRAWLOS.logger.info(f"Debugging workflow {workflow_id}...")
     CRAWLOS.launch(debug_mode=True)
-    handle = CRAWLOS.execute_workflow_id(workflow_id)
+    handle = CRAWLOS._execute_workflow_id(workflow_id)
     handle.get_result()
     CRAWLOS.logger.info("Workflow Debugging complete. Exiting process.")
 

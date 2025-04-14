@@ -120,6 +120,6 @@ def test_endpoint_recovery(crawlos_flask: Tuple[CRAWLOS, Flask]) -> None:
     )
 
     # Recovery should execute the workflow again but skip the transaction
-    workflow_handles = CRAWLOS.recover_pending_workflows()
+    workflow_handles = CRAWLOS._recover_pending_workflows()
     assert len(workflow_handles) == 1
     assert workflow_handles[0].get_result() == ("a", wfuuid)

@@ -140,6 +140,8 @@ def test_cancel_resume_queue(crawlos: CRAWLOS) -> None:
     main_thread_event.wait()
     CRAWLOS.cancel_workflow(wfid)
     workflow_event.set()
+    with pytest.raises(Exception):
+        handle.get_result()
     assert steps_completed == 1
 
     # Resume the workflow. Verify it completes successfully.

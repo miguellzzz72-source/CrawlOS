@@ -1,4 +1,3 @@
-import datetime
 import threading
 import time
 import uuid
@@ -8,11 +7,11 @@ import sqlalchemy as sa
 from psycopg.errors import SerializationFailure
 from sqlalchemy.exc import InvalidRequestError, OperationalError
 
-from crawlos import CRAWLOS, GetWorkflowsInput, Queue, SetWorkflowID
+from crawlos import CRAWLOS, Queue, SetWorkflowID
 from crawlos._error import (
     CRAWLOSDeadLetterQueueError,
-    CRAWLOSException,
     CRAWLOSMaxStepRetriesExceeded,
+    CRAWLOSUnexpectedStepError,
 )
 from crawlos._sys_db import WorkflowStatusString
 
@@ -164,13 +163,13 @@ def test_dead_letter_queue(crawlos: CRAWLOS) -> None:
 
     # Attempt to recover the blocked workflow the maximum number of times
     for i in range(max_recovery_attempts):
-        CRAWLOS.recover_pending_workflows()
+        CRAWLOS._recover_pending_workflows()
         assert recovery_count == i + 2
 
     # Verify an additional attempt (either through recovery or through a direct call) throws a DLQ error
     # and puts the workflow in the DLQ status.
     with pytest.raises(Exception) as exc_info:
-        CRAWLOS.recover_pending_workflows()
+        CRAWLOS._recover_pending_workflows()
     assert exc_info.errisinstance(CRAWLOSDeadLetterQueueError)
     assert handle.get_status().status == WorkflowStatusString.RETRIES_EXCEEDED.value
     with pytest.raises(Exception) as exc_info:
@@ -180,7 +179,7 @@ def test_dead_letter_queue(crawlos: CRAWLOS) -> None:
 
     # Resume the workflow. Verify it can recover again without error.
     resumed_handle = crawlos.resume_workflow(wfid)
-    CRAWLOS.recover_pending_workflows()
+    CRAWLOS._recover_pending_workflows()
 
     # Complete the blocked workflow
     event.set()
@@ -188,44 +187,88 @@ def test_dead_letter_queue(crawlos: CRAWLOS) -> None:
     assert handle.get_status().status == WorkflowStatusString.SUCCESS.value
 
 
-def test_wfstatus_invalid(crawlos: CRAWLOS) -> None:
-    @CRAWLOS.workflow()
-    def regular_workflow() -> str:
-        return "done"
+def test_nondeterministic_workflow(crawlos: CRAWLOS) -> None:
+    flag = True
+    workflow_event = threading.Event()
+    main_thread_event = threading.Event()
 
-    has_executed = False
-    event = threading.Event()
-    wfevent = threading.Event()
+    @CRAWLOS.step()
+    def step_one() -> None:
+        return
+
+    @CRAWLOS.step()
+    def step_two() -> None:
+        return
 
     @CRAWLOS.workflow()
     def non_deterministic_workflow() -> None:
-        nonlocal has_executed
-        handle = crawlos.start_workflow(regular_workflow)
-        if not has_executed:
-            # Mock a scenario where the workflow control flow is changed by an external process
-            crawlos.set_event("test_event", "value1")
-            has_executed = True
-        handle.get_status()
-        res = handle.get_result()
-        assert res == "done"
-        wfevent.set()
-        event.wait()
+        if flag:
+            step_one()
+        else:
+            step_two()
+        main_thread_event.set()
+        workflow_event.wait()
+
+    # Start the workflow. It will complete step_one then wait.
+    wfid = str(uuid.uuid4())
+    with SetWorkflowID(wfid):
+        handle = crawlos.start_workflow(non_deterministic_workflow)
+    main_thread_event.wait()
+
+    # To simulate nondeterminism, set the flag then restart the workflow.
+    flag = False
+    with SetWorkflowID(wfid):
+        handle_two = crawlos.start_workflow(non_deterministic_workflow)
+
+    # Due to the nondeterminism, the workflow should encounter an unexpected step.
+    with pytest.raises(CRAWLOSUnexpectedStepError) as exc_info:
+        handle_two.get_result()
+
+    # The original workflow should complete successfully.
+    workflow_event.set()
+    assert handle.get_result() == None
+
+
+def test_nondeterministic_workflow_txn(crawlos: CRAWLOS) -> None:
+    flag = True
+    workflow_event = threading.Event()
+    main_thread_event = threading.Event()
+
+    @CRAWLOS.transaction()
+    def txn_one() -> None:
         return
 
-    wfuuid = str(uuid.uuid4())
-    with SetWorkflowID(wfuuid):
-        handle1 = crawlos.start_workflow(non_deterministic_workflow)
+    @CRAWLOS.transaction()
+    def txn_two() -> None:
+        return
 
-    # Make sure the first one has reached the point where it waits for the event
-    wfevent.wait()
-    with SetWorkflowID(wfuuid):
-        handle2 = crawlos.start_workflow(non_deterministic_workflow)
+    @CRAWLOS.workflow()
+    def non_deterministic_workflow() -> None:
+        if flag:
+            txn_one()
+        else:
+            txn_two()
+        main_thread_event.set()
+        workflow_event.wait()
 
-    with pytest.raises(CRAWLOSException) as exc_info:
-        handle2.get_result()
-    assert "Hint: Check if your workflow is deterministic." in str(exc_info.value)
-    event.set()
-    assert handle1.get_result() == None
+    # Start the workflow. It will complete step_one then wait.
+    wfid = str(uuid.uuid4())
+    with SetWorkflowID(wfid):
+        handle = crawlos.start_workflow(non_deterministic_workflow)
+    main_thread_event.wait()
+
+    # To simulate nondeterminism, set the flag then restart the workflow.
+    flag = False
+    with SetWorkflowID(wfid):
+        handle_two = crawlos.start_workflow(non_deterministic_workflow)
+
+    # Due to the nondeterminism, the workflow should encounter an unexpected step.
+    with pytest.raises(CRAWLOSUnexpectedStepError) as exc_info:
+        handle_two.get_result()
+
+    # The original workflow should complete successfully.
+    workflow_event.set()
+    assert handle.get_result() == None
 
 
 def test_step_retries(crawlos: CRAWLOS) -> None:
@@ -336,7 +379,7 @@ def test_recovery_during_retries(crawlos: CRAWLOS) -> None:
 
     handle = CRAWLOS.start_workflow(failing_workflow)
     start_event.wait()
-    recovery_handles = CRAWLOS.recover_pending_workflows()
+    recovery_handles = CRAWLOS._recover_pending_workflows()
     assert len(recovery_handles) == 1
     blocking_event.set()
     assert handle.get_result() is None
@@ -362,6 +405,6 @@ def test_keyboardinterrupt_during_retries(crawlos: CRAWLOS) -> None:
     with pytest.raises(KeyboardInterrupt):
         failing_workflow()
     raise_interrupt = False
-    recovery_handles = CRAWLOS.recover_pending_workflows()
+    recovery_handles = CRAWLOS._recover_pending_workflows()
     assert len(recovery_handles) == 1
     assert recovery_handles[0].get_result() == recovery_handles[0].workflow_id

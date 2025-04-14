@@ -37,6 +37,7 @@ class CRAWLOSErrorCode(Enum):
     NotAuthorized = 8
     ConflictingWorkflowError = 9
     WorkflowCancelled = 10
+    UnexpectedStep = 11
     ConflictingRegistrationError = 25
 
 
@@ -154,4 +155,16 @@ class CRAWLOSConflictingRegistrationError(CRAWLOSException):
         super().__init__(
             f"Operation (Name: {name}) is already registered with a conflicting function type",
             crawlos_error_code=CRAWLOSErrorCode.ConflictingRegistrationError.value,
+        )
+
+
+class CRAWLOSUnexpectedStepError(CRAWLOSException):
+    """Exception raised when a step has an unexpected recorded name."""
+
+    def __init__(
+        self, workflow_id: str, step_id: int, expected_name: str, recorded_name: str
+    ) -> None:
+        super().__init__(
+            f"During execution of workflow {workflow_id} step {step_id}, function {recorded_name} was recorded when {expected_name} was expected. Check that your workflow is deterministic.",
+            crawlos_error_code=CRAWLOSErrorCode.UnexpectedStep.value,
         )

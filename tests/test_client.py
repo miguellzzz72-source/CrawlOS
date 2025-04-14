@@ -241,7 +241,7 @@ def test_client_send_idempotent(crawlos: CRAWLOS, client: CRAWLOSClient) -> None
         ).fetchall()
         assert len(sresult) == 1
 
-    CRAWLOS.recover_pending_workflows()
+    CRAWLOS._recover_pending_workflows()
     handle: WorkflowHandle[str] = CRAWLOS.retrieve_workflow(wfid)
     result2 = handle.get_result()
     assert result2 == message
@@ -294,7 +294,7 @@ def test_client_send_failure(crawlos: CRAWLOS, client: CRAWLOSClient) -> None:
         assert len(s2result) == 1
         assert s2result[0][0] == 2
 
-    CRAWLOS.recover_pending_workflows()
+    CRAWLOS._recover_pending_workflows()
     handle: WorkflowHandle[str] = CRAWLOS.retrieve_workflow(wfid)
     result = handle.get_result()
     assert result == message
