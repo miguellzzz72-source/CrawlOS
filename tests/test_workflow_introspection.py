@@ -990,3 +990,39 @@ def test_list_workflows_as_step(crawlos: CRAWLOS) -> None:
     workflow_event.set()
     assert handle.get_result() == 1
     assert handle_two.get_result() == 1
+
+
+def test_call_as_step_within_step(
+    crawlos: CRAWLOS, sys_db: SystemDatabase, app_db: ApplicationDatabase
+) -> None:
+    # If we call any util functions within a step, it should be called directly without checkpointing
+
+    @CRAWLOS.step()
+    def getStatus(workflow_id: str) -> str:
+        status = CRAWLOS.get_workflow_status(workflow_id)
+        assert status is not None
+        return status.status
+
+    @CRAWLOS.workflow()
+    def getStatusWorkflow() -> str:
+        return getStatus(CRAWLOS.workflow_id)
+
+    @CRAWLOS.transaction()
+    def transactionStatus() -> None:
+        CRAWLOS.get_workflow_status(CRAWLOS.workflow_id)
+
+    wfid = str(uuid.uuid4())
+    with SetWorkflowID(wfid):
+        status = getStatusWorkflow()
+        assert status == WorkflowStatusString.PENDING.value
+
+    steps = _workflow_commands.list_workflow_steps(sys_db, app_db, wfid)
+
+    assert len(steps) == 1
+    assert steps[0]["function_name"] == getStatus.__qualname__
+
+    with pytest.raises(Exception) as exc_info:
+        transactionStatus()
+    assert "Invalid call to `CRAWLOS.getStatus` inside a transaction" in str(
+        exc_info.value
+    )
