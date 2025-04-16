@@ -26,6 +26,29 @@ class CRAWLOSException(Exception):
         return f"CRAWLOS Error: {self.message}"
 
 
+class CRAWLOSBaseException(BaseException):
+    """
+    This class is for CRAWLOS exceptions that should not be caught by user code.
+    It inherits from BaseException instead of Exception so it cannot be caught
+    except by code specifically trying to catch it.
+
+    Attributes:
+        message(str): The error message string
+        crawlos_error_code(CRAWLOSErrorCode): The error code, from the `CRAWLOSErrorCode` enum
+    """
+
+    def __init__(self, message: str, crawlos_error_code: Optional[int] = None):
+        self.message = message
+        self.crawlos_error_code = crawlos_error_code
+        self.status_code: Optional[int] = None
+        super().__init__(self.message)
+
+    def __str__(self) -> str:
+        if self.crawlos_error_code:
+            return f"CRAWLOS Error {self.crawlos_error_code}: {self.message}"
+        return f"CRAWLOS Error: {self.message}"
+
+
 class CRAWLOSErrorCode(Enum):
     ConflictingIDError = 1
     RecoveryError = 2
@@ -41,14 +64,9 @@ class CRAWLOSErrorCode(Enum):
     ConflictingRegistrationError = 25
 
 
-class CRAWLOSWorkflowConflictIDError(CRAWLOSException):
-    """Exception raised when a workflow database record already exists."""
-
-    def __init__(self, workflow_id: str):
-        super().__init__(
-            f"Conflicting workflow ID {workflow_id}",
-            crawlos_error_code=CRAWLOSErrorCode.ConflictingIDError.value,
-        )
+#######################################
+## Exception
+#######################################
 
 
 class CRAWLOSConflictingWorkflowError(CRAWLOSException):
@@ -138,16 +156,6 @@ class CRAWLOSMaxStepRetriesExceeded(CRAWLOSException):
         return (self.__class__, (self.step_name, self.max_retries))
 
 
-class CRAWLOSWorkflowCancelledError(CRAWLOSException):
-    """Exception raised when the workflow has already been cancelled."""
-
-    def __init__(self, msg: str) -> None:
-        super().__init__(
-            msg,
-            crawlos_error_code=CRAWLOSErrorCode.WorkflowCancelled.value,
-        )
-
-
 class CRAWLOSConflictingRegistrationError(CRAWLOSException):
     """Exception raised when conflicting decorators are applied to the same function."""
 
@@ -167,4 +175,29 @@ class CRAWLOSUnexpectedStepError(CRAWLOSException):
         super().__init__(
             f"During execution of workflow {workflow_id} step {step_id}, function {recorded_name} was recorded when {expected_name} was expected. Check that your workflow is deterministic.",
             crawlos_error_code=CRAWLOSErrorCode.UnexpectedStep.value,
+        )
+
+
+#######################################
+## BaseException
+#######################################
+
+
+class CRAWLOSWorkflowCancelledError(CRAWLOSBaseException):
+    """BaseException raised when the workflow has already been cancelled."""
+
+    def __init__(self, msg: str) -> None:
+        super().__init__(
+            msg,
+            crawlos_error_code=CRAWLOSErrorCode.WorkflowCancelled.value,
+        )
+
+
+class CRAWLOSWorkflowConflictIDError(CRAWLOSBaseException):
+    """BaseException raised when a workflow database record already exists."""
+
+    def __init__(self, workflow_id: str):
+        super().__init__(
+            f"Conflicting workflow ID {workflow_id}",
+            crawlos_error_code=CRAWLOSErrorCode.ConflictingIDError.value,
         )
