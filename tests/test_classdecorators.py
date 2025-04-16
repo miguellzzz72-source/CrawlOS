@@ -316,11 +316,11 @@ def test_simple_workflow_inst(crawlos: CRAWLOS) -> None:
     stati = crawlos.get_workflow_status(wfh.get_workflow_id())
     assert stati
     assert stati.config_name == "bob"
-    assert stati.class_name == "CRAWLOSTestClassInst"
+    assert stati.class_name and "CRAWLOSTestClassInst" in stati.class_name
     stat = wfh.get_status()
     assert stat
     assert stat.config_name == "bob"
-    assert stat.class_name == "CRAWLOSTestClassInst"
+    assert stat.class_name and "CRAWLOSTestClassInst" in stat.class_name
 
     assert wfh.get_result() == "bob1bob"
     assert inst.txn_counter == 2
@@ -376,17 +376,38 @@ def test_duplicate_reg(crawlos: CRAWLOS) -> None:
             def __init__(self) -> None:
                 super().__init__("bob")
 
-    assert "Duplicate type registration for class 'CRAWLOSTestRegDup'" == str(
-        exc_info.value
+    assert (
+        "Duplicate type registration for class 'test_duplicate_reg.<locals>.CRAWLOSTestRegDup'"
+        == str(exc_info.value)
     )
 
-    # Dupliocate instance registration
+    # Duplicate instance registration
     inst = CRAWLOSTestRegDup()
     with pytest.raises(Exception) as exc_info:
         inst = CRAWLOSTestRegDup()
 
     assert (
-        "Duplicate instance registration for class 'CRAWLOSTestRegDup' instance 'bob'"
+        "Duplicate instance registration for class 'test_duplicate_reg.<locals>.CRAWLOSTestRegDup' instance 'bob'"
+        == str(exc_info.value)
+    )
+
+    # There should be no collision when the duplicate class names are in
+    # different modules if they're specified with different names.
+    from tests import dupname_classdefs1, dupname_classdefsa
+
+    # Two instances of the same class may be registered if they have different
+    # instance_name.
+    # Duplicate instance registration error still occurs with identical class
+    # name and instance_name.
+    alice = dupname_classdefs1.CRAWLOSTestRegDup("alice")
+    bob = dupname_classdefsa.CRAWLOSTestRegDup("bob")
+    bob2 = dupname_classdefs1.CRAWLOSTestRegDup("bob")
+
+    with pytest.raises(Exception) as exc_info:
+        bob2 = dupname_classdefs1.CRAWLOSTestRegDup("bob")
+
+    assert (
+        "Duplicate instance registration for class 'AnotherCRAWLOSTestRegDup' instance 'bob'"
         == str(exc_info.value)
     )
 
@@ -451,7 +472,7 @@ def test_inst_recovery(crawlos: CRAWLOS) -> None:
     assert last_inst is None
 
     status = CRAWLOS.retrieve_workflow(wfid).get_status()
-    assert status.class_name == "TestClass"
+    assert status.class_name and "TestClass" in status.class_name
     assert status.config_name == "test_class"
 
 
@@ -479,7 +500,7 @@ def test_inst_async_recovery(crawlos: CRAWLOS) -> None:
         orig_handle = CRAWLOS.start_workflow(inst.workflow, input)
 
     status = orig_handle.get_status()
-    assert status.class_name == "TestClass"
+    assert status.class_name and "TestClass" in status.class_name
     assert status.config_name == "test_class"
 
     recovery_handle = CRAWLOS._execute_workflow_id(wfid)
@@ -513,7 +534,7 @@ def test_inst_async_step_recovery(crawlos: CRAWLOS) -> None:
         orig_handle = CRAWLOS.start_workflow(inst.step, input)
 
     status = orig_handle.get_status()
-    assert status.class_name == "TestClass"
+    assert status.class_name and "TestClass" in status.class_name
     assert status.config_name == "test_class"
 
     recovery_handle = CRAWLOS._execute_workflow_id(wfid)
@@ -558,7 +579,7 @@ def test_step_recovery(crawlos: CRAWLOS) -> None:
     thread_event.wait()
 
     status = CRAWLOS.retrieve_workflow(wfid).get_status()
-    assert status.class_name == "TestClass"
+    assert status.class_name and "TestClass" in status.class_name
     assert status.config_name == "test_class"
 
     recovery_handle = CRAWLOS._execute_workflow_id(wfid)
@@ -626,7 +647,7 @@ def test_class_queue_recovery(crawlos: CRAWLOS) -> None:
     result = [i * multiplier for i in range(5)]
     for h in recovery_handles:
         status = h.get_status()
-        assert status.class_name == "TestClass"
+        assert status.class_name and "TestClass" in status.class_name
         assert status.config_name == "test_class"
         if h.get_workflow_id() == wfid:
             assert h.get_result() == result
@@ -770,7 +791,7 @@ def test_class_classmethod_queue_recovery(crawlos: CRAWLOS) -> None:
     for h in recovery_handles:
         status = h.get_status()
         # Class name is recorded for class methods
-        assert status.class_name == "TestClass"
+        assert status.class_name and "TestClass" in status.class_name
         assert status.config_name == None
         if h.get_workflow_id() == wfid:
             assert h.get_result() == result
@@ -808,13 +829,13 @@ def test_inst_txn(crawlos: CRAWLOS) -> None:
     with SetWorkflowID(wfid):
         assert inst.transaction(input) == input * multiplier
     status = CRAWLOS.retrieve_workflow(wfid).get_status()
-    assert status.class_name == "TestClass"
+    assert status.class_name and "TestClass" in status.class_name
     assert status.config_name == "test_class"
 
     handle = CRAWLOS.start_workflow(inst.transaction, input)
     assert handle.get_result() == input * multiplier
     status = handle.get_status()
-    assert status.class_name == "TestClass"
+    assert status.class_name and "TestClass" in status.class_name
     assert status.config_name == "test_class"
 
 
@@ -848,13 +869,13 @@ def test_mixed_methods(crawlos: CRAWLOS) -> None:
     handle = CRAWLOS.start_workflow(inst.instance_workflow, input)
     assert handle.get_result() == input * multiplier
     status = handle.get_status()
-    assert status.class_name == "TestClass"
+    assert status.class_name and "TestClass" in status.class_name
     assert status.config_name == "test_class"
 
     handle = CRAWLOS.start_workflow(inst.classmethod_workflow, input)
     assert handle.get_result() == input
     status = handle.get_status()
-    assert status.class_name == "TestClass"
+    assert status.class_name and "TestClass" in status.class_name
     assert status.config_name == None
 
     handle = CRAWLOS.start_workflow(inst.staticmethod_workflow, input)
