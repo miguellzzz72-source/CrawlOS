@@ -600,7 +600,7 @@ class CRAWLOS:
     # Decorators for CRAWLOS functionality
     @classmethod
     def workflow(
-        cls, *, max_recovery_attempts: int = DEFAULT_MAX_RECOVERY_ATTEMPTS
+        cls, *, max_recovery_attempts: Optional[int] = DEFAULT_MAX_RECOVERY_ATTEMPTS
     ) -> Callable[[Callable[P, R]], Callable[P, R]]:
         """Decorate a function for use as a CRAWLOS workflow."""
         return decorate_workflow(_get_or_create_crawlos_registry(), max_recovery_attempts)

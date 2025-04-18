@@ -51,7 +51,7 @@ class CRAWLOSFuncInfo:
     class_info: Optional[CRAWLOSClassInfo] = None
     func_type: CRAWLOSFuncType = CRAWLOSFuncType.Unknown
     required_roles: Optional[List[str]] = None
-    max_recovery_attempts: int = DEFAULT_MAX_RECOVERY_ATTEMPTS
+    max_recovery_attempts: Optional[int] = DEFAULT_MAX_RECOVERY_ATTEMPTS
 
 
 def get_or_create_class_info(
