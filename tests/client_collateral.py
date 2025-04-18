@@ -36,3 +36,18 @@ def event_test(key: str, value: str, update: Optional[int] = None) -> str:
         CRAWLOS.sleep(update)
         CRAWLOS.set_event(key, f"updated-{value}")
     return f"{key}-{value}"
+
+
+@CRAWLOS.transaction()
+def test_txn(x: int) -> int:
+    return x
+
+
+@CRAWLOS.step()
+def test_step(x: int) -> int:
+    return x
+
+
+@CRAWLOS.workflow()
+def fork_test(x: int) -> int:
+    return test_txn(x) + test_step(x)
