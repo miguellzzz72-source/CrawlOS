@@ -3,8 +3,7 @@ from dataclasses import asdict, dataclass
 from enum import Enum
 from typing import List, Optional, Type, TypedDict, TypeVar
 
-from crawlos._sys_db import StepInfo
-from crawlos._workflow_commands import WorkflowStatus
+from crawlos._sys_db import StepInfo, WorkflowStatus
 
 
 class MessageType(str, Enum):
