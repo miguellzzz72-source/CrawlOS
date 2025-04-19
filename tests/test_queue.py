@@ -18,6 +18,7 @@ from crawlos import (
     SetWorkflowID,
     WorkflowHandle,
 )
+from crawlos._context import SetWorkflowTimeout, assert_current_crawlos_context
 from crawlos._schemas.system_database import SystemSchema
 from crawlos._sys_db import WorkflowStatusString
 from crawlos._utils import GlobalParams
@@ -858,6 +859,84 @@ def test_cancelling_queued_workflows(crawlos: CRAWLOS) -> None:
     blocking_event.set()
     with pytest.raises(Exception) as exc_info:
         blocked_handle.get_result()
+    assert "was cancelled" in str(exc_info.value)
+
+    # Verify all queue entries eventually get cleaned up.
+    assert queue_entries_are_cleaned_up(crawlos)
+
+
+def test_timeout_queue(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.workflow()
+    def blocking_workflow() -> None:
+        assert assert_current_crawlos_context().workflow_timeout_ms is None
+        assert assert_current_crawlos_context().workflow_deadline_epoch_ms is not None
+        while True:
+            CRAWLOS.sleep(0.1)
+
+    @CRAWLOS.workflow()
+    def normal_workflow() -> None:
+        assert assert_current_crawlos_context().workflow_timeout_ms is None
+        assert assert_current_crawlos_context().workflow_deadline_epoch_ms is not None
+        return
+
+    queue = Queue("test_queue", concurrency=1)
+
+    # Enqueue a few blocked workflow
+    num_workflows = 3
+    handles: list[WorkflowHandle[None]] = []
+    for _ in range(num_workflows):
+        with SetWorkflowTimeout(0.1):
+            handle = queue.enqueue(blocking_workflow)
+            handles.append(handle)
+
+    # Also enqueue a normal workflow
+    with SetWorkflowTimeout(1.0):
+        normal_handle = queue.enqueue(normal_workflow)
+
+    # Verify the blocked workflows are cancelled
+    for handle in handles:
+        with pytest.raises(Exception) as exc_info:
+            handle.get_result()
+        assert "was cancelled" in str(exc_info.value)
+
+    # Verify the normal workflow succeeds
+    normal_handle.get_result()
+
+    # Verify if a parent called with a timeout enqueues a blocked child
+    # the deadline propagates and the child is also cancelled.
+    child_id = str(uuid.uuid4())
+    queue = Queue("regular_queue")
+
+    @CRAWLOS.workflow()
+    def parent_workflow() -> None:
+        with SetWorkflowID(child_id):
+            handle = queue.enqueue(blocking_workflow)
+        handle.get_result()
+
+    with SetWorkflowTimeout(1.0):
+        handle = queue.enqueue(parent_workflow)
+    with pytest.raises(Exception) as exc_info:
+        handle.get_result()
+    assert "was cancelled" in str(exc_info.value)
+
+    with pytest.raises(Exception) as exc_info:
+        CRAWLOS.retrieve_workflow(child_id).get_result()
+    assert "was cancelled" in str(exc_info.value)
+
+    # Verify if a parent called with a timeout enqueues a blocked child
+    # then exits the deadline propagates and the child is cancelled.
+    child_id = str(uuid.uuid4())
+    queue = Queue("regular_queue")
+
+    @CRAWLOS.workflow()
+    def exiting_parent_workflow() -> str:
+        handle = queue.enqueue(blocking_workflow)
+        return handle.get_workflow_id()
+
+    with SetWorkflowTimeout(1.0):
+        child_id = exiting_parent_workflow()
+    with pytest.raises(Exception) as exc_info:
+        CRAWLOS.retrieve_workflow(child_id).get_result()
     assert "was cancelled" in str(exc_info.value)
 
     # Verify all queue entries eventually get cleaned up.

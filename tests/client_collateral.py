@@ -38,6 +38,12 @@ def event_test(key: str, value: str, update: Optional[int] = None) -> str:
     return f"{key}-{value}"
 
 
+@CRAWLOS.workflow()
+def blocked_workflow() -> None:
+    while True:
+        CRAWLOS.sleep(0.1)
+
+
 @CRAWLOS.transaction()
 def test_txn(x: int) -> int:
     return x

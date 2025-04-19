@@ -8,9 +8,10 @@ import sqlalchemy as sa
 
 # Public API
 from crawlos import CRAWLOS, Queue, SetWorkflowID
+from crawlos._context import SetWorkflowTimeout, assert_current_crawlos_context
 from crawlos._crawlos import WorkflowHandle, WorkflowHandleAsync
 from crawlos._crawlos_config import ConfigFile
-from crawlos._error import CRAWLOSException
+from crawlos._error import CRAWLOSException, CRAWLOSWorkflowCancelledError
 
 
 @pytest.mark.asyncio
@@ -466,3 +467,59 @@ def test_unawaited_workflow_exception(crawlos: CRAWLOS) -> None:
     with pytest.raises(Exception) as exc_info:
         handle.get_result()
     assert input in str(exc_info.value)
+
+
+@pytest.mark.asyncio
+async def test_workflow_timeout_async(crawlos: CRAWLOS) -> None:
+
+    @CRAWLOS.workflow()
+    async def blocked_workflow() -> None:
+        assert assert_current_crawlos_context().workflow_timeout_ms is None
+        while True:
+            CRAWLOS.sleep(0.1)
+
+    with SetWorkflowTimeout(0.1):
+        with pytest.raises(CRAWLOSWorkflowCancelledError):
+            await blocked_workflow()
+        handle = await CRAWLOS.start_workflow_async(blocked_workflow)
+        with pytest.raises(CRAWLOSWorkflowCancelledError):
+            await handle.get_result()
+
+    @CRAWLOS.workflow()
+    async def parent_workflow_with_timeout() -> None:
+        assert assert_current_crawlos_context().workflow_deadline_epoch_ms is None
+        with SetWorkflowTimeout(0.1):
+            with pytest.raises(CRAWLOSWorkflowCancelledError):
+                await blocked_workflow()
+            handle = await CRAWLOS.start_workflow_async(blocked_workflow)
+            with pytest.raises(CRAWLOSWorkflowCancelledError):
+                await handle.get_result()
+        assert assert_current_crawlos_context().workflow_deadline_epoch_ms is None
+
+    # Verify if a parent calls a blocked workflow with a timeout, the child is cancelled
+    await parent_workflow_with_timeout()
+
+    start_child, direct_child = str(uuid.uuid4()), str(uuid.uuid4())
+
+    @CRAWLOS.workflow()
+    async def parent_workflow() -> None:
+        assert assert_current_crawlos_context().workflow_timeout_ms is None
+        assert assert_current_crawlos_context().workflow_deadline_epoch_ms is not None
+        with SetWorkflowID(start_child):
+            await CRAWLOS.start_workflow_async(blocked_workflow)
+        with SetWorkflowID(direct_child):
+            await blocked_workflow()
+
+    # Verify if a parent called with a timeout calls a blocked child
+    # the deadline propagates and the children are also cancelled.
+    with SetWorkflowTimeout(1.0):
+        with pytest.raises(CRAWLOSWorkflowCancelledError):
+            await parent_workflow()
+
+    with pytest.raises(Exception) as exc_info:
+        await (await CRAWLOS.retrieve_workflow_async(start_child)).get_result()
+    assert "was cancelled" in str(exc_info.value)
+
+    with pytest.raises(Exception) as exc_info:
+        await (await CRAWLOS.retrieve_workflow_async(direct_child)).get_result()
+    assert "was cancelled" in str(exc_info.value)
