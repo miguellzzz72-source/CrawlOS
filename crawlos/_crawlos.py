@@ -33,11 +33,7 @@ from opentelemetry.trace import Span
 from crawlos._conductor.conductor import ConductorWebsocket
 from crawlos._sys_db import WorkflowStatus
 from crawlos._utils import INTERNAL_QUEUE_NAME, GlobalParams
-from crawlos._workflow_commands import (
-    fork_workflow,
-    list_queued_workflows,
-    list_workflows,
-)
+from crawlos._workflow_commands import fork_workflow, list_queued_workflows, list_workflows
 
 from ._classproperty import classproperty
 from ._core import (
@@ -351,6 +347,9 @@ class CRAWLOS:
             # If no config is provided, load it from crawlos-config.yaml
             unvalidated_config = load_config(run_process_config=False)
         elif is_crawlos_configfile(config):
+            crawlos_logger.warning(
+                "ConfigFile config strutcture detected. This will be deprecated in favor of CRAWLOSConfig in an upcoming release."
+            )
             unvalidated_config = cast(ConfigFile, config)
             if os.environ.get("CRAWLOS__CLOUD") == "true":
                 unvalidated_config = overwrite_config(unvalidated_config)
