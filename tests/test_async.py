@@ -7,9 +7,9 @@ import pytest
 import sqlalchemy as sa
 
 # Public API
-from crawlos import CRAWLOS, Queue, SetWorkflowID
+from crawlos import CRAWLOS, Queue, SetWorkflowID, WorkflowHandleAsync
 from crawlos._context import SetWorkflowTimeout, assert_current_crawlos_context
-from crawlos._crawlos import WorkflowHandle, WorkflowHandleAsync
+from crawlos._crawlos import WorkflowHandle
 from crawlos._crawlos_config import ConfigFile
 from crawlos._error import CRAWLOSException, CRAWLOSWorkflowCancelledError
 
