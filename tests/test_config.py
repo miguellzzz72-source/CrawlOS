@@ -1251,6 +1251,8 @@ def test_configured_pool_sizes():
     crawlos.launch()
     assert crawlos._app_db.engine.pool._pool.maxsize == 42
     assert crawlos._sys_db.engine.pool._pool.maxsize == 43
+    assert crawlos._app_db.engine.pool._pre_ping == False
+    assert crawlos._sys_db.engine.pool._pre_ping == False
     crawlos.destroy()
 
 
@@ -1326,3 +1328,21 @@ def test_get_crawlos_database_url(mocker):
         database="some_db",
     ).render_as_string(hide_password=False)
     assert get_crawlos_database_url() == expected_url
+
+
+def test_db_engine_kwargs():
+    config: CRAWLOSConfig = {
+        "name": "test-app",
+        "db_engine_kwargs": {
+            "pool_pre_ping": True,
+        },
+    }
+
+    crawlos = CRAWLOS(config=config)
+    crawlos.launch()
+    assert crawlos._app_db.engine.pool._pre_ping == True
+    assert crawlos._sys_db.engine.pool._pre_ping == True
+    # Default values should be set
+    assert crawlos._app_db.engine.pool._pool.maxsize == 20
+    assert crawlos._sys_db.engine.pool._pool.maxsize == 20
+    crawlos.destroy()
