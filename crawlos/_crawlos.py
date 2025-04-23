@@ -65,7 +65,7 @@ from ._registrations import (
 from ._roles import default_required_roles, required_roles
 from ._scheduler import ScheduledWorkflow, scheduled
 from ._sys_db import StepInfo, WorkflowStatus, reset_system_database
-from ._tracer import crawlos_tracer
+from ._tracer import CRAWLOSTracer, crawlos_tracer
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -1165,6 +1165,11 @@ class CRAWLOS:
         ctx = assert_current_crawlos_context()
         ctx.authenticated_user = authenticated_user
         ctx.authenticated_roles = authenticated_roles
+
+    @classproperty
+    def tracer(self) -> CRAWLOSTracer:
+        """Return the CRAWLOS OpenTelemetry tracer."""
+        return crawlos_tracer
 
 
 class WorkflowHandle(Generic[R], Protocol):
