@@ -12,14 +12,17 @@ import pytest
 import sqlalchemy as sa
 
 # Public API
-from crawlos import CRAWLOS, ConfigFile, SetWorkflowID, WorkflowHandle, WorkflowStatusString
+from crawlos import (
+    CRAWLOS,
+    ConfigFile,
+    SetWorkflowID,
+    SetWorkflowTimeout,
+    WorkflowHandle,
+    WorkflowStatusString,
+)
 
 # Private API because this is a test
-from crawlos._context import (
-    SetWorkflowTimeout,
-    assert_current_crawlos_context,
-    get_local_crawlos_context,
-)
+from crawlos._context import assert_current_crawlos_context, get_local_crawlos_context
 from crawlos._error import (
     CRAWLOSConflictingRegistrationError,
     CRAWLOSMaxStepRetriesExceeded,

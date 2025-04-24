@@ -16,9 +16,10 @@ from crawlos import (
     CRAWLOSConfiguredInstance,
     Queue,
     SetWorkflowID,
+    SetWorkflowTimeout,
     WorkflowHandle,
 )
-from crawlos._context import SetWorkflowTimeout, assert_current_crawlos_context
+from crawlos._context import assert_current_crawlos_context
 from crawlos._schemas.system_database import SystemSchema
 from crawlos._sys_db import WorkflowStatusString
 from crawlos._utils import GlobalParams
