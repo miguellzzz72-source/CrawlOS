@@ -11,9 +11,16 @@ from crawlos import CRAWLOS, Queue, SetWorkflowID
 from crawlos._error import (
     CRAWLOSDeadLetterQueueError,
     CRAWLOSMaxStepRetriesExceeded,
+    CRAWLOSNotAuthorizedError,
+    CRAWLOSQueueDeduplicatedError,
     CRAWLOSUnexpectedStepError,
 )
 from crawlos._registrations import DEFAULT_MAX_RECOVERY_ATTEMPTS
+from crawlos._serialization import (
+    deserialize_exception,
+    safe_deserialize,
+    serialize_exception,
+)
 from crawlos._sys_db import WorkflowStatusString
 
 from .conftest import queue_entries_are_cleaned_up
@@ -434,3 +441,42 @@ def test_keyboardinterrupt_during_retries(crawlos: CRAWLOS) -> None:
     recovery_handles = CRAWLOS._recover_pending_workflows()
     assert len(recovery_handles) == 1
     assert recovery_handles[0].get_result() == recovery_handles[0].workflow_id
+
+
+def test_error_serialization() -> None:
+    # Verify that each exception that can be thrown in a workflow
+    # is serializable and deserializable
+    # CRAWLOSMaxStepRetriesExceeded
+    e: Exception = CRAWLOSMaxStepRetriesExceeded("step", 1)
+    d = deserialize_exception(serialize_exception(e))
+    assert isinstance(d, CRAWLOSMaxStepRetriesExceeded)
+    assert str(d) == str(e)
+    # CRAWLOSNotAuthorizedError
+    e = CRAWLOSNotAuthorizedError("no")
+    d = deserialize_exception(serialize_exception(e))
+    assert isinstance(d, CRAWLOSNotAuthorizedError)
+    assert str(d) == str(e)
+    # CRAWLOSQueueDeduplicatedError
+    e = CRAWLOSQueueDeduplicatedError("id", "queue", "dedup")
+    d = deserialize_exception(serialize_exception(e))
+    assert isinstance(d, CRAWLOSQueueDeduplicatedError)
+    assert str(d) == str(e)
+
+    # Test safe_deserialize
+    class BadException(Exception):
+        def __init__(self, one: int, two: int) -> None:
+            super().__init__(f"Message: {one}, {two}")
+
+    bad_exception = BadException(1, 2)
+    with pytest.raises(TypeError):
+        deserialize_exception(serialize_exception(bad_exception))
+    input, output, exception = safe_deserialize(
+        "my_id",
+        serialized_input=None,
+        serialized_exception=serialize_exception(bad_exception),
+        serialized_output=None,
+    )
+    assert input is None
+    assert output is None
+    assert isinstance(exception, str)
+    assert "Message: 1, 2" in exception
