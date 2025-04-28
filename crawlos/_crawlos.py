@@ -371,7 +371,7 @@ class CRAWLOS:
         set_env_vars(self._config)
         config_logger(self._config)
         crawlos_tracer.config(self._config)
-        crawlos_logger.info("Initializing CRAWLOS")
+        crawlos_logger.info(f"Initializing CRAWLOS (v{GlobalParams.crawlos_version})")
 
         # If using FastAPI, set up middleware and lifecycle events
         if self.fastapi is not None:
