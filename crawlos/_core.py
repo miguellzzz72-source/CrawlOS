@@ -293,7 +293,7 @@ def _init_workflow(
 
     if workflow_deadline_epoch_ms is not None:
         evt = threading.Event()
-        crawlos.stop_events.append(evt)
+        crawlos.background_thread_stop_events.append(evt)
 
         def timeout_func() -> None:
             try:
