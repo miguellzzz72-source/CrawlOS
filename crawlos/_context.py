@@ -16,7 +16,6 @@ from sqlalchemy.orm import Session
 from crawlos._utils import GlobalParams
 
 from ._logger import crawlos_logger
-from ._request import Request
 from ._tracer import crawlos_tracer
 
 
@@ -76,8 +75,6 @@ class CRAWLOSContext:
 
         self.logger = crawlos_logger
 
-        self.request: Optional["Request"] = None
-
         self.id_assigned_for_next_workflow: str = ""
         self.is_within_set_workflow_id_block: bool = False
 
@@ -120,7 +117,6 @@ class CRAWLOSContext:
             if self.authenticated_roles is not None
             else None
         )
-        rv.request = self.request
         rv.assumed_role = self.assumed_role
         return rv
 
