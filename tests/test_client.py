@@ -11,7 +11,7 @@ from typing import Optional, TypedDict
 import pytest
 import sqlalchemy as sa
 
-from crawlos import CRAWLOS, ConfigFile, CRAWLOSClient, EnqueueOptions, SetWorkflowID
+from crawlos import CRAWLOS, CRAWLOSClient, CRAWLOSConfig, EnqueueOptions, SetWorkflowID
 from crawlos._crawlos import WorkflowHandle, WorkflowHandleAsync
 from crawlos._sys_db import SystemDatabase
 from crawlos._utils import GlobalParams
@@ -152,7 +152,7 @@ def test_client_enqueue_wrong_appver(crawlos: CRAWLOS, client: CRAWLOSClient) ->
 
 
 def test_client_enqueue_idempotent(
-    config: ConfigFile, client: CRAWLOSClient, sys_db: SystemDatabase
+    config: CRAWLOSConfig, client: CRAWLOSClient, sys_db: SystemDatabase
 ) -> None:
     CRAWLOS.destroy(destroy_registry=True)
 

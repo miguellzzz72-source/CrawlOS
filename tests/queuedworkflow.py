@@ -1,24 +1,14 @@
 # Public API
 import os
+from urllib.parse import quote
 
-from crawlos import CRAWLOS, ConfigFile, Queue, SetWorkflowID
+from crawlos import CRAWLOS, CRAWLOSConfig, Queue, SetWorkflowID
 
 
-def default_config() -> ConfigFile:
+def default_config() -> CRAWLOSConfig:
     return {
         "name": "test-app",
-        "database": {
-            "hostname": "localhost",
-            "port": 5432,
-            "username": "postgres",
-            "password": os.environ["PGPASSWORD"],
-            "app_db_name": "crawlostestpy",
-        },
-        "runtimeConfig": {
-            "start": ["python3 main.py"],
-        },
-        "telemetry": {},
-        "env": {},
+        "database_url": f"postgresql://postgres:{quote(os.environ.get('PGPASSWORD', 'crawlos'), safe='')}@localhost:5432/crawlostestpy",
     }
 
 

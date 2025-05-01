@@ -12,7 +12,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 # Public API
-from crawlos import CRAWLOS, ConfigFile
+from crawlos import CRAWLOS, CRAWLOSConfig
 
 # Private API because this is a unit test
 from crawlos._context import assert_current_crawlos_context
@@ -160,7 +160,7 @@ def test_endpoint_recovery(crawlos_fastapi: Tuple[CRAWLOS, FastAPI]) -> None:
 
 @pytest.mark.asyncio
 async def test_custom_lifespan(
-    config: ConfigFile, cleanup_test_databases: None
+    config: CRAWLOSConfig, cleanup_test_databases: None
 ) -> None:
     resource = None
     port = 8000

@@ -6,14 +6,7 @@ from typing import Any
 import pytest
 
 # Public API
-from crawlos import (
-    CRAWLOS,
-    ConfigFile,
-    Queue,
-    SetWorkflowID,
-    WorkflowStatusString,
-    _workflow_commands,
-)
+from crawlos import CRAWLOS, Queue, SetWorkflowID, WorkflowStatusString, _workflow_commands
 from crawlos._app_db import ApplicationDatabase
 from crawlos._sys_db import SystemDatabase
 from crawlos._utils import GlobalParams
@@ -166,7 +159,7 @@ def test_list_workflow_end_times_positive(crawlos: CRAWLOS) -> None:
     assert len(output) == 2, f"Expected list length to be 2, but got {len(output)}"
 
 
-def test_get_workflow(crawlos: CRAWLOS, config: ConfigFile, sys_db: SystemDatabase) -> None:
+def test_get_workflow(crawlos: CRAWLOS, sys_db: SystemDatabase) -> None:
     @CRAWLOS.workflow()
     def simple_workflow() -> None:
         print("Executed Simple workflow")

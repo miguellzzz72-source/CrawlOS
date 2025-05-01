@@ -9,11 +9,12 @@ import pytest_mock
 from sqlalchemy import URL, event
 
 # Public API
-from crawlos import CRAWLOS, get_crawlos_database_url, load_config
+from crawlos import CRAWLOS
 from crawlos._crawlos_config import (
     ConfigFile,
     CRAWLOSConfig,
     check_config_consistency,
+    load_config,
     overwrite_config,
     parse_database_url_to_dbconfig,
     process_config,
@@ -50,84 +51,25 @@ Test all the possible ways to configure CRAWLOS.
 
 
 ####################
-# SWITCHES
+# CRAWLOS launch
 ####################
-def test_no_config_provided(mocker):
-    mock_config = """
-        name: "some-app"
-        language: "python"
-        runtimeConfig:
-            start:
-                - "python3 main.py"
-            admin_port: 8001
-        database:
-          hostname: 'localhost'
-          port: 5432
-          username: 'postgres'
-          password: ${PGPASSWORD}
-          app_db_name: 'some db'
-          connectionTimeoutMillis: 3000
-        env:
-            foo: ${BARBAR}
-            bazbaz: BAZBAZ
-            bob: ${BOBBOB}
-            test_number: 123
-    """
-    os.environ["BARBAR"] = "FOOFOO"
-    mocker.patch(
-        "builtins.open", side_effect=generate_mock_open(mock_filename, mock_config)
-    )
-
-    crawlos = CRAWLOS()
-    assert crawlos.config["name"] == "some-app"
-    assert crawlos.config["language"] == "python"
-    assert crawlos.config["database"]["hostname"] == "localhost"
-    assert crawlos.config["database"]["port"] == 5432
-    assert crawlos.config["database"]["username"] == "postgres"
-    assert crawlos.config["database"]["password"] == os.environ["PGPASSWORD"]
-    assert crawlos.config["database"]["app_db_name"] == "some db"
-    assert crawlos.config["database"]["connectionTimeoutMillis"] == 3000
-    assert crawlos.config["env"]["foo"] == "FOOFOO"
-    assert crawlos.config["env"]["bob"] is None  # Unset environment variable
-    assert crawlos.config["env"]["test_number"] == 123
-
-    set_env_vars(crawlos.config)
-    assert os.environ["bazbaz"] == "BAZBAZ"
-    assert os.environ["foo"] == "FOOFOO"
-    assert os.environ["test_number"] == "123"
-    assert "bob" not in os.environ
-
-    crawlos.destroy()
+def test_no_config_provided():
+    with pytest.raises(TypeError) as exc_info:
+        CRAWLOS()
+    assert "missing 1 required keyword-only argument: 'config'" in str(exc_info.value)
 
 
-def test_configfile_type_provided():
-    config: ConfigFile = {
-        "name": "some-app",
-        "database": {
-            "hostname": "localhost",
-        },
-    }
-    crawlos = CRAWLOS(config=config)
-    assert crawlos.config["name"] == "some-app"
-    assert crawlos.config["database"]["hostname"] == "localhost"
-    assert crawlos.config["database"]["port"] == 5432
-    assert crawlos.config["database"]["username"] == "postgres"
-    assert crawlos.config["database"]["password"] == os.environ["PGPASSWORD"]
-    assert crawlos.config["database"]["app_db_name"] == "some_app"
-    crawlos.destroy()
-
-
-def test_crawlosconfig_type_provided(mocker):
+def test_crawlosconfig_type_provided():
     config: CRAWLOSConfig = {
         "name": "some-app",
     }
     crawlos = CRAWLOS(config=config)
-    assert crawlos.config["name"] == "some-app"
-    assert crawlos.config["database"]["hostname"] == "localhost"
-    assert crawlos.config["database"]["port"] == 5432
-    assert crawlos.config["database"]["username"] == "postgres"
-    assert crawlos.config["database"]["password"] == os.environ["PGPASSWORD"]
-    assert crawlos.config["database"]["app_db_name"] == "some_app"
+    assert crawlos._config["name"] == "some-app"
+    assert crawlos._config["database"]["hostname"] == "localhost"
+    assert crawlos._config["database"]["port"] == 5432
+    assert crawlos._config["database"]["username"] == "postgres"
+    assert crawlos._config["database"]["password"] == os.environ["PGPASSWORD"]
+    assert crawlos._config["database"]["app_db_name"] == "some_app"
     crawlos.destroy()
 
 
@@ -147,7 +89,7 @@ def test_load_valid_config_file(mocker):
           hostname: 'localhost'
           port: 5432
           username: 'postgres'
-          password: ${PGPASSWORD}
+          password: '${PGPASSWORD}'
           app_db_name: 'some db'
           connectionTimeoutMillis: 3000
         env:
@@ -214,7 +156,7 @@ def test_load_config_database_url_and_database(mocker):
             hostname: 'localhost'
             port: 5432
             username: 'postgres'
-            password: ${PGPASSWORD}
+            password: '${PGPASSWORD}'
             app_db_name: 'some db'
             connectionTimeoutMillis: 3000
     """
@@ -1241,6 +1183,7 @@ def test_no_config_file():
 
 
 def test_configured_pool_sizes():
+    CRAWLOS.destroy()
     config: CRAWLOSConfig = {
         "name": "test-app",
         "app_db_pool_size": 42,
@@ -1257,6 +1200,7 @@ def test_configured_pool_sizes():
 
 
 def test_default_pool_params():
+    CRAWLOS.destroy()
     config: CRAWLOSConfig = {
         "name": "test-app",
     }
@@ -1282,6 +1226,7 @@ def test_default_pool_params():
 
 
 def test_configured_app_db_connect_timeout():
+    CRAWLOS.destroy()
     config: CRAWLOSConfig = {
         "name": "test-app",
         "database_url": f"postgresql://postgres:@localhost:5432/dbname?connect_timeout=7",
@@ -1305,32 +1250,8 @@ def test_configured_app_db_connect_timeout():
     crawlos.destroy()
 
 
-def test_get_crawlos_database_url(mocker):
-    mock_config = """
-        name: "some-app"
-        database:
-          hostname: 'localhost'
-          port: 5432
-          username: 'postgres'
-          password: ${PGPASSWORD}
-          app_db_name: 'some_db'
-    """
-    mocker.patch(
-        "builtins.open", side_effect=generate_mock_open(mock_filename, mock_config)
-    )
-
-    expected_url = URL.create(
-        "postgresql+psycopg",
-        username="postgres",
-        password=os.environ.get("PGPASSWORD"),
-        host="localhost",
-        port=5432,
-        database="some_db",
-    ).render_as_string(hide_password=False)
-    assert get_crawlos_database_url() == expected_url
-
-
 def test_db_engine_kwargs():
+    CRAWLOS.destroy()
     config: CRAWLOSConfig = {
         "name": "test-app",
         "db_engine_kwargs": {

@@ -35,7 +35,7 @@ class ConductorWebsocket(threading.Thread):
         self.websocket: Optional[Connection] = None
         self.evt = evt
         self.crawlos = crawlos
-        self.app_name = crawlos.config["name"]
+        self.app_name = crawlos._config["name"]
         self.url = (
             conductor_url.rstrip("/") + f"/websocket/{self.app_name}/{conductor_key}"
         )

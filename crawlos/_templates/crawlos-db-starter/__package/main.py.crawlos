@@ -6,16 +6,21 @@
 
 # First, let's do imports, create a FastAPI app, and initialize CRAWLOS.
 
+import os
 import uvicorn
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 
-from crawlos import CRAWLOS
+from crawlos import CRAWLOS, CRAWLOSConfig
 
 from .schema import crawlos_hello
 
 app = FastAPI()
-CRAWLOS(fastapi=app)
+crawlos_config: CRAWLOSConfig = {
+    "name": "${project_name}",
+    "database_url": os.environ.get("CRAWLOS_DATABASE_URL", "postgresql+psycopg://postgres:crawlos@localhost:5432/${default_db_name}?connect_timeout=5")
+}
+CRAWLOS(fastapi=app, config=crawlos_config)
 
 # Next, let's write a function that greets visitors.
 # To make it more interesting, we'll keep track of how

@@ -3,7 +3,7 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from crawlos import CRAWLOS, ConfigFile, SetWorkflowID
+from crawlos import CRAWLOS, CRAWLOSConfig, SetWorkflowID
 from crawlos._crawlos import _get_crawlos_instance
 from crawlos._debug import PythonModule, parse_start_command
 from crawlos._schemas.system_database import SystemSchema
@@ -58,7 +58,7 @@ def get_recovery_attempts(wfuuid: str) -> int:
         return int(recovery_attempts)
 
 
-def test_wf_debug(crawlos: CRAWLOS, config: ConfigFile) -> None:
+def test_wf_debug(crawlos: CRAWLOS, config: CRAWLOSConfig) -> None:
     wf_counter: int = 0
     step_counter: int = 0
 
@@ -101,7 +101,7 @@ def test_wf_debug(crawlos: CRAWLOS, config: ConfigFile) -> None:
     assert actual_retry_attempts == expected_retry_attempts
 
 
-def test_wf_debug_exception(crawlos: CRAWLOS, config: ConfigFile) -> None:
+def test_wf_debug_exception(crawlos: CRAWLOS, config: CRAWLOSConfig) -> None:
     wf_counter: int = 0
     step_counter: int = 0
 

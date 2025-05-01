@@ -14,7 +14,7 @@ import sqlalchemy as sa
 # Public API
 from crawlos import (
     CRAWLOS,
-    ConfigFile,
+    CRAWLOSConfig,
     SetWorkflowID,
     SetWorkflowTimeout,
     WorkflowHandle,
@@ -561,7 +561,7 @@ def test_recovery_temp_workflow(crawlos: CRAWLOS) -> None:
     assert txn_counter == 1
 
 
-def test_recovery_thread(config: ConfigFile) -> None:
+def test_recovery_thread(config: CRAWLOSConfig) -> None:
     wf_counter: int = 0
     test_var = "crawlos"
 
@@ -1171,7 +1171,7 @@ def test_multi_set_event(crawlos: CRAWLOS) -> None:
 
 
 def test_debug_logging(
-    crawlos: CRAWLOS, caplog: pytest.LogCaptureFixture, config: ConfigFile
+    crawlos: CRAWLOS, caplog: pytest.LogCaptureFixture, config: CRAWLOSConfig
 ) -> None:
     wfid = str(uuid.uuid4())
     dest_wfid = str(uuid.uuid4())
@@ -1270,7 +1270,7 @@ def test_debug_logging(
     logging.getLogger("crawlos").propagate = original_propagate
 
 
-def test_destroy_semantics(crawlos: CRAWLOS, config: ConfigFile) -> None:
+def test_destroy_semantics(crawlos: CRAWLOS, config: CRAWLOSConfig) -> None:
 
     @CRAWLOS.workflow()
     def test_workflow(var: str) -> str:
@@ -1301,7 +1301,7 @@ def test_double_decoration(crawlos: CRAWLOS) -> None:
 
 
 def test_duplicate_registration(
-    crawlos: CRAWLOS, caplog: pytest.LogCaptureFixture, config: ConfigFile
+    crawlos: CRAWLOS, caplog: pytest.LogCaptureFixture, config: CRAWLOSConfig
 ) -> None:
     original_propagate = logging.getLogger("crawlos").propagate
     caplog.set_level(logging.WARNING, "crawlos")
@@ -1357,7 +1357,7 @@ def test_duplicate_registration(
     logging.getLogger("crawlos").propagate = original_propagate
 
 
-def test_app_version(config: ConfigFile) -> None:
+def test_app_version(config: CRAWLOSConfig) -> None:
     def is_hex(s: str) -> bool:
         return all(c in "0123456789abcdefABCDEF" for c in s)
 
@@ -1424,7 +1424,7 @@ def test_app_version(config: ConfigFile) -> None:
     del os.environ["CRAWLOS__APPVERSION"]
 
 
-def test_recovery_appversion(config: ConfigFile) -> None:
+def test_recovery_appversion(config: CRAWLOSConfig) -> None:
     input = 5
     os.environ["CRAWLOS__VMID"] = "testexecutor"
 

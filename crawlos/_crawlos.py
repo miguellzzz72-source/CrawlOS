@@ -94,8 +94,6 @@ from ._crawlos_config import (
     ConfigFile,
     CRAWLOSConfig,
     check_config_consistency,
-    is_crawlos_configfile,
-    load_config,
     overwrite_config,
     process_config,
     set_env_vars,
@@ -160,7 +158,6 @@ class CRAWLOSRegistry:
         self.queue_info_map: dict[str, Queue] = {}
         self.pollers: list[RegisteredJob] = []
         self.crawlos: Optional[CRAWLOS] = None
-        self.config: Optional[ConfigFile] = None
 
     def register_wf_function(self, name: str, wrapped_func: F, functype: str) -> None:
         if name in self.function_type_map:
@@ -264,7 +261,7 @@ class CRAWLOS:
     def __new__(
         cls: Type[CRAWLOS],
         *,
-        config: Optional[Union[ConfigFile, CRAWLOSConfig]] = None,
+        config: CRAWLOSConfig,
         fastapi: Optional["FastAPI"] = None,
         flask: Optional["Flask"] = None,
         conductor_url: Optional[str] = None,
@@ -273,25 +270,8 @@ class CRAWLOS:
         global _crawlos_global_instance
         global _crawlos_global_registry
         if _crawlos_global_instance is None:
-            if (
-                _crawlos_global_registry is not None
-                and _crawlos_global_registry.config is not None
-            ):
-                if config is not None and config is not _crawlos_global_registry.config:
-                    raise CRAWLOSException(
-                        f"CRAWLOS configured multiple times with conflicting information"
-                    )
-                config = _crawlos_global_registry.config
-
             _crawlos_global_instance = super().__new__(cls)
             _crawlos_global_instance.__init__(fastapi=fastapi, config=config, flask=flask, conductor_url=conductor_url, conductor_key=conductor_key)  # type: ignore
-        else:
-            if (config is not None and _crawlos_global_instance.config is not config) or (
-                _crawlos_global_instance.fastapi is not fastapi
-            ):
-                raise CRAWLOSException(
-                    f"CRAWLOS Initialized multiple times with conflicting configuration / fastapi information"
-                )
         return _crawlos_global_instance
 
     @classmethod
@@ -309,7 +289,7 @@ class CRAWLOS:
     def __init__(
         self,
         *,
-        config: Optional[Union[ConfigFile, CRAWLOSConfig]] = None,
+        config: CRAWLOSConfig,
         fastapi: Optional["FastAPI"] = None,
         flask: Optional["Flask"] = None,
         conductor_url: Optional[str] = None,
@@ -342,26 +322,11 @@ class CRAWLOS:
 
         init_logger()
 
-        unvalidated_config: Optional[ConfigFile] = None
-
-        if config is None:
-            # If no config is provided, load it from crawlos-config.yaml
-            unvalidated_config = load_config(run_process_config=False)
-        elif is_crawlos_configfile(config):
-            crawlos_logger.warning(
-                "ConfigFile config strutcture detected. This will be deprecated in favor of CRAWLOSConfig in an upcoming release."
-            )
-            unvalidated_config = cast(ConfigFile, config)
-            if os.environ.get("CRAWLOS__CLOUD") == "true":
-                unvalidated_config = overwrite_config(unvalidated_config)
-            check_config_consistency(name=unvalidated_config["name"])
-        else:
-            unvalidated_config = translate_crawlos_config_to_config_file(
-                cast(CRAWLOSConfig, config)
-            )
-            if os.environ.get("CRAWLOS__CLOUD") == "true":
-                unvalidated_config = overwrite_config(unvalidated_config)
-            check_config_consistency(name=unvalidated_config["name"])
+        # Translate user provided config to an internal format
+        unvalidated_config = translate_crawlos_config_to_config_file(config)
+        if os.environ.get("CRAWLOS__CLOUD") == "true":
+            unvalidated_config = overwrite_config(unvalidated_config)
+        check_config_consistency(name=unvalidated_config["name"])
 
         if unvalidated_config is not None:
             self._config: ConfigFile = process_config(data=unvalidated_config)
@@ -1085,21 +1050,6 @@ class CRAWLOS:
     def logger(cls) -> Logger:
         """Return the CRAWLOS `Logger` for the current context."""
         return crawlos_logger  # TODO get from context if appropriate...
-
-    @classproperty
-    def config(cls) -> ConfigFile:
-        """Return the CRAWLOS `ConfigFile` for the current context."""
-        global _crawlos_global_instance
-        if _crawlos_global_instance is not None:
-            return _crawlos_global_instance._config
-        reg = _get_or_create_crawlos_registry()
-        if reg.config is not None:
-            return reg.config
-        loaded_config = (
-            load_config()
-        )  # This will return the processed & validated config (with defaults)
-        reg.config = loaded_config
-        return loaded_config
 
     @classproperty
     def sql_session(cls) -> Session:

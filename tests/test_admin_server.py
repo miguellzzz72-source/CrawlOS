@@ -11,7 +11,7 @@ import sqlalchemy as sa
 from requests.exceptions import ConnectionError
 
 # Public API
-from crawlos import CRAWLOS, ConfigFile, CRAWLOSConfig, Queue, SetWorkflowID, _workflow_commands
+from crawlos import CRAWLOS, CRAWLOSConfig, Queue, SetWorkflowID, _workflow_commands
 from crawlos._error import CRAWLOSWorkflowCancelledError
 from crawlos._schemas.system_database import SystemSchema
 from crawlos._sys_db import SystemDatabase, WorkflowStatusString
@@ -70,7 +70,7 @@ def test_admin_endpoints(crawlos: CRAWLOS) -> None:
         assert event.is_set()
 
 
-def test_deactivate(crawlos: CRAWLOS, config: ConfigFile) -> None:
+def test_deactivate(crawlos: CRAWLOS, config: CRAWLOSConfig) -> None:
     wf_counter: int = 0
 
     queue = Queue("example-queue")
@@ -121,7 +121,7 @@ def test_deactivate(crawlos: CRAWLOS, config: ConfigFile) -> None:
         assert event.is_set()
 
 
-def test_admin_recovery(config: ConfigFile) -> None:
+def test_admin_recovery(config: CRAWLOSConfig) -> None:
     os.environ["CRAWLOS__VMID"] = "testexecutor"
     os.environ["CRAWLOS__APPVERSION"] = "testversion"
     os.environ["CRAWLOS__APPID"] = "testappid"
@@ -191,30 +191,14 @@ def test_admin_recovery(config: ConfigFile) -> None:
     assert succeeded, "Workflow did not recover"
 
 
-def test_admin_diff_port(cleanup_test_databases: None) -> None:
+def test_admin_diff_port(config: CRAWLOSConfig, cleanup_test_databases: None) -> None:
     # Initialize singleton
     CRAWLOS.destroy()  # In case of other tests leaving it
 
-    config_string = """name: test-app
-language: python
-database:
-  hostname: localhost
-  port: 5432
-  username: postgres
-  password: ${PGPASSWORD}
-  app_db_name: crawlostestpy
-runtimeConfig:
-  start:
-    - python3 main.py
-  admin_port: 8001
-"""
-    # Write the config to a text file for the moment
-    with open("crawlos-config.yaml", "w") as file:
-        file.write(config_string)
-
     try:
         # Initialize CRAWLOS
-        CRAWLOS()
+        config["admin_port"] = 8001
+        CRAWLOS(config=config)
         CRAWLOS.launch()
 
         # Test GET /crawlos-healthz
@@ -224,17 +208,13 @@ runtimeConfig:
     finally:
         # Clean up after the test
         CRAWLOS.destroy()
-        os.remove("crawlos-config.yaml")
 
 
-def test_disable_admin_server(cleanup_test_databases: None) -> None:
+def test_disable_admin_server(config: CRAWLOSConfig, cleanup_test_databases: None) -> None:
     # Initialize singleton
     CRAWLOS.destroy()  # In case of other tests leaving it
 
-    config: CRAWLOSConfig = {
-        "name": "test-app",
-        "run_admin_server": False,
-    }
+    config["run_admin_server"] = False
     try:
         CRAWLOS(config=config)
         CRAWLOS.launch()
@@ -246,13 +226,10 @@ def test_disable_admin_server(cleanup_test_databases: None) -> None:
         CRAWLOS.destroy()
 
 
-def test_busy_admin_server_port_does_not_throw() -> None:
+def test_busy_admin_server_port_does_not_throw(config: CRAWLOSConfig) -> None:
     # Initialize singleton
     CRAWLOS.destroy()  # In case of other tests leaving it
 
-    config: CRAWLOSConfig = {
-        "name": "test-app",
-    }
     server_thread = None
     stop_event = threading.Event()
     try:

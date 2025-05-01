@@ -8,13 +8,14 @@ import threading
 import time
 import uuid
 from typing import List
+from urllib.parse import quote
 
 import pytest
 import sqlalchemy as sa
 
 from crawlos import (
     CRAWLOS,
-    ConfigFile,
+    CRAWLOSConfig,
     CRAWLOSConfiguredInstance,
     Queue,
     SetEnqueueOptions,
@@ -426,21 +427,10 @@ def run_crawlos_test_in_process(
     start_signal: multiprocessing.synchronize.Event,
     end_signal: multiprocessing.synchronize.Event,
 ) -> None:
-    crawlos_config: ConfigFile = {
+    crawlos_config: CRAWLOSConfig = {
         "name": "test-app",
-        "database": {
-            "hostname": "localhost",
-            "port": 5432,
-            "username": "postgres",
-            "password": os.environ["PGPASSWORD"],
-            "app_db_name": "crawlostestpy",
-        },
-        "runtimeConfig": {
-            "start": ["python3 main.py"],
-            "admin_port": 8001 + i,
-        },
-        "telemetry": {},
-        "env": {},
+        "database_url": f"postgres://postgres:{quote(os.environ.get('PGPASSWORD', 'crawlos'), safe='')}@localhost:5432/crawlostestpy",
+        "admin_port": 8001 + i,
     }
     crawlos = CRAWLOS(config=crawlos_config)
     CRAWLOS.launch()
