@@ -15,7 +15,6 @@ else:
 
 from crawlos import _serialization
 from crawlos._crawlos import WorkflowHandle, WorkflowHandleAsync
-from crawlos._crawlos_config import parse_database_url_to_dbconfig
 from crawlos._error import CRAWLOSException, CRAWLOSNonExistentWorkflowError
 from crawlos._registrations import DEFAULT_MAX_RECOVERY_ATTEMPTS
 from crawlos._serialization import WorkflowInputs
@@ -100,11 +99,23 @@ class WorkflowHandleClientAsyncPolling(Generic[R]):
 
 class CRAWLOSClient:
     def __init__(self, database_url: str, *, system_database: Optional[str] = None):
-        db_config = parse_database_url_to_dbconfig(database_url)
-        if system_database is not None:
-            db_config["sys_db_name"] = system_database
-        self._sys_db = SystemDatabase(db_config)
-        self._app_db = ApplicationDatabase(db_config)
+        self._sys_db = SystemDatabase(
+            database_url=database_url,
+            engine_kwargs={
+                "pool_timeout": 30,
+                "max_overflow": 0,
+                "pool_size": 2,
+            },
+            sys_db_name=system_database,
+        )
+        self._app_db = ApplicationDatabase(
+            database_url=database_url,
+            engine_kwargs={
+                "pool_timeout": 30,
+                "max_overflow": 0,
+                "pool_size": 2,
+            },
+        )
         self._db_url = database_url
 
     def destroy(self) -> None:
