@@ -31,6 +31,20 @@ def run_client_collateral() -> None:
     runpy.run_path(filename)
 
 
+def test_client_no_migrate(crawlos: CRAWLOS, config: CRAWLOSConfig) -> None:
+    # Drop the system database
+    CRAWLOS.destroy()
+    CRAWLOS(config=config)
+    CRAWLOS.reset_system_database()
+
+    # The client should not be able to connect to the system database
+    with pytest.raises(Exception) as exc_info:
+        assert config["database_url"] is not None
+        client = CRAWLOSClient(config["database_url"])
+        client.list_workflows()
+    assert f'database "crawlostestpy_crawlos_sys" does not exist' in str(exc_info.value)
+
+
 def test_client_enqueue_and_get_result(crawlos: CRAWLOS, client: CRAWLOSClient) -> None:
     run_client_collateral()
 
