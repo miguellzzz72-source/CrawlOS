@@ -24,6 +24,7 @@ from crawlos import (
 # Private API because this is a test
 from crawlos._context import assert_current_crawlos_context, get_local_crawlos_context
 from crawlos._error import (
+    CRAWLOSAwaitedWorkflowCancelledError,
     CRAWLOSConflictingRegistrationError,
     CRAWLOSMaxStepRetriesExceeded,
     CRAWLOSWorkflowCancelledError,
@@ -1507,7 +1508,14 @@ def test_workflow_timeout(crawlos: CRAWLOS) -> None:
             with SetWorkflowID(wfid):
                 blocked_workflow()
         assert assert_current_crawlos_context().workflow_deadline_epoch_ms is None
+        start_time = time.time() * 1000
         handle = CRAWLOS.start_workflow(blocked_workflow)
+        status = handle.get_status()
+        assert status.workflow_timeout_ms == 100
+        assert (
+            status.workflow_deadline_epoch_ms is not None
+            and status.workflow_deadline_epoch_ms > start_time
+        )
         with pytest.raises(CRAWLOSWorkflowCancelledError):
             handle.get_result()
 
@@ -1555,13 +1563,11 @@ def test_workflow_timeout(crawlos: CRAWLOS) -> None:
         with pytest.raises(CRAWLOSWorkflowCancelledError):
             parent_workflow()
 
-    with pytest.raises(Exception) as exc_info:
+    with pytest.raises(CRAWLOSAwaitedWorkflowCancelledError):
         CRAWLOS.retrieve_workflow(start_child).get_result()
-    assert "was cancelled" in str(exc_info.value)
 
-    with pytest.raises(Exception) as exc_info:
+    with pytest.raises(CRAWLOSAwaitedWorkflowCancelledError):
         CRAWLOS.retrieve_workflow(direct_child).get_result()
-    assert "was cancelled" in str(exc_info.value)
 
     # Verify the context variables are set correctly
     with SetWorkflowTimeout(1.0):

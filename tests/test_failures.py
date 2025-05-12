@@ -9,6 +9,7 @@ from sqlalchemy.exc import InvalidRequestError, OperationalError
 
 from crawlos import CRAWLOS, Queue, SetWorkflowID
 from crawlos._error import (
+    CRAWLOSAwaitedWorkflowCancelledError,
     CRAWLOSDeadLetterQueueError,
     CRAWLOSMaxStepRetriesExceeded,
     CRAWLOSNotAuthorizedError,
@@ -460,6 +461,11 @@ def test_error_serialization() -> None:
     e = CRAWLOSQueueDeduplicatedError("id", "queue", "dedup")
     d = deserialize_exception(serialize_exception(e))
     assert isinstance(d, CRAWLOSQueueDeduplicatedError)
+    assert str(d) == str(e)
+    # AwaitedWorkflowCancelledError
+    e = CRAWLOSAwaitedWorkflowCancelledError("id")
+    d = deserialize_exception(serialize_exception(e))
+    assert isinstance(d, CRAWLOSAwaitedWorkflowCancelledError)
     assert str(d) == str(e)
 
     # Test safe_deserialize
