@@ -90,7 +90,6 @@ from ._context import (
 from ._crawlos_config import (
     ConfigFile,
     CRAWLOSConfig,
-    check_config_consistency,
     overwrite_config,
     process_config,
     set_env_vars,
@@ -324,7 +323,6 @@ class CRAWLOS:
         unvalidated_config = translate_crawlos_config_to_config_file(config)
         if os.environ.get("CRAWLOS__CLOUD") == "true":
             unvalidated_config = overwrite_config(unvalidated_config)
-        check_config_consistency(name=unvalidated_config["name"])
 
         if unvalidated_config is not None:
             self._config: ConfigFile = process_config(data=unvalidated_config)
