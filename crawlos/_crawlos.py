@@ -299,6 +299,7 @@ class CRAWLOS:
 
         self._launched: bool = False
         self._debug_mode: bool = False
+        self._configured_threadpool: bool = False
         self._sys_db_field: Optional[SystemDatabase] = None
         self._app_db_field: Optional[ApplicationDatabase] = None
         self._registry: CRAWLOSRegistry = _get_or_create_crawlos_registry()
@@ -719,6 +720,7 @@ class CRAWLOS:
         **kwargs: P.kwargs,
     ) -> WorkflowHandleAsync[R]:
         """Invoke a workflow function on the event loop, returning a handle to the ongoing execution."""
+        await cls._configure_asyncio_thread_pool()
         return await start_workflow_async(
             _get_crawlos_instance(), func, None, True, *args, **kwargs
         )
@@ -736,6 +738,7 @@ class CRAWLOS:
     async def get_workflow_status_async(
         cls, workflow_id: str
     ) -> Optional[WorkflowStatus]:
+        await cls._configure_asyncio_thread_pool()
         """Return the status of a workflow execution."""
         return await asyncio.to_thread(cls.get_workflow_status, workflow_id)
 
@@ -757,6 +760,7 @@ class CRAWLOS:
     ) -> WorkflowHandleAsync[R]:
         """Return a `WorkflowHandle` for a workflow execution."""
         crawlos = _get_crawlos_instance()
+        await cls._configure_asyncio_thread_pool()
         if existing_workflow:
             stat = await crawlos.get_workflow_status_async(workflow_id)
             if stat is None:
@@ -775,6 +779,7 @@ class CRAWLOS:
         cls, destination_id: str, message: Any, topic: Optional[str] = None
     ) -> None:
         """Send a message to a workflow execution."""
+        await cls._configure_asyncio_thread_pool()
         await asyncio.to_thread(lambda: CRAWLOS.send(destination_id, message, topic))
 
     @classmethod
@@ -797,6 +802,7 @@ class CRAWLOS:
         This function is to be called from within a workflow.
         `recv_async` will return the message sent on `topic`, asyncronously waiting if necessary.
         """
+        await cls._configure_asyncio_thread_pool()
         return await asyncio.to_thread(lambda: CRAWLOS.recv(topic, timeout_seconds))
 
     @classmethod
@@ -835,6 +841,7 @@ class CRAWLOS:
         It is important to use `CRAWLOS.sleep` or `CRAWLOS.sleep_async` (as opposed to any other sleep) within workflows,
         as the CRAWLOS sleep methods are durable and completed sleeps will be skipped during recovery.
         """
+        await cls._configure_asyncio_thread_pool()
         await asyncio.to_thread(lambda: CRAWLOS.sleep(seconds))
 
     @classmethod
@@ -869,6 +876,7 @@ class CRAWLOS:
             value(Any): A serializable value to associate with the key
 
         """
+        await cls._configure_asyncio_thread_pool()
         await asyncio.to_thread(lambda: CRAWLOS.set_event(key, value))
 
     @classmethod
@@ -901,6 +909,7 @@ class CRAWLOS:
             timeout_seconds(float): The amount of time to wait, in case `set_event` has not yet been called byt the workflow
 
         """
+        await cls._configure_asyncio_thread_pool()
         return await asyncio.to_thread(
             lambda: CRAWLOS.get_event(workflow_id, key, timeout_seconds)
         )
@@ -928,6 +937,19 @@ class CRAWLOS:
         return _get_crawlos_instance()._sys_db.call_function_as_step(
             fn, "CRAWLOS.cancelWorkflow"
         )
+
+    @classmethod
+    async def _configure_asyncio_thread_pool(cls) -> None:
+        """
+        Configure the thread pool for asyncio.to_thread.
+
+        This function is called before the first call to asyncio.to_thread.
+        """
+        if _get_crawlos_instance()._configured_threadpool:
+            return
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(_get_crawlos_instance()._executor)
+        _get_crawlos_instance()._configured_threadpool = True
 
     @classmethod
     def resume_workflow(cls, workflow_id: str) -> WorkflowHandle[Any]:
