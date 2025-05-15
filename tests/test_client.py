@@ -10,6 +10,7 @@ from typing import Optional, TypedDict
 
 import pytest
 import sqlalchemy as sa
+from sqlalchemy.exc import DBAPIError
 
 from crawlos import CRAWLOS, CRAWLOSClient, CRAWLOSConfig, EnqueueOptions, SetWorkflowID
 from crawlos._crawlos import WorkflowHandle, WorkflowHandleAsync
@@ -565,3 +566,8 @@ def test_enqueue_with_priority(crawlos: CRAWLOS, client: CRAWLOSClient) -> None:
 
     # Should be in the order of priority
     assert inorder_results == ["abc", "ghi", "def"]
+
+
+def test_client_bad_url() -> None:
+    with pytest.raises(DBAPIError) as exc_info:
+        CRAWLOSClient("postgresql://postgres:fakepassword@localhost:5433/fake_database")

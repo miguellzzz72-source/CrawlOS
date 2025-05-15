@@ -12,7 +12,6 @@ from flask import Flask
 
 from crawlos import CRAWLOS, CRAWLOSClient, CRAWLOSConfig
 from crawlos._app_db import ApplicationDatabase
-from crawlos._crawlos_config import translate_crawlos_config_to_config_file
 from crawlos._schemas.system_database import SystemSchema
 from crawlos._sys_db import SystemDatabase
 
@@ -95,27 +94,11 @@ def cleanup_test_databases(config: CRAWLOSConfig, postgres_db_engine: sa.Engine)
     with postgres_db_engine.connect() as connection:
         connection.execution_options(isolation_level="AUTOCOMMIT")
         connection.execute(
-            sa.text(
-                f"""
-            SELECT pg_terminate_backend(pg_stat_activity.pid)
-            FROM pg_stat_activity
-            WHERE pg_stat_activity.datname = '{app_db_name}'
-            AND pid <> pg_backend_pid()
-        """
-            )
+            sa.text(f"DROP DATABASE IF EXISTS {app_db_name} WITH (FORCE)")
         )
-        connection.execute(sa.text(f"DROP DATABASE IF EXISTS {app_db_name}"))
         connection.execute(
-            sa.text(
-                f"""
-            SELECT pg_terminate_backend(pg_stat_activity.pid)
-            FROM pg_stat_activity
-            WHERE pg_stat_activity.datname = '{sys_db_name}'
-            AND pid <> pg_backend_pid()
-        """
-            )
+            sa.text(f"DROP DATABASE IF EXISTS {sys_db_name} WITH (FORCE)")
         )
-        connection.execute(sa.text(f"DROP DATABASE IF EXISTS {sys_db_name}"))
 
     # Clean up environment variables
     os.environ.pop("CRAWLOS__VMID") if "CRAWLOS__VMID" in os.environ else None
@@ -142,7 +125,7 @@ def crawlos(
 
 
 @pytest.fixture()
-def client(config: CRAWLOSConfig) -> Generator[CRAWLOSClient, Any, None]:
+def client(config: CRAWLOSConfig, crawlos: CRAWLOS) -> Generator[CRAWLOSClient, Any, None]:
     assert config["database_url"] is not None
     client = CRAWLOSClient(config["database_url"])
     yield client
