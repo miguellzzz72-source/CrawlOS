@@ -92,7 +92,6 @@ from ._crawlos_config import (
     CRAWLOSConfig,
     overwrite_config,
     process_config,
-    set_env_vars,
     translate_crawlos_config_to_config_file,
 )
 from ._error import (
@@ -329,7 +328,6 @@ class CRAWLOS:
         else:
             raise ValueError("No valid configuration was loaded.")
 
-        set_env_vars(self._config)
         config_logger(self._config)
         crawlos_tracer.config(self._config)
         crawlos_logger.info(f"Initializing CRAWLOS (v{GlobalParams.crawlos_version})")
