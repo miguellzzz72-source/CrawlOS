@@ -3,8 +3,6 @@ import sys
 import uuid
 from typing import Any, Generic, List, Optional, TypedDict, TypeVar
 
-from sqlalchemy import URL
-
 from crawlos._app_db import ApplicationDatabase
 from crawlos._context import MaxPriority, MinPriority
 
@@ -15,6 +13,7 @@ else:
 
 from crawlos import _serialization
 from crawlos._crawlos import WorkflowHandle, WorkflowHandleAsync
+from crawlos._crawlos_config import is_valid_database_url
 from crawlos._error import CRAWLOSException, CRAWLOSNonExistentWorkflowError
 from crawlos._registrations import DEFAULT_MAX_RECOVERY_ATTEMPTS
 from crawlos._serialization import WorkflowInputs
@@ -99,6 +98,7 @@ class WorkflowHandleClientAsyncPolling(Generic[R]):
 
 class CRAWLOSClient:
     def __init__(self, database_url: str, *, system_database: Optional[str] = None):
+        assert is_valid_database_url(database_url)
         # We only create database connections but do not run migrations
         self._sys_db = SystemDatabase(
             database_url=database_url,
