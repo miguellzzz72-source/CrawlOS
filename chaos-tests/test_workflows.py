@@ -42,7 +42,7 @@ def test_recv(crawlos: CRAWLOS) -> None:
     def recv_workflow() -> Any:
         return CRAWLOS.recv(topic, timeout_seconds=10)
 
-    num_workflows = 5000
+    num_workflows = 10000
 
     for i in range(num_workflows):
         handle = CRAWLOS.start_workflow(recv_workflow)
