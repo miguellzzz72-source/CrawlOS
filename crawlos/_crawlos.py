@@ -215,6 +215,8 @@ class CRAWLOSRegistry:
         sources = sorted(
             [inspect.getsource(wf) for wf in self.workflow_info_map.values()]
         )
+        # Different CRAWLOS versions should produce different app versions
+        sources.append(GlobalParams.crawlos_version)
         for source in sources:
             hasher.update(source.encode("utf-8"))
         return hasher.hexdigest()

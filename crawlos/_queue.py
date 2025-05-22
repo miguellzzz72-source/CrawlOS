@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any, Callable, Coroutine, Optional, TypedDict
 from psycopg import errors
 from sqlalchemy.exc import OperationalError
 
+from crawlos._context import get_local_crawlos_context
 from crawlos._logger import crawlos_logger
 from crawlos._utils import GlobalParams
 
@@ -41,6 +42,7 @@ class Queue:
         limiter: Optional[QueueRateLimit] = None,
         *,  # Disable positional arguments from here on
         worker_concurrency: Optional[int] = None,
+        priority_enabled: bool = False,
     ) -> None:
         if (
             worker_concurrency is not None
@@ -54,6 +56,7 @@ class Queue:
         self.concurrency = concurrency
         self.worker_concurrency = worker_concurrency
         self.limiter = limiter
+        self.priority_enabled = priority_enabled
         from ._crawlos import _get_or_create_crawlos_registry
 
         registry = _get_or_create_crawlos_registry()
@@ -65,6 +68,14 @@ class Queue:
         self, func: "Callable[P, R]", *args: P.args, **kwargs: P.kwargs
     ) -> "WorkflowHandle[R]":
         from ._crawlos import _get_crawlos_instance
+
+        context = get_local_crawlos_context()
+        if (
+            context is not None
+            and context.priority is not None
+            and not self.priority_enabled
+        ):
+            crawlos_logger.warning(f"Priority is not enabled for queue {self.name}. Setting priority will not have any effect.")
 
         crawlos = _get_crawlos_instance()
         return start_workflow(crawlos, func, self.name, False, *args, **kwargs)
