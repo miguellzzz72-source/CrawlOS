@@ -91,7 +91,7 @@ class ConfigFile(TypedDict, total=False):
     Data structure containing the CRAWLOS Configuration.
 
     This configuration data is typically loaded from `crawlos-config.yaml`.
-    See `https://docs.crawlos.dev/api-reference/configuration`_
+    See `https://docs.crawlos.dev/python/reference/configuration#crawlos-configuration-file`
 
     Attributes:
         name (str): Application name
