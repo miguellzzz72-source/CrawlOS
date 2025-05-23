@@ -7,7 +7,7 @@ from sqlalchemy.exc import OperationalError
 
 from crawlos._context import get_local_crawlos_context
 from crawlos._logger import crawlos_logger
-from crawlos._utils import GlobalParams
+from crawlos._utils import INTERNAL_QUEUE_NAME, GlobalParams
 
 from ._core import P, R, execute_workflow_by_id, start_workflow, start_workflow_async
 
@@ -60,7 +60,7 @@ class Queue:
         from ._crawlos import _get_or_create_crawlos_registry
 
         registry = _get_or_create_crawlos_registry()
-        if self.name in registry.queue_info_map:
+        if self.name in registry.queue_info_map and self.name != INTERNAL_QUEUE_NAME:
             crawlos_logger.warning(f"Queue {name} has already been declared")
         registry.queue_info_map[self.name] = self
 
@@ -75,7 +75,9 @@ class Queue:
             and context.priority is not None
             and not self.priority_enabled
         ):
-            crawlos_logger.warning(f"Priority is not enabled for queue {self.name}. Setting priority will not have any effect.")
+            crawlos_logger.warning(
+                f"Priority is not enabled for queue {self.name}. Setting priority will not have any effect."
+            )
 
         crawlos = _get_crawlos_instance()
         return start_workflow(crawlos, func, self.name, False, *args, **kwargs)
