@@ -100,7 +100,13 @@ from ._error import (
     CRAWLOSNonExistentWorkflowError,
 )
 from ._event_loop import BackgroundEventLoop
-from ._logger import add_otlp_to_all_loggers, config_logger, crawlos_logger, init_logger
+from ._logger import (
+    add_otlp_to_all_loggers,
+    add_transformer_to_all_loggers,
+    config_logger,
+    crawlos_logger,
+    init_logger,
+)
 from ._workflow_commands import get_workflow, list_workflow_steps
 
 # Most CRAWLOS functions are just any callable F, so decorators / wrappers work on F
@@ -514,6 +520,7 @@ class CRAWLOS:
             for handler in crawlos_logger.handlers:
                 handler.flush()
             add_otlp_to_all_loggers()
+            add_transformer_to_all_loggers()
         except Exception:
             crawlos_logger.error(f"CRAWLOS failed to launch: {traceback.format_exc()}")
             raise

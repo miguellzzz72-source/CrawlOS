@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from ._crawlos_config import ConfigFile
 
 crawlos_logger = logging.getLogger("crawlos")
-_otlp_handler, _otlp_transformer = None, None
+_otlp_handler, _crawlos_log_transformer = None, None
 
 
 class CRAWLOSLogTransformer(logging.Filter):
@@ -93,25 +93,31 @@ def config_logger(config: "ConfigFile") -> None:
         global _otlp_handler
         _otlp_handler = LoggingHandler(logger_provider=log_provider)
 
-        # Attach CRAWLOS-specific attributes to all log entries.
-        global _otlp_transformer
-        _otlp_transformer = CRAWLOSLogTransformer()
-
         # Direct CRAWLOS logs to OTLP
         crawlos_logger.addHandler(_otlp_handler)
-        crawlos_logger.addFilter(_otlp_transformer)
+
+    # Attach CRAWLOS-specific attributes to all log entries.
+    global _crawlos_log_transformer
+    _crawlos_log_transformer = CRAWLOSLogTransformer()
+    crawlos_logger.addFilter(_crawlos_log_transformer)
 
 
 def add_otlp_to_all_loggers() -> None:
-    if _otlp_handler is not None and _otlp_transformer is not None:
+    if _otlp_handler is not None:
         root = logging.root
-
         root.addHandler(_otlp_handler)
-        root.addFilter(_otlp_transformer)
-
         for logger_name in root.manager.loggerDict:
             if logger_name != crawlos_logger.name:
                 logger = logging.getLogger(logger_name)
                 if not logger.propagate:
                     logger.addHandler(_otlp_handler)
-                logger.addFilter(_otlp_transformer)
+
+
+def add_transformer_to_all_loggers() -> None:
+    if _crawlos_log_transformer is not None:
+        root = logging.root
+        root.addFilter(_crawlos_log_transformer)
+        for logger_name in root.manager.loggerDict:
+            if logger_name != crawlos_logger.name:
+                logger = logging.getLogger(logger_name)
+                logger.addFilter(_crawlos_log_transformer)
