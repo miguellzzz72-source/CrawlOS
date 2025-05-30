@@ -7,7 +7,14 @@ import pytest
 import sqlalchemy as sa
 
 # Public API
-from crawlos import CRAWLOS, Queue, SetWorkflowID, SetWorkflowTimeout, WorkflowHandleAsync
+from crawlos import (
+    CRAWLOS,
+    CRAWLOSConfig,
+    Queue,
+    SetWorkflowID,
+    SetWorkflowTimeout,
+    WorkflowHandleAsync,
+)
 from crawlos._context import assert_current_crawlos_context
 from crawlos._crawlos import WorkflowHandle
 from crawlos._crawlos_config import ConfigFile
@@ -564,3 +571,21 @@ async def test_max_parallel_workflows(crawlos: CRAWLOS) -> None:
     assert (
         end_time - begin_time < 10
     ), "All enqueued tasks should complete in less than 10 seconds"
+
+
+@pytest.mark.asyncio
+async def test_main_loop(crawlos: CRAWLOS, config: CRAWLOSConfig) -> None:
+    CRAWLOS.destroy(destroy_registry=True)
+    crawlos = CRAWLOS(config=config)
+    CRAWLOS.launch()
+
+    queue = Queue("queue")
+
+    @CRAWLOS.workflow()
+    async def test_workflow() -> int:
+        await CRAWLOS.sleep_async(0.1)
+        return id(asyncio.get_running_loop())
+
+    # Verify the enqueued task is submitted into the main event loop
+    handle = await queue.enqueue_async(test_workflow)
+    assert await handle.get_result() == id(asyncio.get_running_loop())

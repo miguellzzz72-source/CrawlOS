@@ -44,11 +44,10 @@ class LifespanMiddleware:
         if scope["type"] == "lifespan":
 
             async def wrapped_send(message: MutableMapping[str, Any]) -> None:
-                if (
-                    message["type"] == "lifespan.startup.complete"
-                    and not self.crawlos._launched
-                ):
-                    self.crawlos._launch()
+                if message["type"] == "lifespan.startup.complete":
+                    self.crawlos._background_event_loop.set_main_loop()
+                    if not self.crawlos._launched:
+                        self.crawlos._launch()
                 elif message["type"] == "lifespan.shutdown.complete":
                     self.crawlos._destroy()
                 await send(message)
