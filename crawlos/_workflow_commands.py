@@ -141,8 +141,7 @@ def garbage_collect(
         crawlos._app_db.garbage_collect(cutoff_epoch_timestamp_ms, pending_workflow_ids)
 
 
-def global_timeout(crawlos: "CRAWLOS", timeout_ms: int) -> None:
-    cutoff_epoch_timestamp_ms = int(time.time() * 1000) - timeout_ms
+def global_timeout(crawlos: "CRAWLOS", cutoff_epoch_timestamp_ms: int) -> None:
     cutoff_iso = datetime.fromtimestamp(cutoff_epoch_timestamp_ms / 1000).isoformat()
     for workflow in crawlos.list_workflows(
         status=WorkflowStatusString.PENDING.value, end_time=cutoff_iso
