@@ -10,6 +10,7 @@ from ._context import CRAWLOSAssumeRole, get_local_crawlos_context
 from ._registrations import (
     CRAWLOSFuncInfo,
     get_class_info_for_func,
+    get_crawlos_func_name,
     get_or_create_class_info,
     get_or_create_func_info,
 )
@@ -36,7 +37,7 @@ def check_required_roles(
     ctx = get_local_crawlos_context()
     if ctx is None or ctx.authenticated_roles is None:
         raise CRAWLOSNotAuthorizedError(
-            f"Function {func.__name__} requires a role, but was called in a context without authentication information"
+            f"Function {get_crawlos_func_name(func)} requires a role, but was called in a context without authentication information"
         )
 
     for r in required_roles:
@@ -44,7 +45,7 @@ def check_required_roles(
             return r
 
     raise CRAWLOSNotAuthorizedError(
-        f"Function {func.__name__} has required roles, but user is not authenticated for any of them"
+        f"Function {get_crawlos_func_name(func)} has required roles, but user is not authenticated for any of them"
     )
 
 

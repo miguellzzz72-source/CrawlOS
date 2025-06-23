@@ -7,6 +7,7 @@ from sqlalchemy.engine import Engine
 
 # Public API
 from crawlos import CRAWLOS
+from crawlos._error import CRAWLOSWorkflowFunctionNotFoundError
 
 
 def simulate_db_restart(engine: Engine, downtime: float) -> None:
@@ -155,6 +156,19 @@ def test_scheduled_transaction(crawlos: CRAWLOS) -> None:
     assert txn_counter > 2 and txn_counter <= 4
 
 
+def test_scheduled_step(crawlos: CRAWLOS) -> None:
+    step_counter: int = 0
+
+    @CRAWLOS.scheduled("* * * * * *")
+    @CRAWLOS.step()
+    def test_step(scheduled: datetime, actual: datetime) -> None:
+        nonlocal step_counter
+        step_counter += 1
+
+    time.sleep(4)
+    assert step_counter > 2 and step_counter <= 4
+
+
 def test_scheduled_workflow_exception(crawlos: CRAWLOS) -> None:
     wf_counter: int = 0
 
@@ -240,5 +254,5 @@ def my_function():
     pass
 """
     # Use exec to run the code and catch the expected exception
-    with pytest.raises(ValueError, match="Invalid crontab"):
+    with pytest.raises(CRAWLOSWorkflowFunctionNotFoundError) as excinfo:
         exec(code)

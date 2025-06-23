@@ -15,6 +15,7 @@ from tests.conftest import queue_entries_are_cleaned_up
 
 def test_required_roles(crawlos: CRAWLOS) -> None:
     @CRAWLOS.required_roles(["user"])
+    @CRAWLOS.workflow(name="tfunc")
     def tfunc(var: str) -> str:
         assert assert_current_crawlos_context().assumed_role == "user"
         return var
