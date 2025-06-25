@@ -7,7 +7,6 @@ import inspect
 import os
 import sys
 import threading
-import traceback
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from logging import Logger
@@ -28,6 +27,7 @@ from typing import (
 )
 
 from opentelemetry.trace import Span
+from rich import print
 
 from crawlos._conductor.conductor import ConductorWebsocket
 from crawlos._sys_db import WorkflowStatus
@@ -516,6 +516,16 @@ class CRAWLOS:
             self._registry.pollers = []
 
             crawlos_logger.info("CRAWLOS launched!")
+
+            if self.conductor_key is None and os.environ.get("CRAWLOS__CLOUD") != "true":
+                # Hint the user to open the URL to register and set up Conductor
+                app_name = self._config["name"]
+                conductor_registration_url = (
+                    f"https://console.crawlos.dev/self-host?appname={app_name}"
+                )
+                print(
+                    f"[bold]To view and manage workflows, connect to CRAWLOS Conductor at:[/bold] [bold blue]{conductor_registration_url}[/bold blue]"
+                )
 
             # Flush handlers and add OTLP to all loggers if enabled
             # to enable their export in CRAWLOS Cloud
