@@ -1608,3 +1608,29 @@ def test_custom_names(crawlos: CRAWLOS) -> None:
     handle = CRAWLOS.start_workflow(workflow, value)  # type: ignore
     assert handle.get_status().name == another_workflow
     assert handle.get_result() == value  # type: ignore
+
+
+@pytest.mark.asyncio
+async def test_step_without_crawlos(crawlos: CRAWLOS, config: CRAWLOSConfig) -> None:
+    CRAWLOS.destroy(destroy_registry=True)
+
+    @CRAWLOS.step()
+    def step(x: int) -> int:
+        return x
+
+    @CRAWLOS.step()
+    async def async_step(x: int) -> int:
+        return x
+
+    assert step(5) == 5
+    assert await async_step(5) == 5
+
+    CRAWLOS(config=config)
+
+    assert step(5) == 5
+    assert await async_step(5) == 5
+
+    CRAWLOS.launch()
+
+    assert step(5) == 5
+    assert await async_step(5) == 5
