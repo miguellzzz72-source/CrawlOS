@@ -13,7 +13,7 @@ else:
 
 from crawlos import _serialization
 from crawlos._crawlos import WorkflowHandle, WorkflowHandleAsync
-from crawlos._crawlos_config import is_valid_database_url
+from crawlos._crawlos_config import get_system_database_url, is_valid_database_url
 from crawlos._error import CRAWLOSException, CRAWLOSNonExistentWorkflowError
 from crawlos._registrations import DEFAULT_MAX_RECOVERY_ATTEMPTS
 from crawlos._serialization import WorkflowInputs
@@ -97,17 +97,28 @@ class WorkflowHandleClientAsyncPolling(Generic[R]):
 
 
 class CRAWLOSClient:
-    def __init__(self, database_url: str, *, system_database: Optional[str] = None):
+    def __init__(
+        self,
+        database_url: str,
+        *,
+        system_database_url: Optional[str] = None,
+        system_database: Optional[str] = None,
+    ):
         assert is_valid_database_url(database_url)
         # We only create database connections but do not run migrations
         self._sys_db = SystemDatabase(
-            database_url=database_url,
+            system_database_url=get_system_database_url(
+                {
+                    "system_database_url": system_database_url,
+                    "database_url": database_url,
+                    "database": {"sys_db_name": system_database},
+                }
+            ),
             engine_kwargs={
                 "pool_timeout": 30,
                 "max_overflow": 0,
                 "pool_size": 2,
             },
-            sys_db_name=system_database,
         )
         self._sys_db.check_connection()
         self._app_db = ApplicationDatabase(

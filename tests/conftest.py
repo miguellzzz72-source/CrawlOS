@@ -12,6 +12,7 @@ from flask import Flask
 
 from crawlos import CRAWLOS, CRAWLOSClient, CRAWLOSConfig
 from crawlos._app_db import ApplicationDatabase
+from crawlos._crawlos_config import get_system_database_url
 from crawlos._schemas.system_database import SystemSchema
 from crawlos._sys_db import SystemDatabase
 
@@ -40,7 +41,7 @@ def config() -> CRAWLOSConfig:
 def sys_db(config: CRAWLOSConfig) -> Generator[SystemDatabase, Any, None]:
     assert config["database_url"] is not None
     sys_db = SystemDatabase(
-        database_url=config["database_url"],
+        system_database_url=f"{config['database_url']}_crawlos_sys",
         engine_kwargs={
             "pool_timeout": 30,
             "max_overflow": 0,

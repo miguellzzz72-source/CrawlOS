@@ -1135,6 +1135,22 @@ def test_configured_pool_default():
     crawlos.destroy()
 
 
+def test_configured_pool_custom_url():
+    CRAWLOS.destroy()
+    config: CRAWLOSConfig = {
+        "name": "test-app",
+        "database_url": f"postgres://postgres:{quote(os.environ.get('PGPASSWORD', 'crawlos'))}@localhost:5432/postgres",
+        "system_database_url": f"postgres://postgres:{quote(os.environ.get('PGPASSWORD', 'crawlos'))}@localhost:5432/crawlostesturl",
+    }
+
+    crawlos = CRAWLOS(config=config)
+    crawlos.launch()
+    assert "postgres" in crawlos._app_db.engine.url
+    assert "crawlostesturl" in crawlos._sys_db.engine.url
+
+    crawlos.destroy()
+
+
 def test_configured_pool_user_provided():
     CRAWLOS.destroy()
     config: CRAWLOSConfig = {
