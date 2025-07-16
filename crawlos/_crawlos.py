@@ -1376,31 +1376,3 @@ class CRAWLOSConfiguredInstance:
     def __init__(self, config_name: str) -> None:
         self.config_name = config_name
         CRAWLOS.register_instance(self)
-
-
-# Apps that import CRAWLOS probably don't exit.  If they do, let's see if
-#   it looks like startup was abandoned or a call was forgotten...
-def _crawlos_exit_hook() -> None:
-    if _crawlos_global_registry is None:
-        # Probably used as or for a support module
-        return
-    if _crawlos_global_instance is None:
-        print("CRAWLOS exiting; functions were registered but CRAWLOS() was not called")
-        crawlos_logger.warning(
-            "CRAWLOS exiting; functions were registered but CRAWLOS() was not called"
-        )
-        return
-    if not _crawlos_global_instance._launched:
-        if _crawlos_global_instance.fastapi is not None:
-            # FastAPI lifespan middleware will call launch/destroy, so we can ignore this.
-            # This is likely to happen during fastapi dev runs, where the reloader loads the module multiple times.
-            return
-        print("CRAWLOS exiting; CRAWLOS exists but launch() was not called")
-        crawlos_logger.warning("CRAWLOS exiting; CRAWLOS exists but launch() was not called")
-        return
-    # If we get here, we're exiting normally
-    _crawlos_global_instance.destroy()
-
-
-# Register the exit hook
-atexit.register(_crawlos_exit_hook)
