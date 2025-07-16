@@ -10,6 +10,7 @@ from crawlos import CRAWLOS, CRAWLOSConfiguredInstance, Queue, SetWorkflowID
 
 # Private API used because this is a test
 from crawlos._context import CRAWLOSContextEnsure, assert_current_crawlos_context
+from crawlos._crawlos_config import CRAWLOSConfig
 from tests.conftest import queue_entries_are_cleaned_up
 
 
@@ -884,3 +885,29 @@ def test_mixed_methods(crawlos: CRAWLOS) -> None:
     status = handle.get_status()
     assert status.class_name == None
     assert status.config_name == None
+
+
+def test_class_step_without_crawlos(crawlos: CRAWLOS, config: CRAWLOSConfig) -> None:
+    CRAWLOS.destroy(destroy_registry=True)
+
+    @CRAWLOS.crawlos_class()
+    class TestClass(CRAWLOSConfiguredInstance):
+        def __init__(self, x: int) -> None:
+            self.x = x
+            super().__init__("test")
+
+        @CRAWLOS.step()
+        def step(self, x: int) -> int:
+            return self.x + x
+
+    input = 5
+    inst = TestClass(input)
+    assert inst.step(input) == input + input
+
+    CRAWLOS(config=config)
+
+    assert inst.step(input) == input + input
+
+    CRAWLOS.launch()
+
+    assert inst.step(input) == input + input
