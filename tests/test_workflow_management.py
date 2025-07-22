@@ -652,7 +652,9 @@ def test_garbage_collection(crawlos: CRAWLOS) -> None:
     def blocked_workflow() -> str:
         txn(0)
         event.wait()
-        return CRAWLOS.workflow_id
+        workflow_id = CRAWLOS.workflow_id
+        assert workflow_id is not None
+        return workflow_id
 
     num_workflows = 10
 
@@ -729,7 +731,9 @@ def test_global_timeout(crawlos: CRAWLOS) -> None:
     def blocked_workflow() -> str:
         while not event.wait(0):
             CRAWLOS.sleep(0.1)
-        return CRAWLOS.workflow_id
+        workflow_id = CRAWLOS.workflow_id
+        assert workflow_id is not None
+        return workflow_id
 
     num_workflows = 10
     handles = [CRAWLOS.start_workflow(blocked_workflow) for _ in range(num_workflows)]

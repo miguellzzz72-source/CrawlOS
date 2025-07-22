@@ -456,7 +456,9 @@ def test_set_get_event(crawlos: CRAWLOS) -> None:
         CRAWLOS.set_event("key", value)
         stepOne()
         CRAWLOS.get_event("fake_id", "fake_value", 0)
-        return CRAWLOS.get_event(CRAWLOS.workflow_id, "key", 1)
+        workflow_id = CRAWLOS.workflow_id
+        assert workflow_id is not None
+        return CRAWLOS.get_event(workflow_id, "key", 1)
 
     @CRAWLOS.step()
     def stepOne() -> None:
@@ -500,7 +502,9 @@ def test_callchild_first_sync(crawlos: CRAWLOS) -> None:
 
     @CRAWLOS.workflow()
     def child_workflow() -> str:
-        return CRAWLOS.workflow_id
+        workflow_id = CRAWLOS.workflow_id
+        assert workflow_id is not None
+        return workflow_id
 
     wfid = str(uuid.uuid4())
     with SetWorkflowID(wfid):
@@ -540,7 +544,9 @@ async def test_callchild_direct_asyncio(crawlos: CRAWLOS) -> None:
 
     @CRAWLOS.workflow()
     async def child_workflow() -> str:
-        return CRAWLOS.workflow_id
+        workflow_id = CRAWLOS.workflow_id
+        assert workflow_id is not None
+        return workflow_id
 
     wfid = str(uuid.uuid4())
     with SetWorkflowID(wfid):
@@ -773,7 +779,9 @@ def test_callchild_middle_async_thread(crawlos: CRAWLOS) -> None:
 
     @CRAWLOS.step()
     def stepOne() -> str:
-        return CRAWLOS.workflow_id
+        workflow_id = CRAWLOS.workflow_id
+        assert workflow_id is not None
+        return workflow_id
 
     @CRAWLOS.step()
     def stepTwo() -> None:
@@ -781,7 +789,9 @@ def test_callchild_middle_async_thread(crawlos: CRAWLOS) -> None:
 
     @CRAWLOS.workflow()
     def child_workflow() -> str:
-        return CRAWLOS.workflow_id
+        workflow_id = CRAWLOS.workflow_id
+        assert workflow_id is not None
+        return workflow_id
 
     wfid = str(uuid.uuid4())
     with SetWorkflowID(wfid):
@@ -821,7 +831,9 @@ async def test_callchild_first_asyncio(crawlos: CRAWLOS) -> None:
 
     @CRAWLOS.step()
     def stepOne() -> str:
-        return CRAWLOS.workflow_id
+        workflow_id = CRAWLOS.workflow_id
+        assert workflow_id is not None
+        return workflow_id
 
     @CRAWLOS.step()
     def stepTwo() -> None:
@@ -829,7 +841,9 @@ async def test_callchild_first_asyncio(crawlos: CRAWLOS) -> None:
 
     @CRAWLOS.workflow()
     async def child_workflow() -> str:
-        return CRAWLOS.workflow_id
+        workflow_id = CRAWLOS.workflow_id
+        assert workflow_id is not None
+        return workflow_id
 
     wfid = str(uuid.uuid4())
     with SetWorkflowID(wfid):
@@ -1045,11 +1059,15 @@ def test_call_as_step_within_step(crawlos: CRAWLOS) -> None:
 
     @CRAWLOS.workflow()
     def getStatusWorkflow() -> str:
-        return getStatus(CRAWLOS.workflow_id)
+        workflow_id = CRAWLOS.workflow_id
+        assert workflow_id is not None
+        return getStatus(workflow_id)
 
     @CRAWLOS.transaction()
     def transactionStatus() -> None:
-        CRAWLOS.get_workflow_status(CRAWLOS.workflow_id)
+        workflow_id = CRAWLOS.workflow_id
+        assert workflow_id is not None
+        CRAWLOS.get_workflow_status(workflow_id)
 
     wfid = str(uuid.uuid4())
     with SetWorkflowID(wfid):

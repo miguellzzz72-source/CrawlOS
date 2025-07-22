@@ -195,7 +195,9 @@ def test_scheduler_oaoo(crawlos: CRAWLOS) -> None:
         nonlocal wf_counter
         wf_counter += 1
         nonlocal workflow_id
-        workflow_id = CRAWLOS.workflow_id
+        wf_id = CRAWLOS.workflow_id
+        assert wf_id is not None
+        workflow_id = wf_id
 
     @CRAWLOS.transaction()
     def test_transaction() -> None:

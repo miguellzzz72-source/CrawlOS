@@ -142,7 +142,6 @@ def test_admin_recovery(config: CRAWLOSConfig) -> None:
 
     @CRAWLOS.workflow()
     def test_workflow(var: str, var2: str) -> str:
-        CRAWLOS.logger.info("WFID: " + CRAWLOS.workflow_id)
         nonlocal wf_counter
         wf_counter += 1
         res = test_step(var2)
@@ -464,7 +463,9 @@ def test_list_workflows(crawlos: CRAWLOS) -> None:
 
     @CRAWLOS.workflow()
     def test_workflow_2(my_time: datetime) -> str:
-        return CRAWLOS.workflow_id + " completed at " + my_time.isoformat()
+        workflow_id = CRAWLOS.workflow_id
+        assert workflow_id is not None
+        return workflow_id + " completed at " + my_time.isoformat()
 
     # Start workflows
     handle_1 = CRAWLOS.start_workflow(test_workflow_1)
@@ -656,7 +657,9 @@ def test_get_workflow_by_id(crawlos: CRAWLOS) -> None:
 
     @CRAWLOS.workflow()
     def test_workflow_2(my_time: datetime) -> str:
-        return CRAWLOS.workflow_id + " completed at " + my_time.isoformat()
+        workflow_id = CRAWLOS.workflow_id
+        assert workflow_id is not None
+        return workflow_id + " completed at " + my_time.isoformat()
 
     # Start workflows
     handle_1 = CRAWLOS.start_workflow(test_workflow_1)
@@ -713,7 +716,9 @@ def test_admin_garbage_collect(crawlos: CRAWLOS) -> None:
 
     @CRAWLOS.workflow()
     def workflow() -> str:
-        return CRAWLOS.workflow_id
+        workflow_id = CRAWLOS.workflow_id
+        assert workflow_id is not None
+        return workflow_id
 
     workflow()
 
