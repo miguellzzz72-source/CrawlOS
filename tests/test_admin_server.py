@@ -20,7 +20,7 @@ from crawlos import (
     WorkflowHandle,
     _workflow_commands,
 )
-from crawlos._error import CRAWLOSWorkflowCancelledError
+from crawlos._error import CRAWLOSAwaitedWorkflowCancelledError
 from crawlos._schemas.system_database import SystemSchema
 from crawlos._sys_db import SystemDatabase, WorkflowStatusString
 from crawlos._utils import INTERNAL_QUEUE_NAME, GlobalParams
@@ -306,7 +306,7 @@ def test_admin_workflow_resume(crawlos: CRAWLOS, sys_db: SystemDatabase) -> None
     )
     assert response.status_code == 204
     event.set()
-    with pytest.raises(CRAWLOSWorkflowCancelledError):
+    with pytest.raises(CRAWLOSAwaitedWorkflowCancelledError):
         handle.get_result()
     info = _workflow_commands.get_workflow(sys_db, wfid)
     assert info is not None
@@ -750,7 +750,7 @@ def test_admin_global_timeout(crawlos: CRAWLOS) -> None:
         timeout=5,
     )
     response.raise_for_status()
-    with pytest.raises(CRAWLOSWorkflowCancelledError):
+    with pytest.raises(CRAWLOSAwaitedWorkflowCancelledError):
         handle.get_result()
 
 

@@ -49,6 +49,7 @@ from ._context import (
     get_local_crawlos_context,
 )
 from ._error import (
+    CRAWLOSAwaitedWorkflowCancelledError,
     CRAWLOSException,
     CRAWLOSMaxStepRetriesExceeded,
     CRAWLOSNonExistentWorkflowError,
@@ -370,7 +371,7 @@ def _get_wf_invoke_func(
             r: R = crawlos._sys_db.await_workflow_result(status["workflow_uuid"])
             return r
         except CRAWLOSWorkflowCancelledError as error:
-            raise
+            raise CRAWLOSAwaitedWorkflowCancelledError(status["workflow_uuid"])
         except Exception as error:
             if not crawlos.debug_mode:
                 crawlos._sys_db.update_workflow_outcome(

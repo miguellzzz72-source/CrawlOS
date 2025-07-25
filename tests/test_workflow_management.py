@@ -9,7 +9,7 @@ import sqlalchemy as sa
 # Public API
 from crawlos import CRAWLOS, Queue, SetWorkflowID
 from crawlos._crawlos import CRAWLOSConfiguredInstance
-from crawlos._error import CRAWLOSWorkflowCancelledError
+from crawlos._error import CRAWLOSAwaitedWorkflowCancelledError
 from crawlos._schemas.application_database import ApplicationSchema
 from crawlos._utils import INTERNAL_QUEUE_NAME, GlobalParams
 from crawlos._workflow_commands import garbage_collect, global_timeout
@@ -52,7 +52,7 @@ def test_cancel_resume(crawlos: CRAWLOS) -> None:
     main_thread_event.wait()
     CRAWLOS.cancel_workflow(wfid)
     workflow_event.set()
-    with pytest.raises(CRAWLOSWorkflowCancelledError):
+    with pytest.raises(CRAWLOSAwaitedWorkflowCancelledError):
         handle.get_result()
     assert steps_completed == 1
 
@@ -103,7 +103,7 @@ def test_cancel_resume_txn(crawlos: CRAWLOS) -> None:
     main_thread_event.wait()
     CRAWLOS.cancel_workflow(wfid)
     workflow_event.set()
-    with pytest.raises(CRAWLOSWorkflowCancelledError):
+    with pytest.raises(CRAWLOSAwaitedWorkflowCancelledError):
         handle.get_result()
     assert txn_completed == 1
 
@@ -746,7 +746,7 @@ def test_global_timeout(crawlos: CRAWLOS) -> None:
 
     # Verify all workflows started before the global timeout are cancelled
     for handle in handles:
-        with pytest.raises(CRAWLOSWorkflowCancelledError):
+        with pytest.raises(CRAWLOSAwaitedWorkflowCancelledError):
             handle.get_result()
     event.set()
     assert final_handle.get_result() is not None

@@ -1,5 +1,4 @@
 import asyncio
-import logging
 import multiprocessing
 import multiprocessing.synchronize
 import os
@@ -27,7 +26,7 @@ from crawlos import (
 )
 from crawlos._context import assert_current_crawlos_context
 from crawlos._crawlos import WorkflowHandleAsync
-from crawlos._error import CRAWLOSAwaitedWorkflowCancelledError, CRAWLOSWorkflowCancelledError
+from crawlos._error import CRAWLOSAwaitedWorkflowCancelledError
 from crawlos._schemas.system_database import SystemSchema
 from crawlos._sys_db import WorkflowStatusString
 from crawlos._utils import GlobalParams
@@ -943,7 +942,7 @@ def test_timeout_queue(crawlos: CRAWLOS) -> None:
 
     with SetWorkflowTimeout(1.0):
         handle = CRAWLOS.start_workflow(blocked_parent_workflow)
-    with pytest.raises(CRAWLOSWorkflowCancelledError):
+    with pytest.raises(CRAWLOSAwaitedWorkflowCancelledError):
         handle.get_result()
     with pytest.raises(CRAWLOSAwaitedWorkflowCancelledError):
         CRAWLOS.retrieve_workflow(child_id).get_result()

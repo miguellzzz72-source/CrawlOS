@@ -18,7 +18,7 @@ from crawlos import (
 from crawlos._context import assert_current_crawlos_context
 from crawlos._crawlos import WorkflowHandle
 from crawlos._crawlos_config import ConfigFile
-from crawlos._error import CRAWLOSException, CRAWLOSWorkflowCancelledError
+from crawlos._error import CRAWLOSAwaitedWorkflowCancelledError, CRAWLOSException
 
 
 @pytest.mark.asyncio
@@ -492,20 +492,20 @@ async def test_workflow_timeout_async(crawlos: CRAWLOS) -> None:
             CRAWLOS.sleep(0.1)
 
     with SetWorkflowTimeout(0.1):
-        with pytest.raises(CRAWLOSWorkflowCancelledError):
+        with pytest.raises(CRAWLOSAwaitedWorkflowCancelledError):
             await blocked_workflow()
         handle = await CRAWLOS.start_workflow_async(blocked_workflow)
-        with pytest.raises(CRAWLOSWorkflowCancelledError):
+        with pytest.raises(CRAWLOSAwaitedWorkflowCancelledError):
             await handle.get_result()
 
     @CRAWLOS.workflow()
     async def parent_workflow_with_timeout() -> None:
         assert assert_current_crawlos_context().workflow_deadline_epoch_ms is None
         with SetWorkflowTimeout(0.1):
-            with pytest.raises(CRAWLOSWorkflowCancelledError):
+            with pytest.raises(CRAWLOSAwaitedWorkflowCancelledError):
                 await blocked_workflow()
             handle = await CRAWLOS.start_workflow_async(blocked_workflow)
-            with pytest.raises(CRAWLOSWorkflowCancelledError):
+            with pytest.raises(CRAWLOSAwaitedWorkflowCancelledError):
                 await handle.get_result()
         assert assert_current_crawlos_context().workflow_deadline_epoch_ms is None
 
@@ -526,7 +526,7 @@ async def test_workflow_timeout_async(crawlos: CRAWLOS) -> None:
     # Verify if a parent called with a timeout calls a blocked child
     # the deadline propagates and the children are also cancelled.
     with SetWorkflowTimeout(1.0):
-        with pytest.raises(CRAWLOSWorkflowCancelledError):
+        with pytest.raises(CRAWLOSAwaitedWorkflowCancelledError):
             await parent_workflow()
 
     with pytest.raises(Exception) as exc_info:

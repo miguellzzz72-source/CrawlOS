@@ -7,7 +7,7 @@ from typing import List
 import pytest
 
 from crawlos import CRAWLOS, Queue, SetWorkflowID
-from crawlos._error import CRAWLOSWorkflowCancelledError
+from crawlos._error import CRAWLOSAwaitedWorkflowCancelledError
 from crawlos._sys_db import StepInfo, WorkflowStatus
 from tests.conftest import queue_entries_are_cleaned_up
 
@@ -46,7 +46,7 @@ async def test_cancel_workflow_async(crawlos: CRAWLOS) -> None:
     await CRAWLOS.cancel_workflow_async(wfid)
     workflow_event.set()
 
-    with pytest.raises(CRAWLOSWorkflowCancelledError):
+    with pytest.raises(CRAWLOSAwaitedWorkflowCancelledError):
         handle.get_result()
     assert steps_completed == 1
 
@@ -85,7 +85,7 @@ async def test_resume_workflow_async(crawlos: CRAWLOS) -> None:
     CRAWLOS.cancel_workflow(wfid)
     workflow_event.set()
 
-    with pytest.raises(CRAWLOSWorkflowCancelledError):
+    with pytest.raises(CRAWLOSAwaitedWorkflowCancelledError):
         handle.get_result()
     assert steps_completed == 1
 
