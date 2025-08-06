@@ -51,35 +51,37 @@ def grant_crawlos_schema_permissions(database_url: str, role_name: str) -> None:
             connection.execution_options(isolation_level="AUTOCOMMIT")
 
             # Grant usage on the crawlos schema
-            sql = f"GRANT USAGE ON SCHEMA crawlos TO {role_name}"
+            sql = f'GRANT USAGE ON SCHEMA crawlos TO "{role_name}"'
             typer.echo(sql)
             connection.execute(sa.text(sql))
 
             # Grant all privileges on all existing tables in crawlos schema (includes views)
-            sql = f"GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA crawlos TO {role_name}"
+            sql = f'GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA crawlos TO "{role_name}"'
             typer.echo(sql)
             connection.execute(sa.text(sql))
 
             # Grant all privileges on all sequences in crawlos schema
-            sql = f"GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA crawlos TO {role_name}"
+            sql = (
+                f'GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA crawlos TO "{role_name}"'
+            )
             typer.echo(sql)
             connection.execute(sa.text(sql))
 
             # Grant execute on all functions and procedures in crawlos schema
-            sql = f"GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA crawlos TO {role_name}"
+            sql = f'GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA crawlos TO "{role_name}"'
             typer.echo(sql)
             connection.execute(sa.text(sql))
 
             # Grant default privileges for future objects in crawlos schema
-            sql = f"ALTER DEFAULT PRIVILEGES IN SCHEMA crawlos GRANT ALL ON TABLES TO {role_name}"
+            sql = f'ALTER DEFAULT PRIVILEGES IN SCHEMA crawlos GRANT ALL ON TABLES TO "{role_name}"'
             typer.echo(sql)
             connection.execute(sa.text(sql))
 
-            sql = f"ALTER DEFAULT PRIVILEGES IN SCHEMA crawlos GRANT ALL ON SEQUENCES TO {role_name}"
+            sql = f'ALTER DEFAULT PRIVILEGES IN SCHEMA crawlos GRANT ALL ON SEQUENCES TO "{role_name}"'
             typer.echo(sql)
             connection.execute(sa.text(sql))
 
-            sql = f"ALTER DEFAULT PRIVILEGES IN SCHEMA crawlos GRANT EXECUTE ON FUNCTIONS TO {role_name}"
+            sql = f'ALTER DEFAULT PRIVILEGES IN SCHEMA crawlos GRANT EXECUTE ON FUNCTIONS TO "{role_name}"'
             typer.echo(sql)
             connection.execute(sa.text(sql))
 
