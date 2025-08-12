@@ -8,12 +8,14 @@ from psycopg.errors import SerializationFailure
 from sqlalchemy.exc import InvalidRequestError, OperationalError
 
 from crawlos import CRAWLOS, Queue, SetWorkflowID
+from crawlos._crawlos_config import CRAWLOSConfig
 from crawlos._error import (
     CRAWLOSAwaitedWorkflowCancelledError,
     CRAWLOSMaxStepRetriesExceeded,
     CRAWLOSNotAuthorizedError,
     CRAWLOSQueueDeduplicatedError,
     CRAWLOSUnexpectedStepError,
+    CRAWLOSWorkflowFunctionNotFoundError,
     MaxRecoveryAttemptsExceededError,
 )
 from crawlos._registrations import DEFAULT_MAX_RECOVERY_ATTEMPTS
@@ -499,3 +501,24 @@ def test_error_serialization() -> None:
     assert output is None
     assert isinstance(exception, str)
     assert "Message: 1, 2" in exception
+
+
+def test_unregistered_workflow(crawlos: CRAWLOS, config: CRAWLOSConfig) -> None:
+
+    @CRAWLOS.workflow()
+    def workflow() -> None:
+        return
+
+    wfid = str(uuid.uuid4())
+    with SetWorkflowID(wfid):
+        workflow()
+
+    crawlos._sys_db.update_workflow_outcome(wfid, "PENDING")
+
+    CRAWLOS.destroy(destroy_registry=True)
+    config["executor_id"] = str(uuid.uuid4())
+    CRAWLOS(config=config)
+    CRAWLOS.launch()
+
+    with pytest.raises(CRAWLOSWorkflowFunctionNotFoundError):
+        CRAWLOS._recover_pending_workflows()

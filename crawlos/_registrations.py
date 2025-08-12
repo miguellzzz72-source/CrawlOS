@@ -13,7 +13,7 @@ def get_crawlos_func_name(f: Any) -> str:
     if hasattr(f, "crawlos_function_name"):
         return str(getattr(f, "crawlos_function_name"))
     raise CRAWLOSWorkflowFunctionNotFoundError(
-        "<NONE>", f"function {f.__name__} is not registered"
+        "<NONE>", f"{f.__name__} is not a registered workflow function"
     )
 
 
