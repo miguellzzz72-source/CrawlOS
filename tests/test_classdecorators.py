@@ -574,7 +574,7 @@ def test_step_recovery(crawlos: CRAWLOS) -> None:
     def call_step() -> None:
         with SetWorkflowID(wfid):
             nonlocal return_value
-            return_value = inst.step(input)
+            return_value = CRAWLOS.start_workflow(inst.step, input).get_result()
 
     thread = threading.Thread(target=call_step)
     thread.start()
