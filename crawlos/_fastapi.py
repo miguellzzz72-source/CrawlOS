@@ -49,7 +49,7 @@ class LifespanMiddleware:
                     if not self.crawlos._launched:
                         self.crawlos._launch()
                 elif message["type"] == "lifespan.shutdown.complete":
-                    self.crawlos._destroy()
+                    self.crawlos.destroy()
                 await send(message)
 
             # Call the original app with our wrapped functions

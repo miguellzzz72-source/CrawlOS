@@ -27,6 +27,7 @@ from crawlos._context import assert_current_crawlos_context, get_local_crawlos_c
 from crawlos._error import (
     CRAWLOSAwaitedWorkflowCancelledError,
     CRAWLOSConflictingRegistrationError,
+    CRAWLOSException,
     CRAWLOSMaxStepRetriesExceeded,
 )
 from crawlos._schemas.system_database import SystemSchema
@@ -1684,3 +1685,36 @@ def test_nested_steps(crawlos: CRAWLOS) -> None:
     steps = CRAWLOS.list_workflow_steps(id)
     assert len(steps) == 1
     assert steps[0]["function_name"] == outer_step.__qualname__
+
+
+def test_destroy(crawlos: CRAWLOS, config: CRAWLOSConfig) -> None:
+
+    @CRAWLOS.workflow()
+    def unblocked_workflow() -> None:
+        return
+
+    blocking_event = threading.Event()
+
+    @CRAWLOS.workflow()
+    def blocked_workflow() -> None:
+        blocking_event.wait()
+
+    unblocked_workflow()
+
+    # Destroy CRAWLOS with no active workflows, verify it is destroyed immediately
+    start = time.time()
+    CRAWLOS.destroy(workflow_completion_timeout_sec=60)
+    assert time.time() - start < 5
+
+    CRAWLOS(config=config)
+    CRAWLOS.launch()
+
+    handle = CRAWLOS.start_workflow(blocked_workflow)
+
+    # Destroy CRAWLOS with an active workflow, verify it waits out the timeout
+    start = time.time()
+    CRAWLOS.destroy(workflow_completion_timeout_sec=3)
+    assert time.time() - start > 3
+    blocking_event.set()
+    with pytest.raises(CRAWLOSException):
+        handle.get_result()
