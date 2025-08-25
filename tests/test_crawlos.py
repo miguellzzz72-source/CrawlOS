@@ -28,7 +28,6 @@ from crawlos._error import (
     CRAWLOSAwaitedWorkflowCancelledError,
     CRAWLOSConflictingRegistrationError,
     CRAWLOSException,
-    CRAWLOSMaxStepRetriesExceeded,
 )
 from crawlos._schemas.system_database import SystemSchema
 from crawlos._sys_db import GetWorkflowsInput
