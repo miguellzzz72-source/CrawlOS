@@ -92,3 +92,36 @@ class CRAWLOSSendRecv:
         msg3 = CRAWLOS.recv(timeout_seconds=10)
         CRAWLOSSendRecv.recv_counter += 1
         return "-".join([str(msg1), str(msg2), str(msg3)])
+
+
+class CRAWLOSTestWrapperMethods:
+    # Test that we can register methods from within the __init__ function of a non-CRAWLOS class
+    # This allows us to give dynamic names to the methods if needed
+
+    def __init__(self, name: str) -> None:
+        self.wf_counter: int = 0
+        self.step_counter: int = 0
+        self.txn_counter: int = 0
+
+        self.name = name
+        assert self.name is not None
+
+        @CRAWLOS.step(name=f"{self.name}_test_step")
+        def wrapped_test_step(var: str) -> str:
+            self.step_counter += 1
+            return var
+
+        @CRAWLOS.transaction(name=f"{self.name}_test_transaction")
+        def wrapped_test_transaction(var2: str) -> str:
+            rows = CRAWLOS.sql_session.execute(sa.text("SELECT 1")).fetchall()
+            self.txn_counter += 1
+            return var2 + str(rows[0][0])
+
+        @CRAWLOS.workflow(name=f"{self.name}_test_workflow")
+        def wrapped_test_workflow(var: str, var2: str) -> str:
+            self.wf_counter += 1
+            res = wrapped_test_transaction(var2)
+            res2 = wrapped_test_step(var)
+            return res + res2
+
+        self.test_workflow = wrapped_test_workflow
