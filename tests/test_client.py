@@ -32,7 +32,9 @@ def run_client_collateral() -> None:
     runpy.run_path(filename)
 
 
-def test_client_no_migrate(crawlos: CRAWLOS, config: CRAWLOSConfig) -> None:
+def test_client_no_migrate(
+    crawlos: CRAWLOS, config: CRAWLOSConfig, skip_with_sqlite: None
+) -> None:
     # Drop the system database
     CRAWLOS.destroy()
     CRAWLOS(config=config)
@@ -176,9 +178,7 @@ def test_client_enqueue_wrong_appver(crawlos: CRAWLOS, client: CRAWLOSClient) ->
     assert wf_status.app_version == options["app_version"]
 
 
-def test_client_enqueue_idempotent(
-    config: CRAWLOSConfig, client: CRAWLOSClient, sys_db: SystemDatabase
-) -> None:
+def test_client_enqueue_idempotent(config: CRAWLOSConfig, client: CRAWLOSClient) -> None:
     CRAWLOS.destroy(destroy_registry=True)
 
     johnDoe: Person = {"first": "John", "last": "Doe", "age": 30}
@@ -193,19 +193,19 @@ def test_client_enqueue_idempotent(
     client.enqueue(options, 42, "test", johnDoe)
     client.enqueue(options, 42, "test", johnDoe)
 
-    wf_status = sys_db.get_workflow_status(wfid)
-    assert wf_status is not None
-    assert wf_status["status"] == "ENQUEUED"
-    assert wf_status["name"] == "enqueue_test"
-    assert wf_status["app_version"] == None
-
-    crawlos = CRAWLOS(config=config)
+    CRAWLOS(config=config)
     CRAWLOS.launch()
     run_client_collateral()
 
     handle: WorkflowHandle[str] = CRAWLOS.retrieve_workflow(wfid)
     result = handle.get_result()
     assert result == '42-test-{"first": "John", "last": "Doe", "age": 30}'
+
+    wf_status = CRAWLOS.retrieve_workflow(handle.get_workflow_id()).get_status()
+    assert wf_status is not None
+    assert wf_status.status == "SUCCESS"
+    assert wf_status.name == "enqueue_test"
+    assert wf_status.app_version == GlobalParams.app_version
 
     CRAWLOS.destroy(destroy_registry=True)
 
@@ -260,7 +260,9 @@ def run_send_worker(wfid: str, topic: Optional[str], app_ver: str) -> None:
     CRAWLOS.logger.info(result.stdout)
 
 
-def test_client_send_idempotent(crawlos: CRAWLOS, client: CRAWLOSClient) -> None:
+def test_client_send_idempotent(
+    crawlos: CRAWLOS, client: CRAWLOSClient, skip_with_sqlite: None
+) -> None:
     run_client_collateral()
 
     now = math.floor(time.time())
@@ -301,7 +303,9 @@ def test_client_send_idempotent(crawlos: CRAWLOS, client: CRAWLOSClient) -> None
     assert result2 == message
 
 
-def test_client_send_failure(crawlos: CRAWLOS, client: CRAWLOSClient) -> None:
+def test_client_send_failure(
+    crawlos: CRAWLOS, client: CRAWLOSClient, skip_with_sqlite: None
+) -> None:
     run_client_collateral()
 
     now = math.floor(time.time())

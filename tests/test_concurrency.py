@@ -8,6 +8,7 @@ from sqlalchemy import text
 
 # Public API
 from crawlos import CRAWLOS, SetWorkflowID
+from tests.conftest import using_sqlite
 
 
 def test_concurrent_workflows(crawlos: CRAWLOS) -> None:
@@ -60,7 +61,9 @@ def test_concurrent_conflict_uuid(crawlos: CRAWLOS) -> None:
         return res
 
     # Need to set isolation level to a lower one, otherwise it gets serialization error instead (we already handle it correctly by automatic retries).
-    @CRAWLOS.transaction(isolation_level="REPEATABLE READ")
+    @CRAWLOS.transaction(
+        isolation_level=("SERIALIZABLE" if using_sqlite() else "REPEATABLE READ")
+    )
     def test_transaction() -> str:
         CRAWLOS.sql_session.execute(text("SELECT 1")).fetchall()
         nonlocal txn_count

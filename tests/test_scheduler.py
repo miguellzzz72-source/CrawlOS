@@ -105,7 +105,7 @@ def test_scheduled_workflow(crawlos: CRAWLOS) -> None:
     assert wf_counter > 2 and wf_counter <= 5
 
 
-def test_appdb_downtime(crawlos: CRAWLOS) -> None:
+def test_appdb_downtime(crawlos: CRAWLOS, skip_with_sqlite: None) -> None:
     wf_counter: int = 0
 
     @CRAWLOS.transaction()
@@ -126,7 +126,7 @@ def test_appdb_downtime(crawlos: CRAWLOS) -> None:
     assert wf_counter > 2
 
 
-def test_sysdb_downtime(crawlos: CRAWLOS) -> None:
+def test_sysdb_downtime(crawlos: CRAWLOS, skip_with_sqlite: None) -> None:
     wf_counter: int = 0
 
     @CRAWLOS.scheduled("* * * * * *")

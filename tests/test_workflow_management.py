@@ -630,7 +630,7 @@ def test_fork_version(
     assert queue_entries_are_cleaned_up(crawlos)
 
 
-def test_garbage_collection(crawlos: CRAWLOS) -> None:
+def test_garbage_collection(crawlos: CRAWLOS, skip_with_sqlite_imprecise_time: None) -> None:
     event = threading.Event()
 
     @CRAWLOS.step()

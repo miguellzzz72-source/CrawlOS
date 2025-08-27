@@ -432,7 +432,7 @@ def run_crawlos_test_in_process(
 ) -> None:
     crawlos_config: CRAWLOSConfig = {
         "name": "test-app",
-        "database_url": f"postgres://postgres:{quote(os.environ.get('PGPASSWORD', 'crawlos'), safe='')}@localhost:5432/crawlostestpy",
+        "database_url": default_config()["database_url"],
         "admin_port": 8001 + i,
     }
     crawlos = CRAWLOS(config=crawlos_config)
@@ -461,7 +461,9 @@ def run_crawlos_test_in_process(
 # Test global concurrency and worker utilization by carefully filling the queue up to 1) the local limit 2) the global limit
 # For the global limit, we fill the queue in 2 steps, ensuring that the 2nd worker is able to cap its local utilization even
 # after having dequeued some tasks already
-def test_worker_concurrency_with_n_crawlos_instances(crawlos: CRAWLOS) -> None:
+def test_worker_concurrency_with_n_crawlos_instances(
+    crawlos: CRAWLOS, skip_with_sqlite: None
+) -> None:
     # Ensure children processes do not share global variables (including CRAWLOS instance) with the parent
     multiprocessing.set_start_method("spawn")
 

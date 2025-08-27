@@ -43,7 +43,7 @@ async def test_async_workflow(crawlos: CRAWLOS) -> None:
         CRAWLOS.logger.info("I'm test_step")
         return var + f"step{step_counter}"
 
-    @CRAWLOS.transaction(isolation_level="REPEATABLE READ")
+    @CRAWLOS.transaction(isolation_level="SERIALIZABLE")
     def test_transaction(var: str) -> str:
         rows = (CRAWLOS.sql_session.execute(sa.text("SELECT 1"))).fetchall()
         nonlocal txn_counter
@@ -101,7 +101,7 @@ async def test_async_step(crawlos: CRAWLOS) -> None:
         CRAWLOS.logger.info("I'm test_step")
         return var + f"step{step_counter}"
 
-    @CRAWLOS.transaction(isolation_level="REPEATABLE READ")
+    @CRAWLOS.transaction(isolation_level="SERIALIZABLE")
     def test_transaction(var: str) -> str:
         rows = (CRAWLOS.sql_session.execute(sa.text("SELECT 1"))).fetchall()
         nonlocal txn_counter

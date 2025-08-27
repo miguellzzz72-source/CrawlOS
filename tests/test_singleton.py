@@ -1,14 +1,9 @@
-import os
-import subprocess
-import sys
 import time
-from os import path
-from urllib.parse import quote
 
 import pytest
 
 # Public API
-from crawlos import CRAWLOS, CRAWLOSConfig, SetWorkflowID, WorkflowHandle
+from crawlos import CRAWLOS, SetWorkflowID, WorkflowHandle
 
 # Private API used because this is a test
 from crawlos._context import CRAWLOSContextEnsure, assert_current_crawlos_context

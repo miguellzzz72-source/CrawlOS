@@ -1,6 +1,7 @@
 import threading
 import time
 import uuid
+from typing import cast
 
 import pytest
 import sqlalchemy as sa
@@ -25,11 +26,12 @@ from crawlos._serialization import (
     serialize_exception,
 )
 from crawlos._sys_db import WorkflowStatusString
+from crawlos._sys_db_postgres import PostgresSystemDatabase
 
 from .conftest import queue_entries_are_cleaned_up
 
 
-def test_transaction_errors(crawlos: CRAWLOS) -> None:
+def test_transaction_errors(crawlos: CRAWLOS, skip_with_sqlite: None) -> None:
     retry_counter: int = 0
 
     @CRAWLOS.transaction()
@@ -115,7 +117,7 @@ def test_invalid_transaction_error(crawlos: CRAWLOS) -> None:
     assert rollback_txn_counter == 1
 
 
-def test_notification_errors(crawlos: CRAWLOS) -> None:
+def test_notification_errors(crawlos: CRAWLOS, skip_with_sqlite: None) -> None:
     @CRAWLOS.workflow()
     def test_send_workflow(dest_uuid: str, topic: str) -> str:
         CRAWLOS.send(dest_uuid, "test1")
@@ -131,13 +133,14 @@ def test_notification_errors(crawlos: CRAWLOS) -> None:
         return "-".join([str(msg1), str(msg2), str(msg3)])
 
     # Crash the notification connection and make sure send/recv works on time.
-    while crawlos._sys_db.notification_conn is None:
+    system_database = cast(PostgresSystemDatabase, crawlos._sys_db)
+    while system_database.notification_conn is None:
         time.sleep(1)
-    crawlos._sys_db.notification_conn.close()
-    assert crawlos._sys_db.notification_conn.closed == 1
+    system_database.notification_conn.close()
+    assert system_database.notification_conn.closed == 1
 
     # Wait for the connection to be re-established
-    while crawlos._sys_db.notification_conn.closed != 0:
+    while system_database.notification_conn.closed != 0:
         time.sleep(1)
 
     dest_uuid = str("sruuid1")

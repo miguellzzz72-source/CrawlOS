@@ -1,16 +1,8 @@
 # Public API
 import os
-from urllib.parse import quote
 
-from crawlos import CRAWLOS, CRAWLOSConfig, Queue, SetWorkflowID
-
-
-def default_config() -> CRAWLOSConfig:
-    return {
-        "name": "test-app",
-        "database_url": f"postgresql://postgres:{quote(os.environ.get('PGPASSWORD', 'crawlos'), safe='')}@localhost:5432/crawlostestpy",
-    }
-
+from crawlos import CRAWLOS, Queue, SetWorkflowID
+from tests.conftest import default_config
 
 q = Queue("testq", concurrency=1, limiter={"limit": 1, "period": 1})
 
@@ -41,7 +33,12 @@ class WF:
 
 
 def main() -> None:
-    CRAWLOS(config=default_config())
+    CRAWLOS(
+        config={
+            "name": "test-app",
+            "database_url": default_config()["database_url"],
+        }
+    )
     CRAWLOS.launch()
     CRAWLOS._recover_pending_workflows()
 
