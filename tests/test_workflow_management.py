@@ -738,8 +738,8 @@ def test_global_timeout(crawlos: CRAWLOS) -> None:
     num_workflows = 10
     handles = [CRAWLOS.start_workflow(blocked_workflow) for _ in range(num_workflows)]
 
-    # Wait one second, start one final workflow, then timeout all workflows started more than one second ago
-    time.sleep(1)
+    # Wait two seconds, start one final workflow, then timeout all workflows started more than one second ago
+    time.sleep(2)
     final_handle = CRAWLOS.start_workflow(blocked_workflow)
     cutoff_epoch_timestamp_ms = int(time.time() * 1000) - 1000
     global_timeout(crawlos, cutoff_epoch_timestamp_ms)
