@@ -1250,11 +1250,42 @@ def test_destroy_semantics(crawlos: CRAWLOS, config: CRAWLOSConfig) -> None:
     var = "test"
     assert test_workflow(var) == var
 
+    # Start the workflow asynchornously
+    wf = crawlos.start_workflow(test_workflow, var)
+    assert wf.get_result() == var
+
     CRAWLOS.destroy()
     CRAWLOS(config=config)
     CRAWLOS.launch()
 
     assert test_workflow(var) == var
+
+    wf = crawlos.start_workflow(test_workflow, var)
+    assert wf.get_result() == var
+
+
+@pytest.mark.asyncio
+async def test_destroy_semantics_async(crawlos: CRAWLOS, config: CRAWLOSConfig) -> None:
+
+    @CRAWLOS.workflow()
+    async def test_workflow(var: str) -> str:
+        return var
+
+    var = "test"
+    assert await test_workflow(var) == var
+
+    # Start the workflow asynchornously
+    wf = await crawlos.start_workflow_async(test_workflow, var)
+    assert await wf.get_result() == var
+
+    CRAWLOS.destroy()
+    CRAWLOS(config=config)
+    CRAWLOS.launch()
+
+    assert await test_workflow(var) == var
+
+    wf = await crawlos.start_workflow_async(test_workflow, var)
+    assert await wf.get_result() == var
 
 
 def test_double_decoration(crawlos: CRAWLOS) -> None:

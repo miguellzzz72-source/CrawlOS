@@ -19,8 +19,6 @@ from typing import (
     cast,
 )
 
-import psycopg
-
 from crawlos._outcome import Immediate, NoResult, Outcome, Pending
 from crawlos._utils import GlobalParams, retriable_postgres_exception
 
@@ -831,10 +829,10 @@ def workflow_wrapper(
             return r
 
         outcome = (
-            wfOutcome.wrap(init_wf)
+            wfOutcome.wrap(init_wf, crawlos=crawlos)
             .also(CRAWLOSAssumeRole(rr))
             .also(enterWorkflowCtxMgr(attributes))
-            .then(record_get_result)
+            .then(record_get_result, crawlos=crawlos)
         )
         return outcome()  # type: ignore
 
@@ -1146,7 +1144,7 @@ def decorate_step(
 
             outcome = (
                 stepOutcome.then(record_step_result)
-                .intercept(check_existing_result)
+                .intercept(check_existing_result, crawlos=crawlos)
                 .also(EnterCRAWLOSStep(attributes))
             )
             return outcome()
