@@ -828,18 +828,18 @@ async def test_callchild_first_asyncio(crawlos: CRAWLOS) -> None:
     async def parentWorkflow() -> str:
         handle = await crawlos.start_workflow_async(child_workflow)
         child_id = await handle.get_result()
-        stepOne()
-        stepTwo()
+        await stepOne()
+        await stepTwo()
         return child_id
 
     @CRAWLOS.step()
-    def stepOne() -> str:
+    async def stepOne() -> str:
         workflow_id = CRAWLOS.workflow_id
         assert workflow_id is not None
         return workflow_id
 
     @CRAWLOS.step()
-    def stepTwo() -> None:
+    async def stepTwo() -> None:
         return
 
     @CRAWLOS.workflow()
