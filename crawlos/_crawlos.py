@@ -32,12 +32,14 @@ from opentelemetry.trace import Span
 from rich import print
 
 from crawlos._conductor.conductor import ConductorWebsocket
+from crawlos._debouncer import debouncer_workflow
 from crawlos._sys_db import SystemDatabase, WorkflowStatus
 from crawlos._utils import INTERNAL_QUEUE_NAME, GlobalParams
 from crawlos._workflow_commands import fork_workflow, list_queued_workflows, list_workflows
 
 from ._classproperty import classproperty
 from ._core import (
+    DEBOUNCER_WORKFLOW_NAME,
     TEMP_SEND_WF_NAME,
     WorkflowHandleAsyncPolling,
     WorkflowHandlePolling,
@@ -390,11 +392,12 @@ class CRAWLOS:
         ) -> None:
             self.send(destination_id, message, topic)
 
-        temp_send_wf = workflow_wrapper(self._registry, send_temp_workflow)
-        set_crawlos_func_name(send_temp_workflow, TEMP_SEND_WF_NAME)
-        set_crawlos_func_name(temp_send_wf, TEMP_SEND_WF_NAME)
-        set_temp_workflow_type(send_temp_workflow, "send")
-        self._registry.register_wf_function(TEMP_SEND_WF_NAME, temp_send_wf, "send")
+        decorate_workflow(self._registry, TEMP_SEND_WF_NAME, None)(send_temp_workflow)
+
+        # Register the debouncer workflow
+        decorate_workflow(self._registry, DEBOUNCER_WORKFLOW_NAME, None)(
+            debouncer_workflow
+        )
 
         for handler in crawlos_logger.handlers:
             handler.flush()

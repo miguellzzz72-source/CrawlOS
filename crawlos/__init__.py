@@ -9,6 +9,7 @@ from ._context import (
 )
 from ._crawlos import CRAWLOS, CRAWLOSConfiguredInstance, WorkflowHandle, WorkflowHandleAsync
 from ._crawlos_config import CRAWLOSConfig
+from ._debouncer import Debouncer, DebouncerClient
 from ._kafka_message import KafkaMessage
 from ._queue import Queue
 from ._sys_db import GetWorkflowsInput, WorkflowStatus, WorkflowStatusString
@@ -32,4 +33,6 @@ __all__ = [
     "WorkflowStatusString",
     "error",
     "Queue",
+    "Debouncer",
+    "DebouncerClient",
 ]
