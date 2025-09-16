@@ -5,11 +5,7 @@ import psycopg
 import sqlalchemy as sa
 from sqlalchemy.exc import DBAPIError
 
-from crawlos._migration import (
-    ensure_crawlos_schema,
-    run_alembic_migrations,
-    run_crawlos_migrations,
-)
+from crawlos._migration import ensure_crawlos_schema, run_crawlos_migrations
 from crawlos._schemas.system_database import SystemSchema
 
 from ._logger import crawlos_logger
@@ -66,10 +62,7 @@ class PostgresSystemDatabase(SystemDatabase):
                 conn.execute(sa.text(f"CREATE DATABASE {sysdb_name}"))
         engine.dispose()
 
-        using_crawlos_migrations = ensure_crawlos_schema(self.engine)
-        if not using_crawlos_migrations:
-            # Complete the Alembic migrations, create the crawlos_migrations table
-            run_alembic_migrations(self.engine)
+        ensure_crawlos_schema(self.engine)
         run_crawlos_migrations(self.engine)
 
     def _cleanup_connections(self) -> None:

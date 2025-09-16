@@ -83,6 +83,10 @@ def setup_fastapi_middleware(app: FastAPI, crawlos: CRAWLOS) -> None:
                     response = await call_next(request)
             else:
                 response = await call_next(request)
-            if hasattr(response, "status_code"):
+            if (
+                crawlos._config["telemetry"]
+                and not crawlos._config["telemetry"]["disable_otlp"]
+                and hasattr(response, "status_code")
+            ):
                 CRAWLOS.span.set_attribute("responseCode", response.status_code)
         return response

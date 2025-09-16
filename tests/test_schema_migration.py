@@ -7,12 +7,11 @@ import sqlalchemy as sa
 
 # Public API
 from crawlos import CRAWLOS, CRAWLOSConfig
-from crawlos._migration import crawlos_migrations, run_alembic_migrations, sqlite_migrations
+from crawlos._migration import crawlos_migrations, sqlite_migrations
 
 # Private API because this is a unit test
 from crawlos._schemas.system_database import SystemSchema
 from crawlos._sys_db import SystemDatabase
-from crawlos._sys_db_postgres import PostgresSystemDatabase
 
 
 def test_systemdb_migration(crawlos: CRAWLOS, skip_with_sqlite: None) -> None:
@@ -41,59 +40,6 @@ def test_systemdb_migration(crawlos: CRAWLOS, skip_with_sqlite: None) -> None:
         migrations_rows = migrations_result.fetchall()
         assert len(migrations_rows) == 1
         assert migrations_rows[0][0] == len(crawlos_migrations)
-
-
-def test_alembic_migrations_compatibility(
-    config: CRAWLOSConfig, db_engine: sa.Engine, skip_with_sqlite: None
-) -> None:
-    system_database_url = config["system_database_url"]
-    assert system_database_url
-    sysdb_name = sa.make_url(system_database_url).database
-
-    # Drop and recreate the system database
-    with db_engine.connect() as connection:
-        connection.execution_options(isolation_level="AUTOCOMMIT")
-        connection.execute(
-            sa.text(f'DROP DATABASE IF EXISTS "{sysdb_name}" WITH (FORCE)')
-        )
-        connection.execute(sa.text(f'CREATE DATABASE "{sysdb_name}"'))
-
-    sys_db = PostgresSystemDatabase(
-        system_database_url=system_database_url, engine_kwargs={}
-    )
-    # Run the deprecated Alembic migrations
-    run_alembic_migrations(sys_db.engine)
-    # Then, run the new migrations to verify they work from a system database
-    # that started in Alembic.
-    crawlos = CRAWLOS(config=config)
-    CRAWLOS.launch()
-    # Make sure all tables exist
-    with crawlos._sys_db.engine.connect() as connection:
-        sql = SystemSchema.workflow_status.select()
-        result = connection.execute(sql)
-        assert result.fetchall() == []
-
-        sql = SystemSchema.operation_outputs.select()
-        result = connection.execute(sql)
-        assert result.fetchall() == []
-
-        sql = SystemSchema.workflow_events.select()
-        result = connection.execute(sql)
-        assert result.fetchall() == []
-
-        sql = SystemSchema.notifications.select()
-        result = connection.execute(sql)
-        assert result.fetchall() == []
-
-        # Check crawlos_migrations table exists, has one row, and has the right version
-        migrations_result = connection.execute(
-            sa.text("SELECT version FROM crawlos.crawlos_migrations")
-        )
-        migrations_rows = migrations_result.fetchall()
-        assert len(migrations_rows) == 1
-        assert migrations_rows[0][0] == len(crawlos_migrations)
-
-    assert CRAWLOS.list_workflows() == []
 
 
 def test_custom_sysdb_name_migration(

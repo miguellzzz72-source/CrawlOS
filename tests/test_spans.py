@@ -353,7 +353,7 @@ def test_wf_fastapi(crawlos_fastapi: Tuple[CRAWLOS, FastAPI]) -> None:
 def test_disable_otlp_no_spans(config: CRAWLOSConfig) -> None:
     CRAWLOS.destroy(destroy_registry=True)
     config["otlp_attributes"] = {"foo": "bar"}
-    config["disable_otlp"] = True
+    config["enable_otlp"] = False
     CRAWLOS(config=config)
     CRAWLOS.launch()
 
