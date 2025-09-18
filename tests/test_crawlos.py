@@ -24,6 +24,7 @@ from crawlos import (
 )
 
 # Private API because this is a test
+from crawlos._client import CRAWLOSClient
 from crawlos._context import assert_current_crawlos_context, get_local_crawlos_context
 from crawlos._error import (
     CRAWLOSAwaitedWorkflowCancelledError,
@@ -1730,3 +1731,47 @@ def test_destroy(crawlos: CRAWLOS, config: CRAWLOSConfig) -> None:
     blocking_event.set()
     with pytest.raises(CRAWLOSException):
         handle.get_result()
+
+
+def test_without_appdb(config: CRAWLOSConfig, cleanup_test_databases: None) -> None:
+    CRAWLOS.destroy(destroy_registry=True)
+    config["application_database_url"] = None
+    crawlos = CRAWLOS(config=config)
+    CRAWLOS.launch()
+    assert crawlos._app_db is None
+
+    @CRAWLOS.step()
+    def step() -> None:
+        return
+
+    @CRAWLOS.workflow()
+    def workflow() -> str:
+        step()
+        step()
+        step()
+        assert CRAWLOS.workflow_id
+        return CRAWLOS.workflow_id
+
+    wfid = workflow()
+    assert wfid
+    steps = CRAWLOS.list_workflow_steps(wfid)
+    assert len(steps) == 3
+    for s in steps:
+        assert s["function_name"] == step.__qualname__
+    forked_handle = CRAWLOS.fork_workflow(wfid, start_step=1)
+    assert forked_handle.get_result() == forked_handle.workflow_id
+
+    @CRAWLOS.transaction()
+    def transaction() -> None:
+        return
+
+    with pytest.raises(AssertionError):
+        transaction()
+
+    CRAWLOS.destroy(destroy_registry=True)
+
+    client = CRAWLOSClient(system_database_url=config["system_database_url"])
+    steps = client.list_workflow_steps(wfid)
+    assert len(steps) == 3
+    for s in steps:
+        assert s["function_name"] == step.__qualname__

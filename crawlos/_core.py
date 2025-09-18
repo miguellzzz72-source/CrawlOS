@@ -896,7 +896,9 @@ def decorate_transaction(
                 raise CRAWLOSWorkflowCancelledError(
                     f"Workflow {ctx.workflow_id} is cancelled. Aborting transaction {transaction_name}."
                 )
-
+            assert (
+                crawlos._app_db
+            ), "Transactions can only be used if CRAWLOS is configured with an application_database_url"
             with crawlos._app_db.sessionmaker() as session:
                 attributes: TracedAttributes = {
                     "name": transaction_name,
