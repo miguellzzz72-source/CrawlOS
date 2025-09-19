@@ -7,7 +7,7 @@ import os
 import threading
 import time
 import uuid
-from typing import Optional
+from typing import Any, Optional
 
 import pytest
 import sqlalchemy as sa
@@ -1775,3 +1775,55 @@ def test_without_appdb(config: CRAWLOSConfig, cleanup_test_databases: None) -> N
     assert len(steps) == 3
     for s in steps:
         assert s["function_name"] == step.__qualname__
+
+
+def test_custom_schema(
+    config: CRAWLOSConfig, cleanup_test_databases: None, skip_with_sqlite: None
+) -> None:
+    CRAWLOS.destroy(destroy_registry=True)
+    config["crawlos_system_schema"] = "F8nny_sCHem@-n@m3"
+    crawlos = CRAWLOS(config=config)
+    CRAWLOS.launch()
+    with crawlos._sys_db.engine.connect() as connection:
+        # Check that the 'crawlos' schema does not exist
+        result = connection.execute(
+            sa.text(
+                "SELECT schema_name FROM information_schema.schemata WHERE schema_name = 'crawlos'"
+            )
+        )
+        rows = result.fetchall()
+        assert len(rows) == 0
+
+    key = "key"
+    val = "val"
+
+    @CRAWLOS.transaction()
+    def transaction() -> None:
+        return
+
+    @CRAWLOS.workflow()
+    def recv_workflow() -> Any:
+        transaction()
+        CRAWLOS.set_event(key, val)
+        return CRAWLOS.recv()
+
+    handle = CRAWLOS.start_workflow(recv_workflow)
+    assert CRAWLOS.get_event(handle.workflow_id, key) == val
+    CRAWLOS.send(handle.workflow_id, val)
+    assert handle.get_result() == val
+    assert len(CRAWLOS.list_workflows()) == 2
+    steps = CRAWLOS.list_workflow_steps(handle.workflow_id)
+    assert len(steps) == 4
+    assert "transaction" in steps[0]["function_name"]
+    CRAWLOS.destroy(destroy_registry=True)
+
+    # Test custom schema with client
+    client = CRAWLOSClient(
+        system_database_url=config["system_database_url"],
+        application_database_url=config["application_database_url"],
+        crawlos_system_schema=config["crawlos_system_schema"],
+    )
+    assert len(client.list_workflows()) == 2
+    steps = client.list_workflow_steps(handle.workflow_id)
+    assert len(steps) == 4
+    assert "transaction" in steps[0]["function_name"]

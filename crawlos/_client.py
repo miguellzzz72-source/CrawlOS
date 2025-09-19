@@ -123,6 +123,7 @@ class CRAWLOSClient:
         *,
         system_database_url: Optional[str] = None,
         application_database_url: Optional[str] = None,
+        crawlos_system_schema: Optional[str] = "crawlos",
         system_database: Optional[str] = None,  # DEPRECATED
     ):
         application_database_url = (
@@ -146,6 +147,7 @@ class CRAWLOSClient:
                 "max_overflow": 0,
                 "pool_size": 2,
             },
+            schema=crawlos_system_schema,
         )
         self._sys_db.check_connection()
         if application_database_url:
@@ -156,6 +158,7 @@ class CRAWLOSClient:
                     "max_overflow": 0,
                     "pool_size": 2,
                 },
+                schema=crawlos_system_schema,
             )
 
     def destroy(self) -> None:

@@ -5,7 +5,7 @@ import sqlalchemy as sa
 from ._logger import crawlos_logger
 
 
-def ensure_crawlos_schema(engine: sa.Engine) -> None:
+def ensure_crawlos_schema(engine: sa.Engine, schema: str) -> None:
     """
     True if using CRAWLOS migrations (CRAWLOS schema and migrations table already exist or were created)
     False if using Alembic migrations (CRAWLOS schema exists, but crawlos_migrations table doesn't)
@@ -14,41 +14,46 @@ def ensure_crawlos_schema(engine: sa.Engine) -> None:
         # Check if crawlos schema exists
         schema_result = conn.execute(
             sa.text(
-                "SELECT schema_name FROM information_schema.schemata WHERE schema_name = 'crawlos'"
-            )
+                "SELECT schema_name FROM information_schema.schemata WHERE schema_name = :schema"
+            ),
+            {"schema": schema},
         )
         schema_exists = schema_result.fetchone() is not None
 
         # Create schema if it doesn't exist
         if not schema_exists:
-            conn.execute(sa.text("CREATE SCHEMA crawlos"))
+            conn.execute(sa.text(f'CREATE SCHEMA "{schema}"'))
 
         # Check if crawlos_migrations table exists
         table_result = conn.execute(
             sa.text(
-                "SELECT table_name FROM information_schema.tables WHERE table_schema = 'crawlos' AND table_name = 'crawlos_migrations'"
-            )
+                "SELECT table_name FROM information_schema.tables WHERE table_schema = :schema AND table_name = 'crawlos_migrations'"
+            ),
+            {"schema": schema},
         )
         table_exists = table_result.fetchone() is not None
 
         if not table_exists:
             conn.execute(
                 sa.text(
-                    "CREATE TABLE crawlos.crawlos_migrations (version BIGINT NOT NULL PRIMARY KEY)"
+                    f'CREATE TABLE "{schema}".crawlos_migrations (version BIGINT NOT NULL PRIMARY KEY)'
                 )
             )
 
 
-def run_crawlos_migrations(engine: sa.Engine) -> None:
+def run_crawlos_migrations(engine: sa.Engine, schema: str) -> None:
     """Run CRAWLOS-managed migrations by executing each SQL command in crawlos_migrations."""
     with engine.begin() as conn:
         # Get current migration version
-        result = conn.execute(sa.text("SELECT version FROM crawlos.crawlos_migrations"))
+        result = conn.execute(
+            sa.text(f'SELECT version FROM "{schema}".crawlos_migrations')
+        )
         current_version = result.fetchone()
         last_applied = current_version[0] if current_version else 0
 
         # Apply migrations starting from the next version
-        for i, migration_sql in enumerate(crawlos_migrations, 1):
+        migrations = get_crawlos_migrations(schema)
+        for i, migration_sql in enumerate(migrations, 1):
             if i <= last_applied:
                 continue
 
@@ -60,23 +65,26 @@ def run_crawlos_migrations(engine: sa.Engine) -> None:
             if last_applied == 0:
                 conn.execute(
                     sa.text(
-                        "INSERT INTO crawlos.crawlos_migrations (version) VALUES (:version)"
+                        f'INSERT INTO "{schema}".crawlos_migrations (version) VALUES (:version)'
                     ),
                     {"version": i},
                 )
             else:
                 conn.execute(
-                    sa.text("UPDATE crawlos.crawlos_migrations SET version = :version"),
+                    sa.text(
+                        f'UPDATE "{schema}".crawlos_migrations SET version = :version'
+                    ),
                     {"version": i},
                 )
             last_applied = i
 
 
-crawlos_migration_one = """
+def get_crawlos_migration_one(schema: str) -> str:
+    return f"""
 -- Enable uuid extension for generating UUIDs
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
-CREATE TABLE crawlos.workflow_status (
+CREATE TABLE \"{schema}\".workflow_status (
     workflow_uuid TEXT PRIMARY KEY,
     status TEXT,
     name TEXT,
@@ -103,15 +111,15 @@ CREATE TABLE crawlos.workflow_status (
     priority INTEGER NOT NULL DEFAULT 0
 );
 
-CREATE INDEX workflow_status_created_at_index ON crawlos.workflow_status (created_at);
-CREATE INDEX workflow_status_executor_id_index ON crawlos.workflow_status (executor_id);
-CREATE INDEX workflow_status_status_index ON crawlos.workflow_status (status);
+CREATE INDEX workflow_status_created_at_index ON \"{schema}\".workflow_status (created_at);
+CREATE INDEX workflow_status_executor_id_index ON \"{schema}\".workflow_status (executor_id);
+CREATE INDEX workflow_status_status_index ON \"{schema}\".workflow_status (status);
 
-ALTER TABLE crawlos.workflow_status 
+ALTER TABLE \"{schema}\".workflow_status 
 ADD CONSTRAINT uq_workflow_status_queue_name_dedup_id 
 UNIQUE (queue_name, deduplication_id);
 
-CREATE TABLE crawlos.operation_outputs (
+CREATE TABLE \"{schema}\".operation_outputs (
     workflow_uuid TEXT NOT NULL,
     function_id INTEGER NOT NULL,
     function_name TEXT NOT NULL DEFAULT '',
@@ -119,23 +127,23 @@ CREATE TABLE crawlos.operation_outputs (
     error TEXT,
     child_workflow_id TEXT,
     PRIMARY KEY (workflow_uuid, function_id),
-    FOREIGN KEY (workflow_uuid) REFERENCES crawlos.workflow_status(workflow_uuid) 
+    FOREIGN KEY (workflow_uuid) REFERENCES \"{schema}\".workflow_status(workflow_uuid) 
         ON UPDATE CASCADE ON DELETE CASCADE
 );
 
-CREATE TABLE crawlos.notifications (
+CREATE TABLE \"{schema}\".notifications (
     destination_uuid TEXT NOT NULL,
     topic TEXT,
     message TEXT NOT NULL,
     created_at_epoch_ms BIGINT NOT NULL DEFAULT (EXTRACT(epoch FROM now()) * 1000::numeric)::bigint,
     message_uuid TEXT NOT NULL DEFAULT gen_random_uuid(), -- Built-in function
-    FOREIGN KEY (destination_uuid) REFERENCES crawlos.workflow_status(workflow_uuid) 
+    FOREIGN KEY (destination_uuid) REFERENCES \"{schema}\".workflow_status(workflow_uuid) 
         ON UPDATE CASCADE ON DELETE CASCADE
 );
-CREATE INDEX idx_workflow_topic ON crawlos.notifications (destination_uuid, topic);
+CREATE INDEX idx_workflow_topic ON \"{schema}\".notifications (destination_uuid, topic);
 
 -- Create notification function
-CREATE OR REPLACE FUNCTION crawlos.notifications_function() RETURNS TRIGGER AS $$
+CREATE OR REPLACE FUNCTION \"{schema}\".notifications_function() RETURNS TRIGGER AS $$
 DECLARE
     payload text := NEW.destination_uuid || '::' || NEW.topic;
 BEGIN
@@ -146,20 +154,20 @@ $$ LANGUAGE plpgsql;
 
 -- Create notification trigger
 CREATE TRIGGER crawlos_notifications_trigger
-AFTER INSERT ON crawlos.notifications
-FOR EACH ROW EXECUTE FUNCTION crawlos.notifications_function();
+AFTER INSERT ON \"{schema}\".notifications
+FOR EACH ROW EXECUTE FUNCTION \"{schema}\".notifications_function();
 
-CREATE TABLE crawlos.workflow_events (
+CREATE TABLE \"{schema}\".workflow_events (
     workflow_uuid TEXT NOT NULL,
     key TEXT NOT NULL,
     value TEXT NOT NULL,
     PRIMARY KEY (workflow_uuid, key),
-    FOREIGN KEY (workflow_uuid) REFERENCES crawlos.workflow_status(workflow_uuid) 
+    FOREIGN KEY (workflow_uuid) REFERENCES \"{schema}\".workflow_status(workflow_uuid) 
         ON UPDATE CASCADE ON DELETE CASCADE
 );
 
 -- Create events function
-CREATE OR REPLACE FUNCTION crawlos.workflow_events_function() RETURNS TRIGGER AS $$
+CREATE OR REPLACE FUNCTION \"{schema}\".workflow_events_function() RETURNS TRIGGER AS $$
 DECLARE
     payload text := NEW.workflow_uuid || '::' || NEW.key;
 BEGIN
@@ -170,20 +178,20 @@ $$ LANGUAGE plpgsql;
 
 -- Create events trigger
 CREATE TRIGGER crawlos_workflow_events_trigger
-AFTER INSERT ON crawlos.workflow_events
-FOR EACH ROW EXECUTE FUNCTION crawlos.workflow_events_function();
+AFTER INSERT ON \"{schema}\".workflow_events
+FOR EACH ROW EXECUTE FUNCTION \"{schema}\".workflow_events_function();
 
-CREATE TABLE crawlos.streams (
+CREATE TABLE \"{schema}\".streams (
     workflow_uuid TEXT NOT NULL,
     key TEXT NOT NULL,
     value TEXT NOT NULL,
     "offset" INTEGER NOT NULL,
     PRIMARY KEY (workflow_uuid, key, "offset"),
-    FOREIGN KEY (workflow_uuid) REFERENCES crawlos.workflow_status(workflow_uuid) 
+    FOREIGN KEY (workflow_uuid) REFERENCES \"{schema}\".workflow_status(workflow_uuid) 
         ON UPDATE CASCADE ON DELETE CASCADE
 );
 
-CREATE TABLE crawlos.event_dispatch_kv (
+CREATE TABLE \"{schema}\".event_dispatch_kv (
     service_name TEXT NOT NULL,
     workflow_fn_name TEXT NOT NULL,
     key TEXT NOT NULL,
@@ -193,6 +201,10 @@ CREATE TABLE crawlos.event_dispatch_kv (
     PRIMARY KEY (service_name, workflow_fn_name, key)
 );
 """
+
+
+def get_crawlos_migrations(schema: str) -> list[str]:
+    return [get_crawlos_migration_one(schema)]
 
 
 def get_sqlite_timestamp_expr() -> str:
@@ -281,5 +293,4 @@ CREATE TABLE streams (
 );
 """
 
-crawlos_migrations = [crawlos_migration_one]
 sqlite_migrations = [sqlite_migration_one]

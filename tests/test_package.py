@@ -203,6 +203,7 @@ def test_workflow_commands(config: CRAWLOSConfig) -> None:
             ["crawlos", "reset", "-y", "--sys-db-url", db_url], cwd=temp_path
         )
 
+        schema = "crawlos"
         # Get some workflows enqueued on the toolbox, then kill the toolbox
         process = subprocess.Popen(["python3", "main.py"], cwd=temp_path, env=env)
         try:
@@ -228,20 +229,40 @@ def test_workflow_commands(config: CRAWLOSConfig) -> None:
 
         # Verify the output is valid JSON
         output = subprocess.check_output(
-            ["crawlos", "workflow", "list", "--sys-db-url", db_url], cwd=temp_path
+            ["crawlos", "workflow", "list", "--sys-db-url", db_url, "--schema", schema],
+            cwd=temp_path,
         )
         data = json.loads(output)
         assert isinstance(data, list) and len(data) == 10
 
         # Verify the output is valid JSON
         output = subprocess.check_output(
-            ["crawlos", "workflow", "queue", "list", "--sys-db-url", db_url], cwd=temp_path
+            [
+                "crawlos",
+                "workflow",
+                "queue",
+                "list",
+                "--sys-db-url",
+                db_url,
+                "--schema",
+                schema,
+            ],
+            cwd=temp_path,
         )
         workflows = json.loads(output)
         assert isinstance(workflows, list) and len(workflows) == 10
         for wf in workflows:
             output = subprocess.check_output(
-                ["crawlos", "workflow", "get", wf["workflow_id"], "--sys-db-url", db_url],
+                [
+                    "crawlos",
+                    "workflow",
+                    "get",
+                    wf["workflow_id"],
+                    "--sys-db-url",
+                    db_url,
+                    "--schema",
+                    schema,
+                ],
                 cwd=temp_path,
             )
             get_wf_data = json.loads(output)
@@ -251,7 +272,17 @@ def test_workflow_commands(config: CRAWLOSConfig) -> None:
         # workflow ID is a preffix to each step ID
         wf_id = "-".join(workflows[0]["workflow_id"].split("-")[:-1])
         get_steps_output = subprocess.check_output(
-            ["crawlos", "workflow", "steps", wf_id, "--sys-db-url", db_url], cwd=temp_path
+            [
+                "crawlos",
+                "workflow",
+                "steps",
+                wf_id,
+                "--sys-db-url",
+                db_url,
+                "--schema",
+                schema,
+            ],
+            cwd=temp_path,
         )
         get_steps_data = json.loads(get_steps_output)
         assert isinstance(get_steps_data, list)
@@ -261,10 +292,14 @@ def test_workflow_commands(config: CRAWLOSConfig) -> None:
 
         # cancel the workflow and check the status is CANCELLED
         subprocess.check_output(
-            ["crawlos", "workflow", "cancel", wf_id], cwd=temp_path, env=env
+            ["crawlos", "workflow", "cancel", wf_id, "--schema", schema],
+            cwd=temp_path,
+            env=env,
         )
         output = subprocess.check_output(
-            ["crawlos", "workflow", "get", wf_id], cwd=temp_path, env=env
+            ["crawlos", "workflow", "get", wf_id, "--schema", schema],
+            cwd=temp_path,
+            env=env,
         )
         get_wf_data = json.loads(output)
         assert isinstance(get_wf_data, dict)
@@ -272,10 +307,14 @@ def test_workflow_commands(config: CRAWLOSConfig) -> None:
 
         # resume the workflow and check the status is ENQUEUED
         subprocess.check_output(
-            ["crawlos", "workflow", "resume", wf_id], cwd=temp_path, env=env
+            ["crawlos", "workflow", "resume", wf_id, "--schema", schema],
+            cwd=temp_path,
+            env=env,
         )
         output = subprocess.check_output(
-            ["crawlos", "workflow", "get", wf_id], cwd=temp_path, env=env
+            ["crawlos", "workflow", "get", wf_id, "--schema", schema],
+            cwd=temp_path,
+            env=env,
         )
         get_wf_data = json.loads(output)
         assert isinstance(get_wf_data, dict)
@@ -283,7 +322,9 @@ def test_workflow_commands(config: CRAWLOSConfig) -> None:
 
         # restart the workflow and check it has a new ID and its status is ENQUEUED
         output = subprocess.check_output(
-            ["crawlos", "workflow", "restart", wf_id], cwd=temp_path, env=env
+            ["crawlos", "workflow", "restart", wf_id, "--schema", schema],
+            cwd=temp_path,
+            env=env,
         )
         restart_wf_data = json.loads(output)
         assert isinstance(restart_wf_data, dict)
@@ -292,7 +333,7 @@ def test_workflow_commands(config: CRAWLOSConfig) -> None:
 
         # fork the workflow at step 5 and check it has a new ID and its status is ENQUEUED
         output = subprocess.check_output(
-            ["crawlos", "workflow", "fork", wf_id, "--step", "5"],
+            ["crawlos", "workflow", "fork", wf_id, "--step", "5", "--schema", schema],
             cwd=temp_path,
             env=env,
         )
