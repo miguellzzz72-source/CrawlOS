@@ -124,7 +124,6 @@ class CRAWLOSClient:
         system_database_url: Optional[str] = None,
         application_database_url: Optional[str] = None,
         crawlos_system_schema: Optional[str] = "crawlos",
-        system_database: Optional[str] = None,  # DEPRECATED
     ):
         application_database_url = (
             database_url if database_url else application_database_url
@@ -133,7 +132,6 @@ class CRAWLOSClient:
             {
                 "system_database_url": system_database_url,
                 "database_url": application_database_url,
-                "database": {"sys_db_name": system_database},
             }
         )
         assert is_valid_database_url(system_database_url)
