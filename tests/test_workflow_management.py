@@ -1,14 +1,11 @@
 import threading
 import time
 import uuid
-from typing import Callable
 
 import pytest
 import sqlalchemy as sa
 
-# Public API
 from crawlos import CRAWLOS, Queue, SetWorkflowID
-from crawlos._crawlos import CRAWLOSConfiguredInstance
 from crawlos._error import CRAWLOSAwaitedWorkflowCancelledError
 from crawlos._schemas.application_database import ApplicationSchema
 from crawlos._utils import INTERNAL_QUEUE_NAME, GlobalParams
@@ -58,7 +55,7 @@ def test_cancel_resume(crawlos: CRAWLOS) -> None:
 
     # Resume the workflow. Verify it completes successfully.
     handle = CRAWLOS.resume_workflow(wfid)
-    assert handle.get_status().app_version == GlobalParams.app_version
+    assert handle.get_status().app_version == CRAWLOS.application_version
     assert handle.get_status().queue_name == INTERNAL_QUEUE_NAME
     assert handle.get_result() == input
     assert steps_completed == 2
@@ -231,7 +228,7 @@ def test_fork_steps(
     with SetWorkflowID(fork_id):
         forked_handle = CRAWLOS.fork_workflow(wfid, 3)
     assert forked_handle.workflow_id == fork_id
-    assert forked_handle.get_status().app_version == GlobalParams.app_version
+    assert forked_handle.get_status().app_version == CRAWLOS.application_version
     assert forked_handle.get_result() == output
 
     assert stepOneCount == 1

@@ -1371,12 +1371,12 @@ def test_app_version(config: CRAWLOSConfig) -> None:
     CRAWLOS.launch()
 
     # Verify that app version is correctly set to a hex string
-    app_version = GlobalParams.app_version
+    app_version = CRAWLOS.application_version
     assert len(app_version) > 0
     assert is_hex(app_version)
 
     CRAWLOS.destroy(destroy_registry=True)
-    assert GlobalParams.app_version == ""
+    assert CRAWLOS.application_version == ""
     crawlos = CRAWLOS(config=config)
 
     @CRAWLOS.workflow()
@@ -1390,7 +1390,7 @@ def test_app_version(config: CRAWLOSConfig) -> None:
     CRAWLOS.launch()
 
     # Verify stability--the same workflow source produces the same app version.
-    assert GlobalParams.app_version == app_version
+    assert CRAWLOS.application_version == app_version
 
     CRAWLOS.destroy(destroy_registry=True)
     crawlos = CRAWLOS(config=config)
@@ -1401,7 +1401,7 @@ def test_app_version(config: CRAWLOSConfig) -> None:
 
     # Verify that changing the workflow source changes the workflow version
     CRAWLOS.launch()
-    assert GlobalParams.app_version != app_version
+    assert CRAWLOS.application_version != app_version
 
     # Verify that version can be overriden with an environment variable
     app_version = str(uuid.uuid4())
@@ -1415,7 +1415,7 @@ def test_app_version(config: CRAWLOSConfig) -> None:
         return x
 
     CRAWLOS.launch()
-    assert GlobalParams.app_version == app_version
+    assert CRAWLOS.application_version == app_version
 
     del os.environ["CRAWLOS__APPVERSION"]
 
@@ -1434,7 +1434,7 @@ def test_app_version(config: CRAWLOSConfig) -> None:
         return CRAWLOS.workflow_id
 
     CRAWLOS.launch()
-    assert GlobalParams.app_version == app_version
+    assert CRAWLOS.application_version == app_version
     assert GlobalParams.executor_id == executor_id
     wfid = test_workflow()
     handle: WorkflowHandle[str] = CRAWLOS.retrieve_workflow(wfid)
