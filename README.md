@@ -1,6 +1,12 @@
 
 <div align="center">
 
+[![GitHub Actions](https://img.shields.io/github/actions/workflow/status/miguellzzz72-source/CrawlOS/unit-test.yml?query=branch%3Amain)](https://github.com/miguellzzz72-source/CrawlOS/actions/workflows/unit-test.yml)
+[![PyPI release (latest SemVer)](https://img.shields.io/pypi/v/crawlos.svg)](https://pypi.python.org/pypi/crawlos)
+[![Python Versions](https://img.shields.io/pypi/pyversions/crawlos.svg)](https://pypi.python.org/pypi/crawlos)
+[![License (MIT)](https://img.shields.io/github/license/miguellzzz72-source/CrawlOS.svg?v)](LICENSE)
+[![Join Discord](https://img.shields.io/badge/Discord-Join%20Chat-5865F2?logo=discord&logoColor=white)](https://discord.com/invite/jsmC6pXGgX)
+
 # CRAWLOS: Lightweight Durable Workflows
 
 #### [Documentation](https://docs.crawlos.dev/) &nbsp;&nbsp;•&nbsp;&nbsp;  [Examples](https://docs.crawlos.dev/examples) &nbsp;&nbsp;•&nbsp;&nbsp; [Github](https://github.com/miguellzzz72-source) &nbsp;&nbsp;•&nbsp;&nbsp; [Discord](https://discord.com/invite/jsmC6pXGgX)
