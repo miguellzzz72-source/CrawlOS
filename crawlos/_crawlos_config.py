@@ -3,6 +3,7 @@ import re
 from importlib import resources
 from typing import Any, Dict, List, Optional, TypedDict, cast
 
+import sqlalchemy as sa
 import yaml
 from sqlalchemy import make_url
 
@@ -34,6 +35,7 @@ class CRAWLOSConfig(TypedDict, total=False):
         executor_id (str): Executor ID, used to identify the application instance in distributed environments
         crawlos_system_schema (str): Schema name for CRAWLOS system tables. Defaults to "crawlos".
         enable_otlp (bool): If True, enable built-in CRAWLOS OTLP tracing and logging.
+        system_database_engine (sa.Engine): A custom system database engine. If provided, CRAWLOS will not create an engine but use this instead.
     """
 
     name: str
@@ -52,6 +54,7 @@ class CRAWLOSConfig(TypedDict, total=False):
     executor_id: Optional[str]
     crawlos_system_schema: Optional[str]
     enable_otlp: Optional[bool]
+    system_database_engine: Optional[sa.Engine]
 
 
 class RuntimeConfig(TypedDict, total=False):
@@ -97,20 +100,7 @@ class TelemetryConfig(TypedDict, total=False):
 class ConfigFile(TypedDict, total=False):
     """
     Data structure containing the CRAWLOS Configuration.
-
-    This configuration data is typically loaded from `crawlos-config.yaml`.
-    See `https://docs.crawlos.dev/python/reference/configuration#crawlos-configuration-file`
-
-    Attributes:
-        name (str): Application name
-        runtimeConfig (RuntimeConfig): Configuration for CRAWLOS Cloud
-        database (DatabaseConfig): Configure pool sizes, migrate commands
-        database_url (str): Application database URL
-        system_database_url (str): System database URL
-        telemetry (TelemetryConfig): Configuration for tracing / logging
-        env (Dict[str,str]): Environment variables
-        crawlos_system_schema (str): Schema name for CRAWLOS system tables. Defaults to "crawlos".
-
+    The CRAWLOSConfig object is parsed into this.
     """
 
     name: str
@@ -120,6 +110,7 @@ class ConfigFile(TypedDict, total=False):
     system_database_url: Optional[str]
     telemetry: Optional[TelemetryConfig]
     env: Dict[str, str]
+    system_database_engine: Optional[sa.Engine]
     crawlos_system_schema: Optional[str]
 
 
@@ -187,6 +178,8 @@ def translate_crawlos_config_to_config_file(config: CRAWLOSConfig) -> ConfigFile
         telemetry["logs"] = {"logLevel": log_level}
     if telemetry:
         translated_config["telemetry"] = telemetry
+
+    translated_config["system_database_engine"] = config.get("system_database_engine")
 
     return translated_config
 

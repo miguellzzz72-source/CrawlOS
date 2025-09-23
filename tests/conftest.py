@@ -52,7 +52,7 @@ def default_config() -> CRAWLOSConfig:
         "system_database_url": (
             "sqlite:///test.sqlite"
             if using_sqlite()
-            else f"postgresql://postgres:{quote(os.environ.get('PGPASSWORD', 'crawlos'), safe='')}@localhost:5432/crawlostestpy_crawlos_sys"
+            else f"postgresql+psycopg://postgres:{quote(os.environ.get('PGPASSWORD', 'crawlos'), safe='')}@localhost:5432/crawlostestpy_crawlos_sys"
         ),
         "enable_otlp": True,
     }

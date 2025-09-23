@@ -11,6 +11,7 @@ from typing import Any, Optional
 
 import pytest
 import sqlalchemy as sa
+from sqlalchemy.exc import OperationalError
 
 # Public API
 from crawlos import (
@@ -1827,3 +1828,65 @@ def test_custom_schema(
     steps = client.list_workflow_steps(handle.workflow_id)
     assert len(steps) == 4
     assert "transaction" in steps[0]["function_name"]
+
+
+def test_custom_engine(
+    config: CRAWLOSConfig,
+    cleanup_test_databases: None,
+    db_engine: sa.Engine,
+    skip_with_sqlite: None,
+) -> None:
+    CRAWLOS.destroy(destroy_registry=True)
+    assert config["system_database_url"]
+    config["application_database_url"] = None
+    system_database_url = config["system_database_url"]
+
+    # Create a custom engine
+    engine = sa.create_engine(system_database_url)
+    config["system_database_engine"] = engine
+
+    # Launch CRAWLOS with the engine. It should fail because the database does not exist.
+    crawlos = CRAWLOS(config=config)
+    with pytest.raises(OperationalError):
+        CRAWLOS.launch()
+    CRAWLOS.destroy(destroy_registry=True)
+
+    # Create the database
+    with db_engine.connect() as c:
+        c.execution_options(isolation_level="AUTOCOMMIT")
+        sysdb_name = sa.make_url(config["system_database_url"]).database
+        c.execute(sa.text(f"CREATE DATABASE {sysdb_name}"))
+
+    # Launch CRAWLOS again using the custom pool. It should succeed despite the bogus URL.
+    config["system_database_url"] = "postgresql://bogus:url@not:42/fake"
+    crawlos = CRAWLOS(config=config)
+    CRAWLOS.launch()
+
+    key = "key"
+    val = "val"
+
+    @CRAWLOS.workflow()
+    def recv_workflow() -> Any:
+        CRAWLOS.set_event(key, val)
+        return CRAWLOS.recv()
+
+    assert crawlos._sys_db.engine == engine
+    handle = CRAWLOS.start_workflow(recv_workflow)
+    assert CRAWLOS.get_event(handle.workflow_id, key) == val
+    CRAWLOS.send(handle.workflow_id, val)
+    assert handle.get_result() == val
+    assert len(CRAWLOS.list_workflows()) == 2
+    steps = CRAWLOS.list_workflow_steps(handle.workflow_id)
+    assert len(steps) == 3
+    assert "setEvent" in steps[0]["function_name"]
+    CRAWLOS.destroy(destroy_registry=True)
+
+    # Test custom engine with client
+    client = CRAWLOSClient(
+        system_database_url=config["system_database_url"],
+        system_database_engine=config["system_database_engine"],
+    )
+    assert len(client.list_workflows()) == 2
+    steps = client.list_workflow_steps(handle.workflow_id)
+    assert len(steps) == 3
+    assert "setEvent" in steps[0]["function_name"]

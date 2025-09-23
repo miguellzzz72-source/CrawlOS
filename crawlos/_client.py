@@ -14,6 +14,8 @@ from typing import (
     Union,
 )
 
+import sqlalchemy as sa
+
 from crawlos import _serialization
 from crawlos._app_db import ApplicationDatabase
 from crawlos._context import MaxPriority, MinPriority
@@ -122,6 +124,7 @@ class CRAWLOSClient:
         database_url: Optional[str] = None,  # DEPRECATED
         *,
         system_database_url: Optional[str] = None,
+        system_database_engine: Optional[sa.Engine] = None,
         application_database_url: Optional[str] = None,
         crawlos_system_schema: Optional[str] = "crawlos",
     ):
@@ -145,6 +148,7 @@ class CRAWLOSClient:
                 "max_overflow": 0,
                 "pool_size": 2,
             },
+            engine=system_database_engine,
             schema=crawlos_system_schema,
         )
         self._sys_db.check_connection()
