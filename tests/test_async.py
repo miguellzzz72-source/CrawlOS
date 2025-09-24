@@ -606,3 +606,43 @@ async def test_workflow_with_task_cancellation(crawlos: CRAWLOS) -> None:
     # Verify the workflow completes despite the task cancellation
     handle: WorkflowHandleAsync[str] = await CRAWLOS.retrieve_workflow_async(wfid)
     assert await handle.get_result() == "completed"
+
+
+@pytest.mark.asyncio
+async def test_get_events_async(crawlos: CRAWLOS) -> None:
+    """Test the async version of get_events function that retrieves all events for a workflow."""
+
+    @CRAWLOS.workflow()
+    async def async_events_workflow() -> str:
+        # Set multiple events using async methods
+        await CRAWLOS.set_event_async("event1", "value1")
+        await CRAWLOS.set_event_async("event2", {"nested": "data", "count": 42})
+        await CRAWLOS.set_event_async("event3", [1, 2, 3, 4, 5])
+        return "completed"
+
+    # Execute the workflow
+    handle = await CRAWLOS.start_workflow_async(async_events_workflow)
+    result = await handle.get_result()
+    assert result == "completed"
+
+    # Get all events for the workflow using async method
+    events = await CRAWLOS.get_all_events_async(handle.workflow_id)
+
+    # Verify all events are present with correct values
+    assert len(events) == 3
+    assert events["event1"] == "value1"
+    assert events["event2"] == {"nested": "data", "count": 42}
+    assert events["event3"] == [1, 2, 3, 4, 5]
+
+    # Test with a workflow that has no events
+    @CRAWLOS.workflow()
+    async def no_events_workflow() -> str:
+        await CRAWLOS.sleep_async(0.01)
+        return "no events"
+
+    handle2 = await CRAWLOS.start_workflow_async(no_events_workflow)
+    await handle2.get_result()
+
+    # Should return empty dict for workflow with no events
+    events2 = await CRAWLOS.get_all_events_async(handle2.workflow_id)
+    assert events2 == {}
