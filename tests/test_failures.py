@@ -9,6 +9,7 @@ from psycopg.errors import SerializationFailure
 from sqlalchemy.exc import InvalidRequestError, OperationalError
 
 from crawlos import CRAWLOS, Queue, SetWorkflowID
+from crawlos._client import CRAWLOSClient
 from crawlos._crawlos_config import CRAWLOSConfig
 from crawlos._error import (
     CRAWLOSAwaitedWorkflowCancelledError,
@@ -500,6 +501,36 @@ def test_error_serialization() -> None:
     assert input is None
     assert output is None
     assert isinstance(exception, str)
+
+
+def test_workflow_error_serialization(crawlos: CRAWLOS, client: CRAWLOSClient) -> None:
+
+    @CRAWLOS.step()
+    def step() -> None:
+        raise BadException(1, 2)
+
+    @CRAWLOS.workflow()
+    def workflow() -> None:
+        step()
+
+    handle = CRAWLOS.start_workflow(workflow)
+
+    with pytest.raises(BadException):
+        handle.get_result()
+
+    workflows = CRAWLOS.list_workflows()
+    assert len(workflows) == 1
+    assert workflows[0].error is not None
+
+    steps = CRAWLOS.list_workflow_steps(handle.workflow_id)
+    assert len(steps) == 1
+    assert steps[0]["error"] is not None
+
+    status = handle.get_status()
+    assert status.error is not None
+
+    status = client.retrieve_workflow(handle.workflow_id).get_status()
+    assert status.error is not None
 
 
 def test_unregistered_workflow(crawlos: CRAWLOS, config: CRAWLOSConfig) -> None:
