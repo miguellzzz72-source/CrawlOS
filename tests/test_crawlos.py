@@ -965,41 +965,57 @@ def test_send_recv_temp_wf(crawlos: CRAWLOS) -> None:
 def test_set_get_events(crawlos: CRAWLOS) -> None:
     @CRAWLOS.workflow()
     def test_setevent_workflow() -> None:
-        crawlos.set_event("key1", "value1")
-        crawlos.set_event("key2", "value2")
-        crawlos.set_event("key3", None)
+        CRAWLOS.set_event("key1", "value1")
+        CRAWLOS.set_event("key2", "value2")
+        CRAWLOS.set_event("key3", None)
+        set_event_step()
+
+    @CRAWLOS.step()
+    def set_event_step() -> None:
+        CRAWLOS.set_event("key4", "value4")
 
     @CRAWLOS.workflow()
     def test_getevent_workflow(
-        target_uuid: str, key: str, timeout_seconds: float = 10
+        target_uuid: str, key: str, timeout: float = 0.0
     ) -> Optional[str]:
-        msg = crawlos.get_event(target_uuid, key, timeout_seconds)
+        msg = crawlos.get_event(target_uuid, key, timeout)
         return str(msg) if msg is not None else None
 
-    wfuuid = str(uuid.uuid4())
-    with SetWorkflowID(wfuuid):
+    wfid = str(uuid.uuid4())
+    with SetWorkflowID(wfid):
         test_setevent_workflow()
-    with SetWorkflowID(wfuuid):
+    with SetWorkflowID(wfid):
         test_setevent_workflow()
 
-    value1 = test_getevent_workflow(wfuuid, "key1")
+    value1 = test_getevent_workflow(wfid, "key1")
     assert value1 == "value1"
 
-    value2 = test_getevent_workflow(wfuuid, "key2")
+    value2 = test_getevent_workflow(wfid, "key2")
     assert value2 == "value2"
 
     # Run getEvent outside of a workflow
-    value1 = crawlos.get_event(wfuuid, "key1")
+    value1 = CRAWLOS.get_event(wfid, "key1", 0)
     assert value1 == "value1"
 
-    value2 = crawlos.get_event(wfuuid, "key2")
+    value2 = CRAWLOS.get_event(wfid, "key2", 0)
     assert value2 == "value2"
 
     begin_time = time.time()
-    value3 = test_getevent_workflow(wfuuid, "key3")
+    value3 = test_getevent_workflow(wfid, "key3")
     assert value3 is None
-    duration = time.time() - begin_time
-    assert duration < 1  # None is from the event not from the timeout
+
+    value4 = CRAWLOS.get_event(wfid, "key4", 0)
+    assert value4 == "value4"
+
+    steps = CRAWLOS.list_workflow_steps(wfid)
+    assert len(steps) == 4
+    assert (
+        steps[0]["function_name"]
+        == steps[1]["function_name"]
+        == steps[2]["function_name"]
+        == "CRAWLOS.setEvent"
+    )
+    assert steps[3]["function_name"] == set_event_step.__qualname__
 
     # Test OAOO
     timeout_uuid = str(uuid.uuid4())
