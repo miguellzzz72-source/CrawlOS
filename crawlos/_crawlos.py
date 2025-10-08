@@ -452,6 +452,7 @@ class CRAWLOS:
             assert self._config["database"]["sys_db_engine_kwargs"] is not None
             # Get the schema configuration, use "crawlos" as default
             schema = self._config.get("crawlos_system_schema", "crawlos")
+            crawlos_logger.debug("Creating system database")
             self._sys_db_field = SystemDatabase.create(
                 system_database_url=get_system_database_url(self._config),
                 engine_kwargs=self._config["database"]["sys_db_engine_kwargs"],
@@ -462,6 +463,7 @@ class CRAWLOS:
             )
             assert self._config["database"]["db_engine_kwargs"] is not None
             if self._config["database_url"]:
+                crawlos_logger.debug("Creating application database")
                 self._app_db_field = ApplicationDatabase.create(
                     database_url=self._config["database_url"],
                     engine_kwargs=self._config["database"]["db_engine_kwargs"],
@@ -474,8 +476,10 @@ class CRAWLOS:
                 return
 
             # Run migrations for the system and application databases
+            crawlos_logger.debug("Running system database migrations")
             self._sys_db.run_migrations()
             if self._app_db:
+                crawlos_logger.debug("Running application database migrations")
                 self._app_db.run_migrations()
 
             admin_port = self._config.get("runtimeConfig", {}).get("admin_port")
@@ -486,10 +490,12 @@ class CRAWLOS:
             )
             if run_admin_server:
                 try:
+                    crawlos_logger.debug("Starting admin server")
                     self._admin_server_field = AdminServer(crawlos=self, port=admin_port)
                 except Exception as e:
                     crawlos_logger.warning(f"Failed to start admin server: {e}")
 
+            crawlos_logger.debug("Retrieving local pending workflows for recovery")
             workflow_ids = self._sys_db.get_pending_workflows(
                 GlobalParams.executor_id, GlobalParams.app_version
             )
@@ -505,6 +511,7 @@ class CRAWLOS:
             self._executor.submit(startup_recovery_thread, self, workflow_ids)
 
             # Listen to notifications
+            crawlos_logger.debug("Starting notifications listener thread")
             notification_listener_thread = threading.Thread(
                 target=self._sys_db._notification_listener,
                 daemon=True,
@@ -516,6 +523,7 @@ class CRAWLOS:
             self._registry.get_internal_queue()
 
             # Start the queue thread
+            crawlos_logger.debug("Starting queue thread")
             evt = threading.Event()
             self.background_thread_stop_events.append(evt)
             bg_queue_thread = threading.Thread(
@@ -531,6 +539,7 @@ class CRAWLOS:
                     self.conductor_url = f"wss://{crawlos_domain}/conductor/v1alpha1"
                 evt = threading.Event()
                 self.background_thread_stop_events.append(evt)
+                crawlos_logger.debug("Starting Conductor thread")
                 self.conductor_websocket = ConductorWebsocket(
                     self,
                     conductor_url=self.conductor_url,
@@ -541,6 +550,7 @@ class CRAWLOS:
                 self._background_threads.append(self.conductor_websocket)
 
             # Grab any pollers that were deferred and start them
+            crawlos_logger.debug("Starting event receivers")
             for evt, func, args, kwargs in self._registry.pollers:
                 self.poller_stop_events.append(evt)
                 poller_thread = threading.Thread(
