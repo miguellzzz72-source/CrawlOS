@@ -16,7 +16,6 @@ from typing import (
 
 import sqlalchemy as sa
 
-from crawlos import _serialization
 from crawlos._app_db import ApplicationDatabase
 from crawlos._context import MaxPriority, MinPriority
 from crawlos._sys_db import SystemDatabase
@@ -27,7 +26,7 @@ if TYPE_CHECKING:
 from crawlos._crawlos_config import get_system_database_url, is_valid_database_url
 from crawlos._error import CRAWLOSException, CRAWLOSNonExistentWorkflowError
 from crawlos._registrations import DEFAULT_MAX_RECOVERY_ATTEMPTS
-from crawlos._serialization import WorkflowInputs
+from crawlos._serialization import DefaultSerializer, Serializer, WorkflowInputs
 from crawlos._sys_db import (
     EnqueueOptionsInternal,
     StepInfo,
@@ -127,7 +126,9 @@ class CRAWLOSClient:
         system_database_engine: Optional[sa.Engine] = None,
         application_database_url: Optional[str] = None,
         crawlos_system_schema: Optional[str] = "crawlos",
+        serializer: Serializer = DefaultSerializer(),
     ):
+        self._serializer = serializer
         application_database_url = (
             database_url if database_url else application_database_url
         )
@@ -150,6 +151,7 @@ class CRAWLOSClient:
             },
             engine=system_database_engine,
             schema=crawlos_system_schema,
+            serializer=serializer,
         )
         self._sys_db.check_connection()
         if application_database_url:
@@ -161,6 +163,7 @@ class CRAWLOSClient:
                     "pool_size": 2,
                 },
                 schema=crawlos_system_schema,
+                serializer=serializer,
             )
 
     def destroy(self) -> None:
@@ -217,7 +220,7 @@ class CRAWLOSClient:
                 if enqueue_options_internal["priority"] is not None
                 else 0
             ),
-            "inputs": _serialization.serialize_args(inputs),
+            "inputs": self._serializer.serialize(inputs),
         }
 
         self._sys_db.init_workflow(
@@ -282,7 +285,7 @@ class CRAWLOSClient:
             "workflow_deadline_epoch_ms": None,
             "deduplication_id": None,
             "priority": 0,
-            "inputs": _serialization.serialize_args({"args": (), "kwargs": {}}),
+            "inputs": self._serializer.serialize({"args": (), "kwargs": {}}),
         }
         with self._sys_db.engine.begin() as conn:
             self._sys_db._insert_workflow_status(

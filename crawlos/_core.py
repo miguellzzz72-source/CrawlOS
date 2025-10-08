@@ -23,7 +23,6 @@ from typing import (
 from crawlos._outcome import Immediate, NoResult, Outcome, Pending
 from crawlos._utils import GlobalParams, retriable_postgres_exception
 
-from . import _serialization
 from ._app_db import ApplicationDatabase, TransactionResultInternal
 from ._context import (
     CRAWLOSAssumeRole,
@@ -116,10 +115,10 @@ class WorkflowHandleFuture(Generic[R]):
         try:
             r = self.future.result()
         except Exception as e:
-            serialized_e = _serialization.serialize_exception(e)
+            serialized_e = self.crawlos._serializer.serialize(e)
             self.crawlos._sys_db.record_get_result(self.workflow_id, None, serialized_e)
             raise
-        serialized_r = _serialization.serialize(r)
+        serialized_r = self.crawlos._serializer.serialize(r)
         self.crawlos._sys_db.record_get_result(self.workflow_id, serialized_r, None)
         return r
 
@@ -143,10 +142,10 @@ class WorkflowHandlePolling(Generic[R]):
         try:
             r: R = self.crawlos._sys_db.await_workflow_result(self.workflow_id)
         except Exception as e:
-            serialized_e = _serialization.serialize_exception(e)
+            serialized_e = self.crawlos._serializer.serialize(e)
             self.crawlos._sys_db.record_get_result(self.workflow_id, None, serialized_e)
             raise
-        serialized_r = _serialization.serialize(r)
+        serialized_r = self.crawlos._serializer.serialize(r)
         self.crawlos._sys_db.record_get_result(self.workflow_id, serialized_r, None)
         return r
 
@@ -171,7 +170,7 @@ class WorkflowHandleAsyncTask(Generic[R]):
         try:
             r = await self.task
         except Exception as e:
-            serialized_e = _serialization.serialize_exception(e)
+            serialized_e = self.crawlos._serializer.serialize(e)
             await asyncio.to_thread(
                 self.crawlos._sys_db.record_get_result,
                 self.workflow_id,
@@ -179,7 +178,7 @@ class WorkflowHandleAsyncTask(Generic[R]):
                 serialized_e,
             )
             raise
-        serialized_r = _serialization.serialize(r)
+        serialized_r = self.crawlos._serializer.serialize(r)
         await asyncio.to_thread(
             self.crawlos._sys_db.record_get_result, self.workflow_id, serialized_r, None
         )
@@ -207,7 +206,7 @@ class WorkflowHandleAsyncPolling(Generic[R]):
                 self.crawlos._sys_db.await_workflow_result, self.workflow_id
             )
         except Exception as e:
-            serialized_e = _serialization.serialize_exception(e)
+            serialized_e = self.crawlos._serializer.serialize(e)
             await asyncio.to_thread(
                 self.crawlos._sys_db.record_get_result,
                 self.workflow_id,
@@ -215,7 +214,7 @@ class WorkflowHandleAsyncPolling(Generic[R]):
                 serialized_e,
             )
             raise
-        serialized_r = _serialization.serialize(r)
+        serialized_r = self.crawlos._serializer.serialize(r)
         await asyncio.to_thread(
             self.crawlos._sys_db.record_get_result, self.workflow_id, serialized_r, None
         )
@@ -303,7 +302,7 @@ def _init_workflow(
             if enqueue_options is not None
             else 0
         ),
-        "inputs": _serialization.serialize_args(inputs),
+        "inputs": crawlos._serializer.serialize(inputs),
     }
 
     # Synchronously record the status and inputs for workflows
@@ -319,7 +318,7 @@ def _init_workflow(
                 "function_id": ctx.parent_workflow_fid,
                 "function_name": wf_name,
                 "output": None,
-                "error": _serialization.serialize_exception(e),
+                "error": crawlos._serializer.serialize(e),
             }
             crawlos._sys_db.record_operation_result(result)
         raise
@@ -378,7 +377,7 @@ def _get_wf_invoke_func(
                 crawlos._sys_db.update_workflow_outcome(
                     status["workflow_uuid"],
                     "SUCCESS",
-                    output=_serialization.serialize(output),
+                    output=crawlos._serializer.serialize(output),
                 )
             return output
         except CRAWLOSWorkflowConflictIDError:
@@ -392,7 +391,7 @@ def _get_wf_invoke_func(
                 crawlos._sys_db.update_workflow_outcome(
                     status["workflow_uuid"],
                     "ERROR",
-                    error=_serialization.serialize_exception(error),
+                    error=crawlos._serializer.serialize(error),
                 )
             raise
         finally:
@@ -464,7 +463,7 @@ def execute_workflow_by_id(crawlos: "CRAWLOS", workflow_id: str) -> "WorkflowHan
     status = crawlos._sys_db.get_workflow_status(workflow_id)
     if not status:
         raise CRAWLOSRecoveryError(workflow_id, "Workflow status not found")
-    inputs = _serialization.deserialize_args(status["inputs"])
+    inputs: WorkflowInputs = crawlos._serializer.deserialize(status["inputs"])
     wf_func = crawlos._registry.workflow_info_map.get(status["name"], None)
     if not wf_func:
         raise CRAWLOSWorkflowFunctionNotFoundError(
@@ -837,11 +836,11 @@ def workflow_wrapper(
             try:
                 r = func()
             except Exception as e:
-                serialized_e = _serialization.serialize_exception(e)
+                serialized_e = crawlos._serializer.serialize(e)
                 assert workflow_id is not None
                 crawlos._sys_db.record_get_result(workflow_id, None, serialized_e)
                 raise
-            serialized_r = _serialization.serialize(r)
+            serialized_r = crawlos._serializer.serialize(r)
             assert workflow_id is not None
             crawlos._sys_db.record_get_result(workflow_id, serialized_r, None)
             return r
@@ -948,15 +947,15 @@ def decorate_transaction(
                                         f"Replaying transaction, id: {ctx.function_id}, name: {attributes['name']}"
                                     )
                                     if recorded_output["error"]:
-                                        deserialized_error = (
-                                            _serialization.deserialize_exception(
+                                        deserialized_error: Exception = (
+                                            crawlos._serializer.deserialize(
                                                 recorded_output["error"]
                                             )
                                         )
                                         has_recorded_error = True
                                         raise deserialized_error
                                     elif recorded_output["output"]:
-                                        return _serialization.deserialize(
+                                        return crawlos._serializer.deserialize(
                                             recorded_output["output"]
                                         )
                                     else:
@@ -969,7 +968,9 @@ def decorate_transaction(
                                     )
 
                                 output = func(*args, **kwargs)
-                                txn_output["output"] = _serialization.serialize(output)
+                                txn_output["output"] = crawlos._serializer.serialize(
+                                    output
+                                )
                                 assert (
                                     ctx.sql_session is not None
                                 ), "Cannot find a database connection"
@@ -1010,8 +1011,8 @@ def decorate_transaction(
                         finally:
                             # Don't record the error if it was already recorded
                             if txn_error and not has_recorded_error:
-                                txn_output["error"] = (
-                                    _serialization.serialize_exception(txn_error)
+                                txn_output["error"] = crawlos._serializer.serialize(
+                                    txn_error
                                 )
                                 crawlos._app_db.record_transaction_error(txn_output)
             return output
@@ -1128,10 +1129,10 @@ def decorate_step(
                 try:
                     output = func()
                 except Exception as error:
-                    step_output["error"] = _serialization.serialize_exception(error)
+                    step_output["error"] = crawlos._serializer.serialize(error)
                     crawlos._sys_db.record_operation_result(step_output)
                     raise
-                step_output["output"] = _serialization.serialize(output)
+                step_output["output"] = crawlos._serializer.serialize(output)
                 crawlos._sys_db.record_operation_result(step_output)
                 return output
 
@@ -1147,13 +1148,13 @@ def decorate_step(
                         f"Replaying step, id: {ctx.function_id}, name: {attributes['name']}"
                     )
                     if recorded_output["error"] is not None:
-                        deserialized_error = _serialization.deserialize_exception(
+                        deserialized_error: Exception = crawlos._serializer.deserialize(
                             recorded_output["error"]
                         )
                         raise deserialized_error
                     elif recorded_output["output"] is not None:
                         return cast(
-                            R, _serialization.deserialize(recorded_output["output"])
+                            R, crawlos._serializer.deserialize(recorded_output["output"])
                         )
                     else:
                         raise Exception("Output and error are both None")
