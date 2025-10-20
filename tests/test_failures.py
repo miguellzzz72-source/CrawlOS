@@ -1,7 +1,7 @@
 import threading
 import time
 import uuid
-from typing import cast
+from typing import Any, Generator, cast
 
 import pytest
 import sqlalchemy as sa
@@ -553,3 +553,16 @@ def test_unregistered_workflow(crawlos: CRAWLOS, config: CRAWLOSConfig) -> None:
 
     with pytest.raises(CRAWLOSWorkflowFunctionNotFoundError):
         CRAWLOS._recover_pending_workflows()
+
+
+def test_nonserializable_return(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.step()
+    def step() -> Generator[str, Any, None]:
+        yield "val"
+
+    @CRAWLOS.workflow()
+    def workflow() -> None:
+        step()
+
+    with pytest.raises(TypeError):
+        workflow()
