@@ -5,7 +5,6 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from inline_snapshot import snapshot
-from opentelemetry._logs import set_logger_provider
 from opentelemetry.sdk import trace as tracesdk
 from opentelemetry.sdk._logs import LoggerProvider, LoggingHandler
 from opentelemetry.sdk._logs.export import BatchLogRecordProcessor, InMemoryLogExporter
@@ -17,6 +16,7 @@ from crawlos import CRAWLOS, CRAWLOSConfig
 from crawlos._logger import crawlos_logger
 from crawlos._tracer import crawlos_tracer
 from crawlos._utils import GlobalParams
+from tests.conftest import default_config
 
 
 @dataclass
@@ -65,7 +65,6 @@ def test_spans(config: CRAWLOSConfig) -> None:
     log_processor = BatchLogRecordProcessor(log_exporter)
     log_provider = LoggerProvider()
     log_provider.add_log_record_processor(log_processor)
-    set_logger_provider(log_provider)
     crawlos_logger.addHandler(LoggingHandler(logger_provider=log_provider))
 
     test_workflow()
@@ -192,7 +191,6 @@ async def test_spans_async(crawlos: CRAWLOS) -> None:
     log_processor = BatchLogRecordProcessor(log_exporter)
     log_provider = LoggerProvider()
     log_provider.add_log_record_processor(log_processor)
-    set_logger_provider(log_provider)
     crawlos_logger.addHandler(LoggingHandler(logger_provider=log_provider))
 
     await test_workflow()
@@ -303,7 +301,6 @@ def test_wf_fastapi(crawlos_fastapi: Tuple[CRAWLOS, FastAPI]) -> None:
     log_processor = BatchLogRecordProcessor(log_exporter)
     log_provider = LoggerProvider()
     log_provider.add_log_record_processor(log_processor)
-    set_logger_provider(log_provider)
     crawlos_logger.addHandler(LoggingHandler(logger_provider=log_provider))
 
     client = TestClient(app)
@@ -378,7 +375,6 @@ def test_disable_otlp_no_spans(config: CRAWLOSConfig) -> None:
     log_processor = BatchLogRecordProcessor(log_exporter)
     log_provider = LoggerProvider()
     log_provider.add_log_record_processor(log_processor)
-    set_logger_provider(log_provider)
     crawlos_logger.addHandler(LoggingHandler(logger_provider=log_provider))
 
     test_workflow()
