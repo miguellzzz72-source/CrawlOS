@@ -8,8 +8,6 @@ import pytest
 
 # Public API
 from crawlos import CRAWLOS, Queue, SetWorkflowID, WorkflowStatusString, _workflow_commands
-from crawlos._app_db import ApplicationDatabase
-from crawlos._sys_db import SystemDatabase
 from crawlos._utils import GlobalParams
 
 
@@ -334,6 +332,8 @@ def test_queued_workflows(crawlos: CRAWLOS, skip_with_sqlite_imprecise_time: Non
     workflows = CRAWLOS.list_queued_workflows(status=WorkflowStatusString.ENQUEUED.value)
     assert len(workflows) == 0
     workflows = CRAWLOS.list_queued_workflows(status=["ENQUEUED", "PENDING"])
+    assert len(workflows) == queued_steps
+    workflows = CRAWLOS.list_workflows(queue_name=queue.name)
     assert len(workflows) == queued_steps
     workflows = CRAWLOS.list_queued_workflows(queue_name=queue.name)
     assert len(workflows) == queued_steps
@@ -1087,3 +1087,31 @@ def test_call_as_step_within_step(crawlos: CRAWLOS) -> None:
     assert "Invalid call to `CRAWLOS.getStatus` inside a transaction" in str(
         exc_info.value
     )
+
+
+def test_step_timing(crawlos: CRAWLOS) -> None:
+    num_steps = 5
+    start_time = int(time.time() * 1000)
+
+    @CRAWLOS.step()
+    def step() -> None:
+        time.sleep(0.1)
+
+    @CRAWLOS.workflow()
+    def workflow() -> None:
+        for _ in range(num_steps):
+            step()
+        CRAWLOS.set_event("key", "value")
+        CRAWLOS.list_workflows()
+        CRAWLOS.recv(timeout_seconds=0)
+
+    handle = CRAWLOS.start_workflow(workflow)
+    handle.get_result()
+
+    steps = CRAWLOS.list_workflow_steps(handle.workflow_id)
+    for s in steps:
+        assert s["started_at_epoch_ms"] and s["completed_at_epoch_ms"]
+        assert s["started_at_epoch_ms"] >= start_time
+        assert s["completed_at_epoch_ms"] >= s["started_at_epoch_ms"]
+        if s["function_id"] < num_steps:
+            assert s["completed_at_epoch_ms"] - s["started_at_epoch_ms"] >= 100
