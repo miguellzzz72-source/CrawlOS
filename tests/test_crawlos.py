@@ -117,6 +117,40 @@ def test_simple_workflow_attempts_counter(crawlos: CRAWLOS) -> None:
             assert updated_at >= created_at
 
 
+def test_eid_reset(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.step()
+    def test_step() -> str:
+        return "hello"
+
+    @CRAWLOS.workflow()
+    def test_workflow() -> str:
+        CRAWLOS.set_event("started", 1)
+        CRAWLOS.recv("run_step")
+        return test_step()
+
+    wfuuid = str(uuid.uuid4())
+    with SetWorkflowID(wfuuid):
+        wfh = crawlos.start_workflow(test_workflow)
+        CRAWLOS.get_event(wfuuid, "started")
+        with crawlos._sys_db.engine.connect() as c:
+            c.execute(
+                sa.update(SystemSchema.workflow_status)
+                .values(executor_id="some_other_executor")
+                .where(SystemSchema.workflow_status.c.workflow_uuid == wfuuid)
+            )
+            c.commit()
+        CRAWLOS.send(wfuuid, 1, "run_step")
+        wfh.get_result()
+        with crawlos._sys_db.engine.connect() as c:
+            x = c.execute(
+                sa.select(SystemSchema.workflow_status.c.executor_id).where(
+                    SystemSchema.workflow_status.c.workflow_uuid == wfuuid
+                )
+            ).fetchone()
+            assert x is not None
+            assert x[0] == "local"
+
+
 def test_child_workflow(crawlos: CRAWLOS) -> None:
     txn_counter: int = 0
     wf_counter: int = 0
