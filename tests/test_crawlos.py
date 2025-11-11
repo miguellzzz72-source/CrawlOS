@@ -1009,6 +1009,7 @@ def test_set_get_events(crawlos: CRAWLOS) -> None:
 
     @CRAWLOS.step()
     def set_event_step() -> None:
+        CRAWLOS.set_event("key4", "badvalue")
         CRAWLOS.set_event("key4", "value4")
 
     @CRAWLOS.workflow()
@@ -1168,19 +1169,33 @@ def test_multi_set_event(crawlos: CRAWLOS) -> None:
 
     wfid = str(uuid.uuid4())
 
+    workflow_key = "workflow_key"
+    step_key = "step_key"
+    value1 = "value1"
+    value2 = "value2"
+
+    @CRAWLOS.step()
+    def set_event_step(value: str) -> None:
+        CRAWLOS.set_event(step_key, value)
+
     @CRAWLOS.workflow()
-    def test_setevent_workflow() -> None:
+    def set_event_workflow() -> None:
         assert CRAWLOS.workflow_id == wfid
-        CRAWLOS.set_event("key", "value1")
+        CRAWLOS.set_event(workflow_key, value1)
+        set_event_step(value1)
         event.wait()
-        CRAWLOS.set_event("key", "value2")
+        CRAWLOS.set_event(workflow_key, value2)
+        set_event_step(value2)
 
     with SetWorkflowID(wfid):
-        handle = CRAWLOS.start_workflow(test_setevent_workflow)
-    assert CRAWLOS.get_event(wfid, "key") == "value1"
+        handle = CRAWLOS.start_workflow(set_event_workflow)
+    assert CRAWLOS.get_event(wfid, workflow_key) == value1
+    assert CRAWLOS.get_event(wfid, step_key) == value1
     event.set()
     assert handle.get_result() == None
-    assert CRAWLOS.get_event(wfid, "key") == "value2"
+    assert CRAWLOS.get_event(wfid, workflow_key) == value2
+    assert CRAWLOS.get_event(wfid, step_key) == value2
+    assert CRAWLOS.get_all_events(wfid) == {workflow_key: value2, step_key: value2}
 
 
 def test_debug_logging(
@@ -2009,6 +2024,7 @@ def test_get_events(crawlos: CRAWLOS) -> None:
     @CRAWLOS.workflow()
     def events_workflow() -> str:
         # Set multiple events
+        CRAWLOS.set_event("event1", "badvalue")
         CRAWLOS.set_event("event1", "value1")
         CRAWLOS.set_event("event2", {"nested": "data", "count": 42})
         CRAWLOS.set_event("event3", [1, 2, 3, 4, 5])
