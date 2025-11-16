@@ -569,8 +569,8 @@ class CRAWLOS:
                 conductor_registration_url = (
                     f"https://console.crawlos.dev/self-host?appname={app_name}"
                 )
-                print(
-                    f"To view and manage workflows, connect to CRAWLOS Conductor at:{conductor_registration_url}"
+                crawlos_logger.info(
+                    f"To view and manage workflows, connect to CRAWLOS Conductor at: {conductor_registration_url}"
                 )
 
             # Flush handlers and add OTLP to all loggers if enabled
