@@ -3,7 +3,6 @@ import os
 import platform
 import signal
 import subprocess
-import time
 import typing
 from os import path
 from typing import Annotated, Any, List, Optional, Tuple
@@ -13,7 +12,7 @@ import typer
 
 from crawlos._context import SetWorkflowID
 from crawlos._debug import debug_workflow, parse_start_command
-from crawlos.cli.migration import grant_crawlos_schema_permissions, migrate_crawlos_databases
+from crawlos.cli.migration import run_crawlos_database_migrations
 
 from .._client import CRAWLOSClient
 from .._crawlos_config import (
@@ -294,24 +293,12 @@ def migrate(
         schema = "crawlos"
     typer.echo(f"CRAWLOS system schema: {schema}")
 
-    # First, run CRAWLOS migrations on the system database and the application database
-    migrate_crawlos_databases(
-        app_database_url=application_database_url,
+    run_crawlos_database_migrations(
         system_database_url=system_database_url,
+        app_database_url=application_database_url,
         schema=schema,
+        application_role=application_role,
     )
-
-    # Next, assign permissions on the CRAWLOS schema to the application role, if any
-    if application_role:
-        if application_database_url:
-            grant_crawlos_schema_permissions(
-                database_url=application_database_url,
-                role_name=application_role,
-                schema=schema,
-            )
-        grant_crawlos_schema_permissions(
-            database_url=system_database_url, role_name=application_role, schema=schema
-        )
 
     # Next, run any custom migration commands specified in the configuration
     if os.path.exists("crawlos-config.yaml"):
