@@ -112,7 +112,7 @@ from ._logger import (
     crawlos_logger,
     init_logger,
 )
-from ._workflow_commands import get_workflow, list_workflow_steps
+from ._workflow_commands import get_workflow
 
 # Most CRAWLOS functions are just any callable F, so decorators / wrappers work on F
 # There are cases where the parameters P and return value R should be separate
@@ -1093,7 +1093,6 @@ class CRAWLOS:
             crawlos_logger.info(f"Forking workflow: {workflow_id} from step {start_step}")
             return fork_workflow(
                 _get_crawlos_instance()._sys_db,
-                _get_crawlos_instance()._app_db,
                 workflow_id,
                 start_step,
                 application_version=application_version,
@@ -1270,9 +1269,7 @@ class CRAWLOS:
     @classmethod
     def list_workflow_steps(cls, workflow_id: str) -> List[StepInfo]:
         def fn() -> List[StepInfo]:
-            return list_workflow_steps(
-                _get_crawlos_instance()._sys_db, _get_crawlos_instance()._app_db, workflow_id
-            )
+            return _get_crawlos_instance()._sys_db.list_workflow_steps(workflow_id)
 
         return _get_crawlos_instance()._sys_db.call_function_as_step(
             fn, "CRAWLOS.listWorkflowSteps"
