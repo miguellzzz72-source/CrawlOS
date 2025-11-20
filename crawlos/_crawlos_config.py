@@ -39,6 +39,7 @@ class CRAWLOSConfig(TypedDict, total=False):
         enable_otlp (bool): If True, enable built-in CRAWLOS OTLP tracing and logging.
         system_database_engine (sa.Engine): A custom system database engine. If provided, CRAWLOS will not create an engine but use this instead.
         conductor_key (str): An API key for CRAWLOS Conductor. Pass this in to connect your process to Conductor.
+        conductor_url (str): The websockets URL for your CRAWLOS Conductor service. Only set if you're self-hosting Conductor.
         serializer (Serializer): A custom serializer and deserializer CRAWLOS uses when storing program data in the system database
     """
 
@@ -60,6 +61,7 @@ class CRAWLOSConfig(TypedDict, total=False):
     enable_otlp: Optional[bool]
     system_database_engine: Optional[sa.Engine]
     conductor_key: Optional[str]
+    conductor_url: Optional[str]
     serializer: Optional[Serializer]
 
 

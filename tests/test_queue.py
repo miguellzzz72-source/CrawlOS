@@ -1695,3 +1695,19 @@ def test_queue_partitions(crawlos: CRAWLOS, client: CRAWLOSClient) -> None:
     with pytest.raises(Exception):
         with SetEnqueueOptions(queue_partition_key="test"):
             partitionless_queue.enqueue(normal_workflow)
+
+
+def test_polling_interval(crawlos: CRAWLOS) -> None:
+    queue = Queue("queue", polling_interval_sec=0.1)
+
+    @CRAWLOS.workflow()
+    def workflow() -> str:
+        assert CRAWLOS.workflow_id
+        return CRAWLOS.workflow_id
+
+    assert queue.enqueue(workflow).get_result()
+
+    for _ in range(10):
+        start_time = time.time()
+        assert queue.enqueue(workflow).get_result(polling_interval_sec=0.1)
+        assert time.time() - start_time < 1.0

@@ -364,6 +364,8 @@ def test_queued_workflows(crawlos: CRAWLOS, skip_with_sqlite_imprecise_time: Non
     assert handle.get_result() == [0, 1, 2, 3, 4]
     workflows = CRAWLOS.list_queued_workflows()
     assert len(workflows) == 0
+    workflows = CRAWLOS.list_queued_workflows(status="SUCCESS")
+    assert len(workflows) == queued_steps
 
     # Test the steps are listed properly
     steps = CRAWLOS.list_workflow_steps(handle.workflow_id)
