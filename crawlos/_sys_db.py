@@ -405,6 +405,26 @@ class SystemDatabase(ABC):
         import sqlalchemy.dialects.postgresql as pg
         import sqlalchemy.dialects.sqlite as sq
 
+        # Log system database connection information
+        if engine:
+            crawlos_logger.info("Initializing CRAWLOS system database with custom engine")
+        else:
+            printable_sys_db_url = sa.make_url(system_database_url).render_as_string(
+                hide_password=True
+            )
+            crawlos_logger.info(
+                f"Initializing CRAWLOS system database with URL: {printable_sys_db_url}"
+            )
+            if system_database_url.startswith("sqlite"):
+                crawlos_logger.info(
+                    f"Using SQLite as a system database. The SQLite system database is for development and testing. PostgreSQL is recommended for production use."
+                )
+            else:
+                crawlos_logger.info(
+                    f"CRAWLOS system database engine parameters: {engine_kwargs}"
+                )
+
+        # Configure and initialize the system database
         self.dialect = sq if system_database_url.startswith("sqlite") else pg
 
         self.serializer = serializer
