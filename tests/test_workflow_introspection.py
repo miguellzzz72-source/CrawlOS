@@ -198,6 +198,27 @@ def test_list_workflow_start_end_times(crawlos: CRAWLOS) -> None:
     assert len(output) == 0, f"Expected list length to be 0, but got {len(output)}"
 
 
+def test_list_workflow_prefix(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.workflow()
+    def simple_workflow() -> None:
+        print("Executed Simple workflow")
+        return
+
+    with SetWorkflowID("test1"):
+        simple_workflow()
+    with SetWorkflowID("test_"):
+        simple_workflow()
+
+    output = CRAWLOS.list_workflows(workflow_id_prefix="invalid")
+    assert len(output) == 0
+    output = CRAWLOS.list_workflows(workflow_id_prefix="test")
+    assert len(output) == 2
+    output = CRAWLOS.list_workflows(workflow_id_prefix="test_")
+    assert len(output) == 1
+    output = CRAWLOS.list_workflows(workflow_id_prefix="test1")
+    assert len(output) == 1
+
+
 def test_list_workflow_end_times_positive(
     crawlos: CRAWLOS, skip_with_sqlite_imprecise_time: None
 ) -> None:
