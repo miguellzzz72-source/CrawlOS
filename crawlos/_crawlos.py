@@ -326,6 +326,7 @@ class CRAWLOS:
         self._app_db_field: Optional[ApplicationDatabase] = None
         self._registry: CRAWLOSRegistry = _get_or_create_crawlos_registry()
         self._registry.crawlos = self
+        self._listening_queues: Optional[List[Queue]] = None
         self._admin_server_field: Optional[AdminServer] = None
         # Stop internal background threads (queue thread, timeout threads, etc.)
         self.background_thread_stop_events: List[threading.Event] = []
@@ -1575,6 +1576,21 @@ class CRAWLOS:
     def tracer(self) -> CRAWLOSTracer:
         """Return the CRAWLOS OpenTelemetry tracer."""
         return crawlos_tracer
+
+    @classmethod
+    def listen_queues(cls, queues: List[Queue]) -> None:
+        """
+        Configure this CRAWLOS process to only listen to (dequeue workflows from) specific queues.
+
+        Args:
+            queues(List[Queue]): The list of queues to listen to
+        """
+        crawlos = _get_crawlos_instance()
+        if crawlos._launched:
+            raise CRAWLOSException("listen_queues called after CRAWLOS is launched")
+        if crawlos._listening_queues is not None:
+            raise CRAWLOSException("listen_queues called more than once")
+        crawlos._listening_queues = queues
 
 
 class WorkflowHandle(Generic[R], Protocol):

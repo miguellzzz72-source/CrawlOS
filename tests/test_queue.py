@@ -1752,3 +1752,35 @@ def test_polling_interval(crawlos: CRAWLOS) -> None:
         start_time = time.time()
         assert queue.enqueue(workflow).get_result(polling_interval_sec=0.1)
         assert time.time() - start_time < 1.0
+
+
+def test_listen_queue(crawlos: CRAWLOS, config: CRAWLOSConfig) -> None:
+    CRAWLOS.destroy(destroy_registry=True)
+    CRAWLOS(config=config)
+
+    queue_one = Queue("queue_one")
+    queue_two = Queue("queue_two")
+
+    @CRAWLOS.workflow()
+    def workflow() -> str:
+        assert CRAWLOS.workflow_id
+        return CRAWLOS.workflow_id
+
+    CRAWLOS.listen_queues([queue_one])
+    CRAWLOS.launch()
+
+    # While only listening to queue one, only workflows enqueued there execute
+    handle_one = queue_one.enqueue(workflow)
+    handle_two = queue_two.enqueue(workflow)
+    assert handle_one.get_result()
+    assert handle_two.get_status().status == "ENQUEUED"
+
+    CRAWLOS.destroy()
+    CRAWLOS(config=config)
+    CRAWLOS.listen_queues([queue_two])
+    CRAWLOS.launch()
+
+    # Listening to queue two completes its workflows
+    assert CRAWLOS.retrieve_workflow(handle_two.workflow_id).get_result()
+    # Verify the internal queue works
+    assert CRAWLOS.fork_workflow(handle_two.workflow_id, 0).get_result()
