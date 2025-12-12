@@ -1504,7 +1504,7 @@ def test_app_version(config: CRAWLOSConfig) -> None:
 
     CRAWLOS.launch()
     assert CRAWLOS.application_version == app_version
-    assert GlobalParams.executor_id == executor_id
+    assert GlobalParams.executor_id == executor_id == CRAWLOS.executor_id
     wfid = test_workflow()
     handle: WorkflowHandle[str] = CRAWLOS.retrieve_workflow(wfid)
     assert handle.get_status().app_version == app_version

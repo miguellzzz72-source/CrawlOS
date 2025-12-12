@@ -78,6 +78,12 @@ def test_list_workflow(crawlos: CRAWLOS) -> None:
     outputs = CRAWLOS.list_workflows(app_version=CRAWLOS.application_version)
     assert len(outputs) == 1
 
+    # Test searching by executor ID
+    outputs = CRAWLOS.list_workflows(executor_id="nonexistent_executor")
+    assert len(outputs) == 0
+    outputs = CRAWLOS.list_workflows(executor_id=GlobalParams.executor_id)
+    assert len(outputs) == 1
+
 
 def test_list_workflow_error(crawlos: CRAWLOS) -> None:
     @CRAWLOS.workflow()
@@ -379,6 +385,10 @@ def test_queued_workflows(crawlos: CRAWLOS, skip_with_sqlite_imprecise_time: Non
     assert len(workflows) == 2
     workflows = CRAWLOS.list_queued_workflows(offset=queued_steps - 1)
     assert len(workflows) == 1
+    workflows = CRAWLOS.list_queued_workflows(executor_id="nonexistent_executor")
+    assert len(workflows) == 0
+    workflows = CRAWLOS.list_queued_workflows(executor_id=GlobalParams.executor_id)
+    assert len(workflows) == queued_steps
 
     # Confirm the workflow finishes and nothing is enqueued afterwards
     event.set()
