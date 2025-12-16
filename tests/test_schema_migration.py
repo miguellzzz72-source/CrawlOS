@@ -40,7 +40,7 @@ def test_systemdb_migration(crawlos: CRAWLOS, skip_with_sqlite: None) -> None:
         )
         migrations_rows = migrations_result.fetchall()
         assert len(migrations_rows) == 1
-        assert migrations_rows[0][0] == len(get_crawlos_migrations("crawlos"))
+        assert migrations_rows[0][0] == len(get_crawlos_migrations("crawlos", True))
 
 
 def test_systemdb_migration_custom_schema(
@@ -68,7 +68,7 @@ def test_systemdb_migration_custom_schema(
         )
         rows = result.fetchall()
         assert len(rows) == 1
-        assert rows[0][0] == len(get_crawlos_migrations(schema))
+        assert rows[0][0] == len(get_crawlos_migrations(schema, True))
 
         # Check that the 'crawlos' schema does not exist
         result = connection.execute(
