@@ -136,13 +136,19 @@ def queue_worker_thread(
                         key,
                     )
                     for id in dequeued_workflows:
-                        execute_workflow_by_id(crawlos, id)
+                        try:
+                            execute_workflow_by_id(crawlos, id)
+                        except Exception as e:
+                            crawlos.logger.error(f"Error executing workflow {id}: {e}")
             else:
                 dequeued_workflows = crawlos._sys_db.start_queued_workflows(
                     queue, GlobalParams.executor_id, GlobalParams.app_version, None
                 )
                 for id in dequeued_workflows:
-                    execute_workflow_by_id(crawlos, id)
+                    try:
+                        execute_workflow_by_id(crawlos, id)
+                    except Exception as e:
+                        crawlos.logger.error(f"Error executing workflow {id}: {e}")
         except OperationalError as e:
             if isinstance(
                 e.orig, (errors.SerializationFailure, errors.LockNotAvailable)
