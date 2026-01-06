@@ -252,13 +252,6 @@ def _init_workflow(
         else ctx.id_assigned_for_next_workflow
     )
 
-    # In debug mode, just return the existing status
-    if crawlos.debug_mode:
-        get_status_result = crawlos._sys_db.get_workflow_status(wfid)
-        if get_status_result is None:
-            raise CRAWLOSNonExistentWorkflowError(wfid)
-        return get_status_result
-
     # If we have a class name, the first arg is the instance and do not serialize
     if class_name is not None:
         inputs = {"args": inputs["args"][1:], "kwargs": inputs["kwargs"]}
@@ -370,7 +363,7 @@ def _get_wf_invoke_func(
     status: WorkflowStatusInternal,
 ) -> Callable[[Callable[[], R]], R]:
     def persist(func: Callable[[], R]) -> R:
-        if not crawlos.debug_mode and (
+        if (
             status["status"] == WorkflowStatusString.ERROR.value
             or status["status"] == WorkflowStatusString.SUCCESS.value
         ):
@@ -385,12 +378,11 @@ def _get_wf_invoke_func(
         try:
             crawlos._active_workflows_set.add(status["workflow_uuid"])
             output = func()
-            if not crawlos.debug_mode:
-                crawlos._sys_db.update_workflow_outcome(
-                    status["workflow_uuid"],
-                    "SUCCESS",
-                    output=crawlos._serializer.serialize(output),
-                )
+            crawlos._sys_db.update_workflow_outcome(
+                status["workflow_uuid"],
+                "SUCCESS",
+                output=crawlos._serializer.serialize(output),
+            )
             return output
         except CRAWLOSWorkflowConflictIDError:
             # Await the workflow result
@@ -401,12 +393,11 @@ def _get_wf_invoke_func(
         except CRAWLOSWorkflowCancelledError as error:
             raise CRAWLOSAwaitedWorkflowCancelledError(status["workflow_uuid"])
         except Exception as error:
-            if not crawlos.debug_mode:
-                crawlos._sys_db.update_workflow_outcome(
-                    status["workflow_uuid"],
-                    "ERROR",
-                    error=crawlos._serializer.serialize(error),
-                )
+            crawlos._sys_db.update_workflow_outcome(
+                status["workflow_uuid"],
+                "ERROR",
+                error=crawlos._serializer.serialize(error),
+            )
             raise
         finally:
             crawlos._active_workflows_set.discard(status["workflow_uuid"])
@@ -627,11 +618,8 @@ def start_workflow(
         )
 
     if not execute_workflow or (
-        not crawlos.debug_mode
-        and (
-            wf_status == WorkflowStatusString.ERROR.value
-            or wf_status == WorkflowStatusString.SUCCESS.value
-        )
+        wf_status == WorkflowStatusString.ERROR.value
+        or wf_status == WorkflowStatusString.SUCCESS.value
     ):
         return WorkflowHandlePolling(new_wf_id, crawlos)
 
@@ -734,11 +722,8 @@ async def start_workflow_async(
     wf_status = status["status"]
 
     if not execute_workflow or (
-        not crawlos.debug_mode
-        and (
-            wf_status == WorkflowStatusString.ERROR.value
-            or wf_status == WorkflowStatusString.SUCCESS.value
-        )
+        wf_status == WorkflowStatusString.ERROR.value
+        or wf_status == WorkflowStatusString.SUCCESS.value
     ):
         return WorkflowHandleAsyncPolling(new_wf_id, crawlos)
 
@@ -991,10 +976,6 @@ def decorate_transaction(
                                         transaction_name,
                                     )
                                 )
-                                if crawlos.debug_mode and recorded_output is None:
-                                    raise CRAWLOSException(
-                                        "Transaction output not found in debug mode"
-                                    )
                                 if recorded_output:
                                     crawlos.logger.debug(
                                         f"Replaying transaction, id: {ctx.function_id}, name: {attributes['name']}"
@@ -1204,8 +1185,6 @@ def decorate_step(
                 recorded_output = crawlos._sys_db.check_operation_execution(
                     ctx.workflow_id, ctx.function_id, step_name
                 )
-                if crawlos.debug_mode and recorded_output is None:
-                    raise CRAWLOSException("Step output not found in debug mode")
                 if recorded_output:
                     crawlos.logger.debug(
                         f"Replaying step, id: {ctx.function_id}, name: {attributes['name']}"
