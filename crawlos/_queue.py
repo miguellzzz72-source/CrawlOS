@@ -98,7 +98,9 @@ class Queue:
             raise Exception("Deduplication is not supported for partitioned queues")
 
         crawlos = _get_crawlos_instance()
-        return start_workflow(crawlos, func, self.name, False, *args, **kwargs)
+        return start_workflow(
+            crawlos, func, args, kwargs, queue_name=self.name, execute_workflow=False
+        )
 
     async def enqueue_async(
         self,
@@ -109,7 +111,9 @@ class Queue:
         from ._crawlos import _get_crawlos_instance
 
         crawlos = _get_crawlos_instance()
-        return await start_workflow_async(crawlos, func, self.name, False, *args, **kwargs)
+        return await start_workflow_async(
+            crawlos, func, args, kwargs, queue_name=self.name, execute_workflow=False
+        )
 
 
 def queue_worker_thread(
@@ -137,7 +141,7 @@ def queue_worker_thread(
                     )
                     for id in dequeued_workflows:
                         try:
-                            execute_workflow_by_id(crawlos, id)
+                            execute_workflow_by_id(crawlos, id, False, True)
                         except Exception as e:
                             crawlos.logger.error(f"Error executing workflow {id}: {e}")
             else:
@@ -146,7 +150,7 @@ def queue_worker_thread(
                 )
                 for id in dequeued_workflows:
                     try:
-                        execute_workflow_by_id(crawlos, id)
+                        execute_workflow_by_id(crawlos, id, False, True)
                     except Exception as e:
                         crawlos.logger.error(f"Error executing workflow {id}: {e}")
         except OperationalError as e:

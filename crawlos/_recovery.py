@@ -20,7 +20,7 @@ def _recover_workflow(
         cleared = crawlos._sys_db.clear_queue_assignment(workflow.workflow_uuid)
         if cleared:
             return crawlos.retrieve_workflow(workflow.workflow_uuid)
-    return execute_workflow_by_id(crawlos, workflow.workflow_uuid)
+    return execute_workflow_by_id(crawlos, workflow.workflow_uuid, True, False)
 
 
 def startup_recovery_thread(
