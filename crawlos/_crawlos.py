@@ -893,7 +893,8 @@ class CRAWLOS:
             pass
 
         await cls._configure_asyncio_thread_pool()
-        return await run_step_async(_get_crawlos_instance(),
+        return await run_step_async(
+            _get_crawlos_instance(),
             func,
             crawlos_step_options or {},
             args,
