@@ -68,6 +68,84 @@ def test_cancel_resume(crawlos: CRAWLOS) -> None:
     assert queue_entries_are_cleaned_up(crawlos)
 
 
+def test_delete_workflow(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.transaction()
+    def txn(x: int) -> int:
+        CRAWLOS.sql_session.execute(sa.text("SELECT 1")).fetchall()
+        return x
+
+    @CRAWLOS.workflow()
+    def child_workflow(x: int) -> int:
+        txn(x)
+        return x * 2
+
+    @CRAWLOS.workflow()
+    def parent_workflow(x: int) -> int:
+        child_handle = CRAWLOS.start_workflow(child_workflow, x)
+        return child_handle.get_result()
+
+    # Run the parent workflow which starts a child workflow
+    parent_wfid = str(uuid.uuid4())
+    with SetWorkflowID(parent_wfid):
+        result = parent_workflow(5)
+    assert result == 10
+
+    # Get the child workflow ID
+    children = crawlos._sys_db.get_workflow_children(parent_wfid)
+    assert len(children) == 1
+    child_wfid = children[0]
+
+    # Verify both workflows exist
+    assert CRAWLOS.get_workflow_status(parent_wfid) is not None
+    assert CRAWLOS.get_workflow_status(child_wfid) is not None
+
+    # Verify transaction outputs exist for the child workflow
+    assert crawlos._app_db
+    with crawlos._app_db.engine.begin() as c:
+        rows = c.execute(
+            sa.select(ApplicationSchema.transaction_outputs.c.workflow_uuid).where(
+                ApplicationSchema.transaction_outputs.c.workflow_uuid == child_wfid
+            )
+        ).all()
+        assert len(rows) == 1
+
+    # Delete without delete_children - only parent should be deleted
+    CRAWLOS.delete_workflow(parent_wfid, delete_children=False)
+    assert CRAWLOS.get_workflow_status(parent_wfid) is None
+    assert CRAWLOS.get_workflow_status(child_wfid) is not None
+
+    # Run again to test delete_children=True
+    parent_wfid2 = str(uuid.uuid4())
+    with SetWorkflowID(parent_wfid2):
+        result = parent_workflow(7)
+    assert result == 14
+
+    children2 = crawlos._sys_db.get_workflow_children(parent_wfid2)
+    assert len(children2) == 1
+    child_wfid2 = children2[0]
+
+    # Verify both workflows exist
+    assert CRAWLOS.get_workflow_status(parent_wfid2) is not None
+    assert CRAWLOS.get_workflow_status(child_wfid2) is not None
+
+    # Delete with delete_children=True - both should be deleted
+    CRAWLOS.delete_workflow(parent_wfid2, delete_children=True)
+    assert CRAWLOS.get_workflow_status(parent_wfid2) is None
+    assert CRAWLOS.get_workflow_status(child_wfid2) is None
+
+    # Verify transaction outputs are deleted for child
+    with crawlos._app_db.engine.begin() as c:
+        rows = c.execute(
+            sa.select(ApplicationSchema.transaction_outputs.c.workflow_uuid).where(
+                ApplicationSchema.transaction_outputs.c.workflow_uuid == child_wfid2
+            )
+        ).all()
+        assert len(rows) == 0
+
+    # Verify deleting a non-existent workflow doesn't error
+    CRAWLOS.delete_workflow(parent_wfid2, delete_children=False)
+
+
 def test_cancel_resume_txn(crawlos: CRAWLOS) -> None:
     txn_completed = 0
     workflow_event = threading.Event()

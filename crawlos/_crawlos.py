@@ -118,7 +118,7 @@ from ._logger import (
     crawlos_logger,
     init_logger,
 )
-from ._workflow_commands import get_workflow
+from ._workflow_commands import delete_workflow, get_workflow
 
 # Most CRAWLOS functions are just any callable F, so decorators / wrappers work on F
 # There are cases where the parameters P and return value R should be separate
@@ -1146,6 +1146,38 @@ class CRAWLOS:
         """Cancel a workflow by ID."""
         await cls._configure_asyncio_thread_pool()
         await asyncio.to_thread(cls.cancel_workflow, workflow_id)
+
+    @classmethod
+    def delete_workflow(
+        cls, workflow_id: str, *, delete_children: bool = False
+    ) -> None:
+        """Delete a workflow and all its associated data by ID.
+
+        If delete_children is True, also deletes all child workflows recursively.
+        """
+
+        def fn() -> None:
+            crawlos_logger.info(f"Deleting workflow: {workflow_id}")
+            delete_workflow(
+                _get_crawlos_instance(), workflow_id, delete_children=delete_children
+            )
+
+        return _get_crawlos_instance()._sys_db.call_function_as_step(
+            fn, "CRAWLOS.deleteWorkflow"
+        )
+
+    @classmethod
+    async def delete_workflow_async(
+        cls, workflow_id: str, *, delete_children: bool = False
+    ) -> None:
+        """Delete a workflow and all its associated data by ID.
+
+        If delete_children is True, also deletes all child workflows recursively.
+        """
+        await cls._configure_asyncio_thread_pool()
+        await asyncio.to_thread(
+            lambda: cls.delete_workflow(workflow_id, delete_children=delete_children)
+        )
 
     @classmethod
     async def _configure_asyncio_thread_pool(cls) -> None:

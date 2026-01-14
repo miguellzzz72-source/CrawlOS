@@ -126,6 +126,19 @@ def fork_workflow(
     return forked_workflow_id
 
 
+def delete_workflow(crawlos: "CRAWLOS", workflow_id: str, *, delete_children: bool) -> None:
+    """Delete a workflow and all its associated data.
+
+    If delete_children is True, also deletes all child workflows recursively.
+    """
+    workflow_ids = [workflow_id]
+    if delete_children:
+        workflow_ids.extend(crawlos._sys_db.get_workflow_children(workflow_id))
+    crawlos._sys_db.delete_workflows(workflow_ids)
+    if crawlos._app_db:
+        crawlos._app_db.delete_transaction_outputs(workflow_ids)
+
+
 def garbage_collect(
     crawlos: "CRAWLOS",
     cutoff_epoch_timestamp_ms: Optional[int],
