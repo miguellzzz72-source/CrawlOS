@@ -1472,7 +1472,7 @@ class SystemDatabase(ABC):
                 )
             except DBAPIError as dbapi_error:
                 if self._is_foreign_key_violation(dbapi_error):
-                    raise CRAWLOSNonExistentWorkflowError(destination_uuid)
+                    raise CRAWLOSNonExistentWorkflowError("`send` destination", destination_uuid)
                 raise
             output: OperationResultInternal = {
                 "workflow_uuid": workflow_uuid,
@@ -2590,7 +2590,7 @@ class SystemDatabase(ABC):
                 ).fetchone()
 
                 if status_row is None:
-                    raise CRAWLOSNonExistentWorkflowError(wf_id)
+                    raise CRAWLOSNonExistentWorkflowError("export", wf_id)
 
                 workflow_status: dict[str, Any] = {
                     "workflow_uuid": status_row[0],

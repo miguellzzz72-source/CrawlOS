@@ -927,7 +927,7 @@ class CRAWLOS:
         if existing_workflow:
             stat = crawlos.get_workflow_status(workflow_id)
             if stat is None:
-                raise CRAWLOSNonExistentWorkflowError(workflow_id)
+                raise CRAWLOSNonExistentWorkflowError("target", workflow_id)
         return WorkflowHandlePolling(workflow_id, crawlos)
 
     @classmethod
@@ -940,7 +940,7 @@ class CRAWLOS:
         if existing_workflow:
             stat = await crawlos.get_workflow_status_async(workflow_id)
             if stat is None:
-                raise CRAWLOSNonExistentWorkflowError(workflow_id)
+                raise CRAWLOSNonExistentWorkflowError("target", workflow_id)
         return WorkflowHandleAsyncPolling(workflow_id, crawlos)
 
     @classmethod
