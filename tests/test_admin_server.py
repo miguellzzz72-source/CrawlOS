@@ -12,14 +12,7 @@ import sqlalchemy as sa
 from requests.exceptions import ConnectionError
 
 # Public API
-from crawlos import (
-    CRAWLOS,
-    CRAWLOSConfig,
-    Queue,
-    SetWorkflowID,
-    WorkflowHandle,
-    _workflow_commands,
-)
+from crawlos import CRAWLOS, CRAWLOSConfig, Queue, SetWorkflowID, WorkflowHandle
 from crawlos._error import CRAWLOSAwaitedWorkflowCancelledError
 from crawlos._schemas.system_database import SystemSchema
 from crawlos._sys_db import WorkflowStatusString
@@ -296,7 +289,7 @@ def test_admin_workflow_resume(crawlos: CRAWLOS) -> None:
     assert len(output) == 1
     assert output[0] != None
     wfid = output[0].workflow_id
-    info = _workflow_commands.get_workflow(crawlos._sys_db, wfid)
+    info = CRAWLOS.get_workflow_status(wfid)
     assert info is not None
     assert info.status == "PENDING"
 
@@ -308,7 +301,7 @@ def test_admin_workflow_resume(crawlos: CRAWLOS) -> None:
     event.set()
     with pytest.raises(CRAWLOSAwaitedWorkflowCancelledError):
         handle.get_result()
-    info = _workflow_commands.get_workflow(crawlos._sys_db, wfid)
+    info = CRAWLOS.get_workflow_status(wfid)
     assert info is not None
     assert info.status == "CANCELLED"
 
@@ -330,7 +323,7 @@ def test_admin_workflow_resume(crawlos: CRAWLOS) -> None:
     assert response.status_code == 204
     # Wait for the workflow to finish
     CRAWLOS.retrieve_workflow(wfid).get_result()
-    info = _workflow_commands.get_workflow(crawlos._sys_db, wfid)
+    info = CRAWLOS.get_workflow_status(wfid)
     assert info is not None
     assert info.status == "SUCCESS"
     assert info.executor_id == GlobalParams.executor_id
@@ -355,7 +348,7 @@ def test_admin_workflow_restart(crawlos: CRAWLOS) -> None:
 
     wfUuid = output[0].workflow_id
 
-    info = _workflow_commands.get_workflow(crawlos._sys_db, wfUuid)
+    info = CRAWLOS.get_workflow_status(wfUuid)
     assert info is not None, "Expected output to be not None"
 
     assert info.status == "SUCCESS", f"Expected status to be SUCCESS"
@@ -373,7 +366,7 @@ def test_admin_workflow_restart(crawlos: CRAWLOS) -> None:
     count = 0
     while count < 5:
         # Check if the workflow is in the database
-        info = _workflow_commands.get_workflow(crawlos._sys_db, new_workflow_id)
+        info = CRAWLOS.get_workflow_status(new_workflow_id)
         assert info is not None, "Expected output to be not None"
         if info.status == "SUCCESS":
             worked = True
@@ -402,7 +395,7 @@ def test_admin_workflow_fork(crawlos: CRAWLOS) -> None:
 
     wfUuid = output[0].workflow_id
 
-    info = _workflow_commands.get_workflow(crawlos._sys_db, wfUuid)
+    info = CRAWLOS.get_workflow_status(wfUuid)
     assert info is not None, "Expected output to be not None"
 
     assert info.status == "SUCCESS", f"Expected status to be SUCCESS"
@@ -424,7 +417,7 @@ def test_admin_workflow_fork(crawlos: CRAWLOS) -> None:
     count = 0
     while count < 5:
         # Check if the workflow is in the database
-        info = _workflow_commands.get_workflow(crawlos._sys_db, new_workflow_id)
+        info = CRAWLOS.get_workflow_status(new_workflow_id)
         assert info is not None, "Expected output to be not None"
         if info.status == "SUCCESS":
             worked = True

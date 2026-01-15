@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 # Public API
-from crawlos import CRAWLOS, Queue, SetWorkflowID, WorkflowStatusString, _workflow_commands
+from crawlos import CRAWLOS, Queue, SetWorkflowID, WorkflowStatusString
 from crawlos._utils import GlobalParams
 
 
@@ -270,7 +270,7 @@ def test_get_workflow(crawlos: CRAWLOS) -> None:
 
     wfUuid = output[0].workflow_id
 
-    info = _workflow_commands.get_workflow(crawlos._sys_db, wfUuid)
+    info = CRAWLOS.get_workflow_status(wfUuid)
     assert info is not None, "Expected output to be not None"
 
     if info is not None:

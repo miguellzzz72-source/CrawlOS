@@ -35,7 +35,6 @@ from crawlos._error import (
     CRAWLOSException,
 )
 from crawlos._schemas.system_database import SystemSchema
-from crawlos._sys_db import GetWorkflowsInput
 from crawlos._utils import GlobalParams
 from tests.conftest import using_sqlite
 
@@ -363,10 +362,6 @@ def test_temp_workflow_errors(crawlos: CRAWLOS) -> None:
     txn_counter: int = 0
     step_counter: int = 0
     retried_step_counter: int = 0
-
-    cur_time: str = datetime.datetime.now().isoformat()
-    gwi: GetWorkflowsInput = GetWorkflowsInput()
-    gwi.start_time = cur_time
 
     @CRAWLOS.transaction()
     def test_transaction(var2: str) -> str:
@@ -951,7 +946,6 @@ def test_send_recv(crawlos: CRAWLOS, config: CRAWLOSConfig) -> None:
 
 def test_send_recv_temp_wf(crawlos: CRAWLOS) -> None:
     recv_counter: int = 0
-    gwi: GetWorkflowsInput = GetWorkflowsInput()
 
     @CRAWLOS.workflow()
     def test_send_recv_workflow(topic: str) -> str:
@@ -970,45 +964,41 @@ def test_send_recv_temp_wf(crawlos: CRAWLOS) -> None:
     crawlos.send(dest_uuid, "testsend1", "testtopic")
     assert handle.get_result() == "testsend1"
 
-    wfs = crawlos._sys_db.get_workflows(gwi)
+    wfs = CRAWLOS.list_workflows()
     assert len(wfs) == 2
     assert wfs[0].workflow_id == dest_uuid
     assert wfs[1].workflow_id != dest_uuid
 
-    wfi = crawlos._sys_db.get_workflow_status(wfs[1].workflow_id)
+    wfi = CRAWLOS.get_workflow_status(wfs[1].workflow_id)
     assert wfi
-    assert wfi["name"] == "<temp>.temp_send_workflow"
+    assert wfi.name == "<temp>.temp_send_workflow"
 
     assert recv_counter == 1
 
     # Test substring search
-    gwi.start_time = None
-    gwi.workflow_id_prefix = dest_uuid
-    wfs = crawlos._sys_db.get_workflows(gwi)
+    wfs = CRAWLOS.list_workflows(workflow_id_prefix=dest_uuid)
     assert wfs[0].workflow_id == dest_uuid
 
-    gwi.workflow_id_prefix = dest_uuid[0:10]
-    wfs = crawlos._sys_db.get_workflows(gwi)
+    wfs = CRAWLOS.list_workflows(workflow_id_prefix=dest_uuid[0:10])
     assert dest_uuid in [w.workflow_id for w in wfs]
 
-    gwi.workflow_id_prefix = dest_uuid[0:10]
-    wfs = crawlos._sys_db.get_workflows(gwi)
+    wfs = CRAWLOS.list_workflows(workflow_id_prefix=dest_uuid[0:10])
     assert dest_uuid in [w.workflow_id for w in wfs]
 
-    x = crawlos.list_workflows(
+    x = CRAWLOS.list_workflows(
         start_time=datetime.datetime.now().isoformat(),
         workflow_id_prefix=dest_uuid[0:10],
     )
     assert len(x) == 0
 
-    x = crawlos.list_workflows(workflow_id_prefix=dest_uuid[0:10])
+    x = CRAWLOS.list_workflows(workflow_id_prefix=dest_uuid[0:10])
     assert len(x) >= 1
     assert dest_uuid in [w.workflow_id for w in x]
 
-    x = crawlos.list_workflows(workflow_id_prefix=dest_uuid + "thisdoesnotexist")
+    x = CRAWLOS.list_workflows(workflow_id_prefix=dest_uuid + "thisdoesnotexist")
     assert len(x) == 0
 
-    x = crawlos.list_workflows(workflow_id_prefix="1" + dest_uuid)
+    x = CRAWLOS.list_workflows(workflow_id_prefix="1" + dest_uuid)
     assert len(x) == 0
 
 
