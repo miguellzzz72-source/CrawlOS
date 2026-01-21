@@ -82,7 +82,7 @@ async def test_resume_workflow_async(crawlos: CRAWLOS) -> None:
     with SetWorkflowID(wfid):
         handle = CRAWLOS.start_workflow(simple_workflow, input_val)
     main_thread_event.wait()
-    CRAWLOS.cancel_workflow(wfid)
+    await CRAWLOS.cancel_workflow_async(wfid)
     workflow_event.set()
 
     with pytest.raises(CRAWLOSAwaitedWorkflowCancelledError):

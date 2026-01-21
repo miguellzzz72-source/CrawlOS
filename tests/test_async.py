@@ -1,7 +1,7 @@
 import asyncio
 import time
 import uuid
-from typing import List, Optional
+from typing import List, Optional, cast
 
 import pytest
 import sqlalchemy as sa
@@ -70,8 +70,11 @@ async def test_async_workflow(crawlos: CRAWLOS) -> None:
 
     # Test CRAWLOS.start_workflow. Not recommended for async workflows,
     # but needed for backwards compatibility.
-    sync_handle = CRAWLOS.start_workflow(test_workflow, "alice", "bob")
-    assert sync_handle.get_result() == "alicetxn31bobstep3"  # type: ignore
+    def fn() -> None:
+        sync_handle = CRAWLOS.start_workflow(test_workflow, "alice", "bob")
+        assert sync_handle.get_result() == "alicetxn31bobstep3"  # type: ignore
+
+    await asyncio.to_thread(fn)
 
     # Test CRAWLOS.start_workflow_async on steps
     handle = await CRAWLOS.start_workflow_async(test_step, "alice")
@@ -369,7 +372,7 @@ async def test_start_workflow_async(crawlos: CRAWLOS) -> None:
         handle = await CRAWLOS.start_workflow_async(test_workflow, "alice", "bob")
 
     assert handle.get_workflow_id() == wfuuid
-    result = await handle.get_result()
+    result = cast(str, await CRAWLOS.get_result_async(wfuuid))
     assert result == "alicebobstep1"
 
     assert wf_counter == 1
@@ -467,7 +470,7 @@ async def test_workflow_timeout_async(crawlos: CRAWLOS) -> None:
     async def blocked_workflow() -> None:
         assert assert_current_crawlos_context().workflow_timeout_ms is None
         while True:
-            CRAWLOS.sleep(0.1)
+            await CRAWLOS.sleep_async(0.1)
 
     with SetWorkflowTimeout(0.1):
         with pytest.raises(CRAWLOSAwaitedWorkflowCancelledError):

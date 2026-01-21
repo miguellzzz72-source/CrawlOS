@@ -1687,6 +1687,7 @@ def test_custom_names(crawlos: CRAWLOS) -> None:
     handle = queue.enqueue(workflow)
     assert handle.get_status().name == workflow_name
     assert handle.get_result() == handle.workflow_id
+    assert CRAWLOS.get_result(handle.workflow_id) == handle.workflow_id
 
     @CRAWLOS.step(name=step_name)
     def step() -> str:
@@ -1750,7 +1751,7 @@ async def test_step_without_crawlos(crawlos: CRAWLOS, config: CRAWLOSConfig) -> 
     assert await asyncio.to_thread(step, 5) == 5
     assert await async_step(5) == 5
 
-    assert len(CRAWLOS.list_workflows()) == 0
+    assert len(await CRAWLOS.list_workflows_async()) == 0
 
 
 def test_nested_steps(crawlos: CRAWLOS) -> None:

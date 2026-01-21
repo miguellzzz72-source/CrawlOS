@@ -1,3 +1,4 @@
+import copy
 import random
 import threading
 from typing import TYPE_CHECKING, Any, Callable, Coroutine, Optional, TypedDict
@@ -5,7 +6,7 @@ from typing import TYPE_CHECKING, Any, Callable, Coroutine, Optional, TypedDict
 from psycopg import errors
 from sqlalchemy.exc import OperationalError
 
-from crawlos._context import get_local_crawlos_context
+from crawlos._context import CRAWLOSContext, get_local_crawlos_context
 from crawlos._logger import crawlos_logger
 from crawlos._utils import INTERNAL_QUEUE_NAME, GlobalParams
 
@@ -111,8 +112,18 @@ class Queue:
         from ._crawlos import _get_crawlos_instance
 
         crawlos = _get_crawlos_instance()
+        ctx = get_local_crawlos_context()
+        parent_ctx_copy = copy.copy(ctx)
+        child_ctx = CRAWLOSContext.create_start_workflow_child(ctx)
         return await start_workflow_async(
-            crawlos, func, args, kwargs, queue_name=self.name, execute_workflow=False
+            crawlos,
+            parent_ctx_copy,
+            child_ctx,
+            func,
+            args,
+            kwargs,
+            queue_name=self.name,
+            execute_workflow=False,
         )
 
 
