@@ -367,6 +367,7 @@ class CRAWLOS:
         self.conductor_websocket: Optional[ConductorWebsocket] = None
         self._background_event_loop: BackgroundEventLoop = BackgroundEventLoop()
         self._active_workflows_set: ActiveWorkflowById = ActiveWorkflowById()
+        self._alert_handler: Optional[Callable[[str, str, Dict[str, str]], None]] = None
         serializer = config.get("serializer")
         self._serializer: Serializer = serializer if serializer else DefaultSerializer()
 
@@ -1901,6 +1902,37 @@ class CRAWLOS:
         if crawlos._listening_queues is not None:
             raise CRAWLOSException("listen_queues called more than once")
         crawlos._listening_queues = queues
+
+    @classmethod
+    def alert_handler(
+        cls, func: Callable[[str, str, Dict[str, str]], None]
+    ) -> Callable[[str, str, Dict[str, str]], None]:
+        """
+        Decorate a function to handle alerts received from Conductor.
+
+        The handler function will be called with three arguments:
+        - name: The alert name
+        - message: The alert message
+        - metadata: A dictionary of string key-value pairs with additional alert information
+
+        Example:
+
+            @CRAWLOS.alert_handler
+            def my_handler(name: str, message: str, metadata: Dict[str, str]) -> None:
+                print(f"Received alert: {name}")
+
+        Args:
+            func: The handler function to register
+        """
+        crawlos = _get_crawlos_instance()
+        if crawlos._launched:
+            raise CRAWLOSException("alert_handler must be defined before CRAWLOS is launched")
+        if crawlos._alert_handler is not None:
+            raise CRAWLOSException(
+                "An alert_handler is already defined. You can only declare one alert_handler."
+            )
+        crawlos._alert_handler = func
+        return func
 
 
 class WorkflowHandle(Generic[R], Protocol):
