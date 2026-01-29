@@ -7,7 +7,6 @@ import threading
 import time
 import uuid
 from typing import Any, List
-from urllib.parse import quote
 
 import pytest
 import sqlalchemy as sa
@@ -26,11 +25,7 @@ from crawlos import (
 )
 from crawlos._context import assert_current_crawlos_context
 from crawlos._crawlos import WorkflowHandleAsync
-from crawlos._error import (
-    CRAWLOSAwaitedWorkflowCancelledError,
-    CRAWLOSQueueDeduplicatedError,
-    MaxRecoveryAttemptsExceededError,
-)
+from crawlos._error import CRAWLOSAwaitedWorkflowCancelledError, CRAWLOSQueueDeduplicatedError
 from crawlos._schemas.system_database import SystemSchema
 from crawlos._sys_db import WorkflowStatusString
 from crawlos._utils import GlobalParams
@@ -70,6 +65,11 @@ def test_simple_queue(crawlos: CRAWLOS) -> None:
         assert test_workflow("abc", "123") == "abcd123"
     assert wf_counter == 1
     assert step_counter == 1
+
+    # Verify started_at_epoch_ms is set correctly
+    status = handle.get_status()
+    assert status.dequeued_at and status.created_at
+    assert status.dequeued_at > status.created_at
 
 
 def test_one_at_a_time(crawlos: CRAWLOS) -> None:

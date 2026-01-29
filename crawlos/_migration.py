@@ -252,6 +252,13 @@ def get_crawlos_migration_seven(schema: str) -> str:
     return f"""ALTER TABLE "{schema}"."workflow_status" ADD COLUMN "owner_xid" TEXT DEFAULT NULL;"""
 
 
+def get_crawlos_migration_eight(schema: str) -> str:
+    return f"""
+ALTER TABLE "{schema}"."workflow_status" ADD COLUMN "parent_workflow_id" TEXT DEFAULT NULL;
+CREATE INDEX "idx_workflow_status_parent_workflow_id" ON "{schema}"."workflow_status" ("parent_workflow_id");
+"""
+
+
 def get_crawlos_migrations(schema: str, use_listen_notify: bool) -> list[str]:
     return [
         get_crawlos_migration_one(schema, use_listen_notify),
@@ -261,6 +268,7 @@ def get_crawlos_migrations(schema: str, use_listen_notify: bool) -> list[str]:
         get_crawlos_migration_five(schema),
         get_crawlos_migration_six(schema),
         get_crawlos_migration_seven(schema),
+        get_crawlos_migration_eight(schema),
     ]
 
 
@@ -386,6 +394,10 @@ sqlite_migration_seven = (
     """ALTER TABLE workflow_status ADD COLUMN "owner_xid" TEXT DEFAULT NULL;"""
 )
 
+sqlite_migration_eight = """
+ALTER TABLE workflow_status ADD COLUMN "parent_workflow_id" TEXT DEFAULT NULL;
+CREATE INDEX "idx_workflow_status_parent_workflow_id" ON "workflow_status" ("parent_workflow_id");
+"""
 
 sqlite_migrations = [
     sqlite_migration_one,
@@ -395,4 +407,5 @@ sqlite_migrations = [
     sqlite_migration_five,
     sqlite_migration_six,
     sqlite_migration_seven,
+    sqlite_migration_eight,
 ]

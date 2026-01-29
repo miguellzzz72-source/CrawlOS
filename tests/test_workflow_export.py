@@ -14,24 +14,31 @@ def test_workflow_export(crawlos: CRAWLOS, config: CRAWLOSConfig) -> None:
         return
 
     @CRAWLOS.workflow()
-    def child_workflow() -> None:
-        return grandchild_workflow()
+    def child_workflow() -> str:
+        wfid = CRAWLOS.workflow_id
+        assert wfid is not None
+        grandchild_workflow()
+        return wfid
 
     @CRAWLOS.workflow()
-    def grandchild_workflow() -> None:
-        return
+    def grandchild_workflow() -> str:
+        wfid = CRAWLOS.workflow_id
+        assert wfid is not None
+        return wfid
 
     @CRAWLOS.workflow()
-    def workflow() -> str:
-        child_workflow()
+    def workflow() -> tuple[str, str]:
+        assert CRAWLOS.workflow_id
+        child_id = child_workflow()
         for _ in range(10):
             step()
         CRAWLOS.set_event(key, value)
         CRAWLOS.write_stream(key, value)
-        assert CRAWLOS.workflow_id
-        return CRAWLOS.workflow_id
+        return CRAWLOS.workflow_id, child_id
 
-    workflow_id = workflow()
+    workflow_id, child_id = workflow()
+    # Child workflow ID follows pattern: parent_id-function_id
+    grandchild_id = f"{child_id}-1"
 
     exported_workflow = crawlos._sys_db.export_workflow(workflow_id, export_children=True)
     original_steps = CRAWLOS.list_workflow_steps(workflow_id)
@@ -63,9 +70,22 @@ def test_workflow_export(crawlos: CRAWLOS, config: CRAWLOSConfig) -> None:
     # The child workflows are also copied over
     assert len(CRAWLOS.list_workflows()) == 3
 
+    # Verify parent relationships are preserved after import
+    imported_parent_status = CRAWLOS.get_workflow_status(workflow_id)
+    assert imported_parent_status is not None
+    assert imported_parent_status.parent_workflow_id is None
+
+    imported_child_status = CRAWLOS.get_workflow_status(child_id)
+    assert imported_child_status is not None
+    assert imported_child_status.parent_workflow_id == workflow_id
+
+    imported_grandchild_status = CRAWLOS.get_workflow_status(grandchild_id)
+    assert imported_grandchild_status is not None
+    assert imported_grandchild_status.parent_workflow_id == child_id
+
     # The imported workflow can be forked
     forked_workflow = CRAWLOS.fork_workflow(workflow_id, len(imported_steps))
-    assert forked_workflow.get_result() == forked_workflow.workflow_id
+    assert forked_workflow.get_result()[0] == forked_workflow.workflow_id
     assert CRAWLOS.get_event(forked_workflow.workflow_id, key) == value
 
     CRAWLOS.destroy(destroy_registry=True)
