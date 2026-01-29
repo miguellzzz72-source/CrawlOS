@@ -1,7 +1,7 @@
 # type: ignore
 
 import os
-from unittest.mock import mock_open
+from unittest.mock import mock_open, patch
 from urllib.parse import quote
 
 import pytest
@@ -1277,3 +1277,56 @@ def test_pool_connection_times_out_by_default():
 
     assert "timeout" in str(exc_info.value).lower()
     crawlos.destroy()
+
+
+from unittest.mock import MagicMock
+
+from opentelemetry.sdk._logs.export import LogExportResult
+
+
+def test_log_config(monkeypatch):
+    CRAWLOS.destroy()
+    EXPORTER_PATH = (
+        "opentelemetry.exporter.otlp.proto.http._log_exporter.OTLPLogExporter"
+    )
+    with patch(f"{EXPORTER_PATH}.export") as mock_export:
+        mock_export.return_value = LogExportResult.SUCCESS
+        config: CRAWLOSConfig = {
+            "name": "test-app",
+            "log_level": "DEBUG",
+            "console_log_level": "ERROR",
+            "otlp_log_level": "INFO",
+            "enable_otlp": True,
+            "otlp_logs_endpoints": ["http://fake-endpoint"],
+        }
+        crawlos = CRAWLOS(config=config)
+        crawlos.launch()
+        assert len(crawlos.logger.handlers) == 2
+        assert crawlos.logger.handlers[0].level == 40  # console handler at ERROR
+        assert crawlos.logger.handlers[1].level == 20  # otlp handler at INFO
+
+        mock_console_emit = MagicMock()
+        mock_otel_emit = MagicMock()
+
+        monkeypatch.setattr(crawlos.logger.handlers[0], "emit", mock_console_emit)
+        monkeypatch.setattr(crawlos.logger.handlers[1], "emit", mock_otel_emit)
+
+        crawlos.logger.debug("hello")
+        # Neither logger should emit this
+        assert mock_console_emit.call_count == 0
+        assert mock_otel_emit.call_count == 0
+
+        crawlos.logger.error("foo")
+        # Console logger should emit this
+        assert mock_console_emit.call_count == 1
+        assert mock_console_emit.call_args[0][0].msg == "foo"
+        # Otel logger should also emit this
+        assert mock_otel_emit.call_count == 1
+        assert mock_otel_emit.call_args[0][0].msg == "foo"
+
+        crawlos.logger.info("bar")
+        # Console logger should not emit this
+        assert mock_console_emit.call_count == 1
+        # Otel logger should emit this
+        assert mock_otel_emit.call_count == 2
+        assert mock_otel_emit.call_args[0][0].msg == "bar"
