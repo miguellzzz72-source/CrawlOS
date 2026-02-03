@@ -459,3 +459,187 @@ async def test_gather_manysteps(crawlos: CRAWLOS) -> None:
 
     fwf3 = await CRAWLOS.fork_workflow_async(wfid_concurrent, 7)
     await fwf3.get_result()
+
+
+@pytest.mark.asyncio
+async def test_gather_many_send_async(crawlos: CRAWLOS) -> None:
+    num_messages = 100
+
+    @CRAWLOS.workflow()
+    async def run_many_sends(conc: bool) -> None:
+        things: List[Thing] = []
+
+        for i in range(num_messages):
+            topic = f"topic_{i}"
+            msg = f"msg_{i}"
+
+            async def t_send(t: str = topic, m: str = msg) -> str:
+                wfid = CRAWLOS.workflow_id
+                assert wfid is not None
+                await CRAWLOS.send_async(wfid, m, t)
+                return "sent"
+
+            things.append(Thing(func=t_send, expected="sent"))
+
+        await run_things_serial_or_conc(conc, things)
+
+        for i in range(num_messages):
+            v = await CRAWLOS.recv_async(f"topic_{i}")
+            assert v == f"msg_{i}"
+
+    wfid_serial = str(uuid.uuid4())
+    wfid_concurrent = str(uuid.uuid4())
+
+    with SetWorkflowID(wfid_serial):
+        await run_many_sends(conc=False)
+
+    with SetWorkflowID(wfid_concurrent):
+        await run_many_sends(conc=True)
+
+    wfsteps_serial = await CRAWLOS.list_workflow_steps_async(wfid_serial)
+    wfsteps_concurrent = await CRAWLOS.list_workflow_steps_async(wfid_concurrent)
+
+    assert wfsteps_serial is not None
+    assert wfsteps_concurrent is not None
+    compare_wf_runs(wfsteps_serial, wfsteps_concurrent)
+
+
+@pytest.mark.asyncio
+async def test_gather_many_write_stream(crawlos: CRAWLOS) -> None:
+    num_writes = 100
+
+    @CRAWLOS.workflow()
+    async def run_many_writes(conc: bool) -> None:
+        things: List[Thing] = []
+
+        for i in range(num_writes):
+            val = f"val_{i}"
+
+            async def t_write(v: str = val) -> str:
+                await CRAWLOS.write_stream_async("stream", v)
+                return "wrote"
+
+            things.append(Thing(func=t_write, expected="wrote"))
+
+        await run_things_serial_or_conc(conc, things)
+
+    wfid_serial = str(uuid.uuid4())
+    wfid_concurrent = str(uuid.uuid4())
+
+    with SetWorkflowID(wfid_serial):
+        await run_many_writes(conc=False)
+
+    values_serial: List[str] = []
+    async for item in CRAWLOS.read_stream_async(wfid_serial, "stream"):
+        values_serial.append(cast(str, item))
+    assert set(values_serial) == {f"val_{i}" for i in range(num_writes)}
+
+    with SetWorkflowID(wfid_concurrent):
+        await run_many_writes(conc=True)
+
+    values_concurrent: List[str] = []
+    async for item in CRAWLOS.read_stream_async(wfid_concurrent, "stream"):
+        values_concurrent.append(cast(str, item))
+    assert set(values_concurrent) == {f"val_{i}" for i in range(num_writes)}
+
+    wfsteps_serial = await CRAWLOS.list_workflow_steps_async(wfid_serial)
+    wfsteps_concurrent = await CRAWLOS.list_workflow_steps_async(wfid_concurrent)
+
+    assert wfsteps_serial is not None
+    assert wfsteps_concurrent is not None
+    compare_wf_runs(wfsteps_serial, wfsteps_concurrent)
+
+
+@pytest.mark.asyncio
+async def test_gather_many_write_stream_from_step(crawlos: CRAWLOS) -> None:
+    num_writes = 100
+
+    @CRAWLOS.step()
+    async def write_stream_step(val: str) -> str:
+        await CRAWLOS.write_stream_async("stream", val)
+        return "wrote"
+
+    @CRAWLOS.workflow()
+    async def run_many_writes(conc: bool) -> None:
+        things: List[Thing] = []
+
+        for i in range(num_writes):
+            val = f"val_{i}"
+
+            async def t_write(v: str = val) -> str:
+                return await write_stream_step(v)
+
+            things.append(Thing(func=t_write, expected="wrote"))
+
+        await run_things_serial_or_conc(conc, things)
+
+    wfid_serial = str(uuid.uuid4())
+    wfid_concurrent = str(uuid.uuid4())
+
+    with SetWorkflowID(wfid_serial):
+        await run_many_writes(conc=False)
+
+    values_serial: List[str] = []
+    async for item in CRAWLOS.read_stream_async(wfid_serial, "stream"):
+        values_serial.append(cast(str, item))
+    assert set(values_serial) == {f"val_{i}" for i in range(num_writes)}
+
+    with SetWorkflowID(wfid_concurrent):
+        await run_many_writes(conc=True)
+
+    values_concurrent: List[str] = []
+    async for item in CRAWLOS.read_stream_async(wfid_concurrent, "stream"):
+        values_concurrent.append(cast(str, item))
+    assert set(values_concurrent) == {f"val_{i}" for i in range(num_writes)}
+
+    wfsteps_serial = await CRAWLOS.list_workflow_steps_async(wfid_serial)
+    wfsteps_concurrent = await CRAWLOS.list_workflow_steps_async(wfid_concurrent)
+
+    assert wfsteps_serial is not None
+    assert wfsteps_concurrent is not None
+    compare_wf_runs(wfsteps_serial, wfsteps_concurrent)
+
+
+@pytest.mark.asyncio
+async def test_gather_many_set_event(crawlos: CRAWLOS) -> None:
+    num_events = 100
+
+    @CRAWLOS.workflow()
+    async def run_many_set_events(conc: bool) -> None:
+        things: List[Thing] = []
+
+        for i in range(num_events):
+            key = f"event_{i}"
+            val = f"val_{i}"
+
+            async def t_set(k: str = key, v: str = val) -> str:
+                await CRAWLOS.set_event_async(k, v)
+                return "set"
+
+            things.append(Thing(func=t_set, expected="set"))
+
+        await run_things_serial_or_conc(conc, things)
+
+    wfid_serial = str(uuid.uuid4())
+    wfid_concurrent = str(uuid.uuid4())
+
+    with SetWorkflowID(wfid_serial):
+        await run_many_set_events(conc=False)
+
+    for i in range(num_events):
+        v = await CRAWLOS.get_event_async(wfid_serial, f"event_{i}")
+        assert v == f"val_{i}"
+
+    with SetWorkflowID(wfid_concurrent):
+        await run_many_set_events(conc=True)
+
+    for i in range(num_events):
+        v = await CRAWLOS.get_event_async(wfid_concurrent, f"event_{i}")
+        assert v == f"val_{i}"
+
+    wfsteps_serial = await CRAWLOS.list_workflow_steps_async(wfid_serial)
+    wfsteps_concurrent = await CRAWLOS.list_workflow_steps_async(wfid_concurrent)
+
+    assert wfsteps_serial is not None
+    assert wfsteps_concurrent is not None
+    compare_wf_runs(wfsteps_serial, wfsteps_concurrent)
