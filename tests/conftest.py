@@ -62,6 +62,7 @@ def default_config() -> CRAWLOSConfig:
             else f"postgresql+psycopg://postgres:{quote(os.environ.get('PGPASSWORD', 'crawlos'), safe='')}@localhost:5432/crawlostestpy_crawlos_sys"
         ),
         "enable_otlp": False,
+        "notification_listener_polling_interval_sec": 0.01,
     }
 
 
