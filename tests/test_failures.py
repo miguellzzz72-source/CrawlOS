@@ -10,9 +10,11 @@ from sqlalchemy.exc import InvalidRequestError, OperationalError
 
 from crawlos import CRAWLOS, Queue, SetWorkflowID
 from crawlos._client import CRAWLOSClient
+from crawlos._crawlos import WorkflowHandle
 from crawlos._crawlos_config import CRAWLOSConfig
 from crawlos._error import (
     CRAWLOSAwaitedWorkflowCancelledError,
+    CRAWLOSAwaitedWorkflowMaxRecoveryAttemptsExceeded,
     CRAWLOSMaxStepRetriesExceeded,
     CRAWLOSNotAuthorizedError,
     CRAWLOSQueueDeduplicatedError,
@@ -25,7 +27,7 @@ from crawlos._serialization import DefaultSerializer, safe_deserialize
 from crawlos._sys_db import WorkflowStatusString
 from crawlos._sys_db_postgres import PostgresSystemDatabase
 
-from .conftest import queue_entries_are_cleaned_up
+from .conftest import queue_entries_are_cleaned_up, retry_until_success
 
 
 def test_transaction_errors(crawlos: CRAWLOS, skip_with_sqlite: None) -> None:
@@ -180,9 +182,7 @@ def test_dead_letter_queue(crawlos: CRAWLOS) -> None:
     # Verify an additional attempt (either through recovery or through a direct call) throws a DLQ error
     # and puts the workflow in the DLQ status.
     crawlos._sys_db.update_workflow_outcome(wfid, "PENDING")
-    with pytest.raises(Exception) as exc_info:
-        CRAWLOS._recover_pending_workflows()
-    assert exc_info.errisinstance(MaxRecoveryAttemptsExceededError)
+    CRAWLOS._recover_pending_workflows()
     assert (
         handle.get_status().status
         == WorkflowStatusString.MAX_RECOVERY_ATTEMPTS_EXCEEDED.value
@@ -510,27 +510,6 @@ def test_workflow_error_serialization(crawlos: CRAWLOS, client: CRAWLOSClient) -
     assert status.error is not None
 
 
-def test_unregistered_workflow(crawlos: CRAWLOS, config: CRAWLOSConfig) -> None:
-
-    @CRAWLOS.workflow()
-    def workflow() -> None:
-        return
-
-    wfid = str(uuid.uuid4())
-    with SetWorkflowID(wfid):
-        workflow()
-
-    crawlos._sys_db.update_workflow_outcome(wfid, "PENDING")
-
-    CRAWLOS.destroy(destroy_registry=True)
-    config["executor_id"] = str(uuid.uuid4())
-    CRAWLOS(config=config)
-    CRAWLOS.launch()
-
-    with pytest.raises(CRAWLOSWorkflowFunctionNotFoundError):
-        CRAWLOS._recover_pending_workflows()
-
-
 def test_nonserializable_return(crawlos: CRAWLOS) -> None:
     @CRAWLOS.step()
     def step() -> Generator[str, Any, None]:
@@ -542,3 +521,69 @@ def test_nonserializable_return(crawlos: CRAWLOS) -> None:
 
     with pytest.raises(TypeError):
         workflow()
+
+
+def test_recovery_attempts(crawlos: CRAWLOS, config: CRAWLOSConfig) -> None:
+
+    config["application_version"] = "0.0.1"
+    CRAWLOS.destroy()
+    crawlos = CRAWLOS(config=config)
+    CRAWLOS.launch()
+
+    event = threading.Event()
+
+    child_id = str(uuid.uuid4())
+
+    @CRAWLOS.workflow(max_recovery_attempts=1)
+    def child_workflow() -> None:
+        event.wait()
+
+    @CRAWLOS.workflow(max_recovery_attempts=2)
+    def parent_workflow() -> None:
+        with SetWorkflowID(child_id):
+            child_workflow()
+        event.wait()
+
+    queue = Queue("test_queue", polling_interval_sec=0.1)
+
+    parent_handle = queue.enqueue(parent_workflow)
+    child_handle: WorkflowHandle[None] = CRAWLOS.retrieve_workflow(
+        child_id, existing_workflow=False
+    )
+
+    def check_attempt_1() -> None:
+        assert parent_handle.get_status().recovery_attempts == 1
+        assert child_handle.get_status().recovery_attempts == 1
+
+    retry_until_success(check_attempt_1)
+
+    CRAWLOS.destroy()
+    crawlos = CRAWLOS(config=config)
+    CRAWLOS.launch()
+
+    def check_attempt_2() -> None:
+        assert parent_handle.get_status().recovery_attempts == 2
+        assert child_handle.get_status().recovery_attempts == 2
+
+    retry_until_success(check_attempt_2)
+
+    CRAWLOS.destroy()
+    crawlos = CRAWLOS(config=config)
+    CRAWLOS.launch()
+
+    def check_attempt_3() -> None:
+        assert parent_handle.get_status().recovery_attempts == 3
+        assert child_handle.get_status().recovery_attempts == 3
+        assert (
+            child_handle.get_status().status
+            == WorkflowStatusString.MAX_RECOVERY_ATTEMPTS_EXCEEDED.value
+        )
+        assert parent_handle.get_status().status == WorkflowStatusString.ERROR.value
+        assert isinstance(
+            parent_handle.get_status().error,
+            CRAWLOSAwaitedWorkflowMaxRecoveryAttemptsExceeded,
+        )
+
+    retry_until_success(check_attempt_3)
+    event.set()
+    CRAWLOS.destroy(destroy_registry=True)
