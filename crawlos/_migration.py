@@ -259,6 +259,19 @@ CREATE INDEX "idx_workflow_status_parent_workflow_id" ON "{schema}"."workflow_st
 """
 
 
+def get_crawlos_migration_nine(schema: str) -> str:
+    return f"""
+CREATE TABLE "{schema}".workflow_schedules (
+    schedule_id TEXT PRIMARY KEY,
+    schedule_name TEXT NOT NULL UNIQUE,
+    workflow_name TEXT NOT NULL,
+    schedule TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'ACTIVE',
+    context TEXT NOT NULL
+);
+"""
+
+
 def get_crawlos_migrations(schema: str, use_listen_notify: bool) -> list[str]:
     return [
         get_crawlos_migration_one(schema, use_listen_notify),
@@ -269,6 +282,7 @@ def get_crawlos_migrations(schema: str, use_listen_notify: bool) -> list[str]:
         get_crawlos_migration_six(schema),
         get_crawlos_migration_seven(schema),
         get_crawlos_migration_eight(schema),
+        get_crawlos_migration_nine(schema),
     ]
 
 
@@ -399,6 +413,17 @@ ALTER TABLE workflow_status ADD COLUMN "parent_workflow_id" TEXT DEFAULT NULL;
 CREATE INDEX "idx_workflow_status_parent_workflow_id" ON "workflow_status" ("parent_workflow_id");
 """
 
+sqlite_migration_nine = """
+CREATE TABLE workflow_schedules (
+    schedule_id TEXT PRIMARY KEY,
+    schedule_name TEXT NOT NULL UNIQUE,
+    workflow_name TEXT NOT NULL,
+    schedule TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'ACTIVE',
+    context TEXT NOT NULL
+);
+"""
+
 sqlite_migrations = [
     sqlite_migration_one,
     sqlite_migration_two,
@@ -408,4 +433,5 @@ sqlite_migrations = [
     sqlite_migration_six,
     sqlite_migration_seven,
     sqlite_migration_eight,
+    sqlite_migration_nine,
 ]

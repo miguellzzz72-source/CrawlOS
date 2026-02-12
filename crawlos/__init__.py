@@ -8,13 +8,25 @@ from ._context import (
     SetWorkflowTimeout,
 )
 from ._core import StepOptions
-from ._crawlos import CRAWLOS, CRAWLOSConfiguredInstance, WorkflowHandle, WorkflowHandleAsync
+from ._crawlos import (
+    CRAWLOS,
+    CRAWLOSConfiguredInstance,
+    ScheduleInput,
+    WorkflowHandle,
+    WorkflowHandleAsync,
+)
 from ._crawlos_config import CRAWLOSConfig
 from ._debouncer import Debouncer, DebouncerClient
 from ._kafka_message import KafkaMessage
 from ._queue import Queue
 from ._serialization import Serializer
-from ._sys_db import StepInfo, WorkflowStatus, WorkflowStatusString
+from ._sys_db import (
+    ClientScheduleInput,
+    StepInfo,
+    WorkflowSchedule,
+    WorkflowStatus,
+    WorkflowStatusString,
+)
 from .cli.migration import run_crawlos_database_migrations
 
 __all__ = [
@@ -24,6 +36,7 @@ __all__ = [
     "CRAWLOSConfiguredInstance",
     "CRAWLOSContextEnsure",
     "CRAWLOSContextSetAuth",
+    "ScheduleInput",
     "EnqueueOptions",
     "KafkaMessage",
     "SetWorkflowID",
@@ -33,6 +46,8 @@ __all__ = [
     "StepOptions",
     "WorkflowHandle",
     "WorkflowHandleAsync",
+    "WorkflowSchedule",
+    "ClientScheduleInput",
     "WorkflowStatus",
     "WorkflowStatusString",
     "error",
