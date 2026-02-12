@@ -1,7 +1,7 @@
 import asyncio
 import time
 import uuid
-from typing import List, Optional, cast
+from typing import Any, List, Optional, cast
 
 import pytest
 import sqlalchemy as sa
@@ -19,6 +19,7 @@ from crawlos._context import assert_current_crawlos_context
 from crawlos._crawlos import WorkflowHandle
 from crawlos._crawlos_config import ConfigFile
 from crawlos._error import CRAWLOSAwaitedWorkflowCancelledError, CRAWLOSException
+from crawlos._schemas.system_database import SystemSchema
 
 
 @pytest.mark.asyncio
@@ -688,3 +689,64 @@ async def test_child_workflow_async(crawlos: CRAWLOS) -> None:
     async_child_status = await CRAWLOS.get_workflow_status_async(async_child_id)
     assert async_child_status is not None
     assert async_child_status.parent_workflow_id == parent_id
+
+
+@pytest.mark.asyncio
+async def test_workflow_recovery_async(crawlos: CRAWLOS, config: CRAWLOSConfig) -> None:
+    CRAWLOS.destroy(destroy_registry=True)
+    crawlos = CRAWLOS(config=config)
+    CRAWLOS.launch()
+
+    step_counter: int = 0
+    wf_counter: int = 0
+    value = "value"
+
+    wf_event_loop_id: int = 0
+
+    @CRAWLOS.workflow()
+    async def test_workflow(var: str, var2: str) -> str:
+        nonlocal wf_counter, wf_event_loop_id
+        wf_counter += 1
+        wf_event_loop_id = id(asyncio.get_running_loop())
+        output = await test_step(var2)
+        assert output == var2
+        return var
+
+    @CRAWLOS.step()
+    async def test_step(var2: str) -> str:
+        nonlocal step_counter
+        step_counter += 1
+        return var2
+
+    test_event_loop_id = id(asyncio.get_running_loop())
+
+    workflow_id = str(uuid.uuid4())
+    with SetWorkflowID(workflow_id):
+        assert (await test_workflow(value, value)) == value
+    # Verify the workflow runs in the test event loop
+    assert wf_event_loop_id == test_event_loop_id
+    # Change the workflow status to pending
+    with crawlos._sys_db.engine.begin() as c:
+        c.execute(
+            sa.update(SystemSchema.workflow_status)
+            .values({"status": "PENDING", "name": test_workflow.__qualname__})
+            .where(SystemSchema.workflow_status.c.workflow_uuid == workflow_id)
+        )
+
+    # Run recovery (which is fundamentally sync) in a thread
+    def recover_in_thread() -> Any:
+        handles = CRAWLOS._recover_pending_workflows()
+        assert len(handles) == 1
+        return handles[0].get_result()
+
+    recovered_result = await asyncio.to_thread(recover_in_thread)
+    assert recovered_result
+    assert wf_counter == 2
+    assert step_counter == 1
+    # Verify the recovered workflow runs in the test event loop
+    assert wf_event_loop_id == test_event_loop_id
+
+    # Test that there was a recovery attempt of this
+    stat = await CRAWLOS.get_workflow_status_async(workflow_id)
+    assert stat
+    assert stat.recovery_attempts == 2
