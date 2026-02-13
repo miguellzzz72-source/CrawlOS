@@ -644,10 +644,11 @@ class CRAWLOS:
 
             # Flush handlers and add OTLP to all loggers if enabled
             # to enable their export in CRAWLOS Cloud
-            for handler in crawlos_logger.handlers:
-                handler.flush()
-            add_otlp_to_all_loggers()
-            add_transformer_to_all_loggers()
+            if GlobalParams.crawlos_cloud:
+                for handler in crawlos_logger.handlers:
+                    handler.flush()
+                add_otlp_to_all_loggers()
+                add_transformer_to_all_loggers()
         except Exception as e:
             crawlos_logger.error(f"CRAWLOS failed to launch:", exc_info=e)
             raise
