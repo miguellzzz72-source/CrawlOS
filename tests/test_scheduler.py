@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from crawlos import CRAWLOS, CRAWLOSClient
+from crawlos import CRAWLOS, CRAWLOSClient, CRAWLOSConfiguredInstance
 from crawlos._error import CRAWLOSException
 
 from .conftest import retry_until_success
@@ -34,6 +34,7 @@ def test_schedule_crud(crawlos: CRAWLOS) -> None:
     assert schedules[0]["workflow_name"] == my_workflow.crawlos_function_name  # type: ignore
     assert schedules[0]["schedule"] == "* * * * *"
     assert schedules[0]["context"] == {"env": "test"}
+    assert schedules[0]["workflow_class_name"] is None
 
     # Get schedule by name
     sched = CRAWLOS.get_schedule("test-schedule")
@@ -43,6 +44,7 @@ def test_schedule_crud(crawlos: CRAWLOS) -> None:
     assert sched["schedule"] == "* * * * *"
     assert sched["schedule_id"] == schedules[0]["schedule_id"]
     assert sched["context"] == {"env": "test"}
+    assert sched["workflow_class_name"] is None
 
     # Get nonexistent schedule
     assert CRAWLOS.get_schedule("nonexistent") is None
@@ -214,11 +216,13 @@ def test_schedule_crud_from_workflow(crawlos: CRAWLOS) -> None:
         assert len(schedules) == 1
         assert schedules[0]["schedule_name"] == "wf-schedule"
         assert schedules[0]["context"] == {"from": "workflow"}
+        assert schedules[0]["workflow_class_name"] is None
 
         sched = CRAWLOS.get_schedule("wf-schedule")
         assert sched is not None
         assert sched["schedule_name"] == "wf-schedule"
         assert sched["context"] == {"from": "workflow"}
+        assert sched["workflow_class_name"] is None
 
         CRAWLOS.delete_schedule("wf-schedule")
         assert CRAWLOS.get_schedule("wf-schedule") is None
@@ -496,6 +500,7 @@ def test_client_schedule_crud(client: CRAWLOSClient) -> None:
     assert schedules[0]["workflow_name"] == "some.workflow"
     assert schedules[0]["schedule"] == "* * * * *"
     assert schedules[0]["context"] == {"tenant": "acme"}
+    assert schedules[0]["workflow_class_name"] is None
 
     # Get schedule by name
     sched = client.get_schedule("client-schedule")
@@ -503,6 +508,7 @@ def test_client_schedule_crud(client: CRAWLOSClient) -> None:
     assert sched["schedule_name"] == "client-schedule"
     assert sched["schedule_id"] == schedules[0]["schedule_id"]
     assert sched["context"] == {"tenant": "acme"}
+    assert sched["workflow_class_name"] is None
 
     # Get nonexistent schedule
     assert client.get_schedule("nonexistent") is None
@@ -830,3 +836,59 @@ async def test_client_schedule_crud_async(client: CRAWLOSClient) -> None:
     await client.delete_schedule_async("async-client")
     assert await client.get_schedule_async("async-client") is None
     assert len(await client.list_schedules_async()) == 0
+
+
+def test_static_class_method_schedule(crawlos: CRAWLOS) -> None:
+    received: list[Any] = []
+
+    @CRAWLOS.crawlos_class()
+    class MyScheduledClass:
+        @staticmethod
+        @CRAWLOS.workflow()
+        def scheduled_wf(scheduled_at: datetime, ctx: Any) -> None:
+            received.append(ctx)
+
+    CRAWLOS.create_schedule(
+        schedule_name="static-class-schedule",
+        workflow_fn=MyScheduledClass.scheduled_wf,
+        schedule="* * * * * *",
+        context={"class": True},
+    )
+
+    sched = CRAWLOS.get_schedule("static-class-schedule")
+    assert sched is not None
+    assert (
+        sched["workflow_class_name"]
+        == "test_static_class_method_schedule.<locals>.MyScheduledClass"
+    )
+    assert sched["context"] == {"class": True}
+
+    def check_fired() -> None:
+        assert len(received) >= 2
+        assert all(c == {"class": True} for c in received)
+
+    retry_until_success(check_fired)
+
+    CRAWLOS.delete_schedule("static-class-schedule")
+
+
+def test_instance_method_schedule_rejected(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.crawlos_class()
+    class MyConfigured(CRAWLOSConfiguredInstance):
+        def __init__(self) -> None:
+            super().__init__("my-config")
+
+        @CRAWLOS.workflow()
+        def scheduled_wf(self, scheduled_at: datetime, ctx: Any) -> None:
+            pass
+
+    inst = MyConfigured()
+
+    with pytest.raises(
+        CRAWLOSException, match="Configured instance methods cannot be used"
+    ):
+        CRAWLOS.create_schedule(
+            schedule_name="instance-schedule",
+            workflow_fn=inst.scheduled_wf,
+            schedule="* * * * *",
+        )
