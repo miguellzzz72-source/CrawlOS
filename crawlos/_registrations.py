@@ -5,6 +5,7 @@ from types import FunctionType
 from typing import Any, Callable, List, Literal, Optional, Tuple, Type, cast
 
 from crawlos._error import CRAWLOSWorkflowFunctionNotFoundError
+from crawlos._serialization import WorkflowSerializationFormat
 
 DEFAULT_MAX_RECOVERY_ATTEMPTS = 100
 
@@ -48,12 +49,19 @@ class CRAWLOSFuncType(Enum):
     Instance = 4
 
 
+ValidateArgsCallable = Callable[
+    [Tuple[Any, ...], dict[str, Any]], Tuple[Tuple[Any, ...], dict[str, Any]]
+]
+
+
 @dataclass
 class CRAWLOSFuncInfo:
     class_info: Optional[CRAWLOSClassInfo] = None
     func_type: CRAWLOSFuncType = CRAWLOSFuncType.Unknown
     required_roles: Optional[List[str]] = None
     max_recovery_attempts: Optional[int] = DEFAULT_MAX_RECOVERY_ATTEMPTS
+    serialization_type: Optional["WorkflowSerializationFormat"] = None
+    validate_args: Optional[ValidateArgsCallable] = None
 
 
 def get_or_create_class_info(

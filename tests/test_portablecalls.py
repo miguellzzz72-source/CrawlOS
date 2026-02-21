@@ -1,0 +1,1298 @@
+import json
+import os
+import subprocess
+import time
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+
+import pytest
+import sqlalchemy as sa
+
+from crawlos import CRAWLOS, CRAWLOSConfig, Queue, WorkflowHandle, pydantic_args_validator
+from crawlos._client import CRAWLOSClient
+from crawlos._schemas.system_database import SystemSchema
+from crawlos._serialization import (
+    CRAWLOSDefaultSerializer,
+    CRAWLOSPortableJSON,
+    PortableWorkflowError,
+    Serializer,
+    WorkflowSerializationFormat,
+)
+
+
+def workflow_func(
+    s: str,
+    x: int,
+    o: Dict[str, Any],
+    wfid: Optional[str] = None,
+) -> str:
+    CRAWLOS.set_event("defstat", {"status": "Happy"})
+    CRAWLOS.set_event(
+        "nstat",
+        {"status": "Happy"},
+        serialization_type=WorkflowSerializationFormat.NATIVE,
+    )
+    CRAWLOS.set_event(
+        "pstat",
+        {"status": "Happy"},
+        serialization_type=WorkflowSerializationFormat.PORTABLE,
+    )
+
+    CRAWLOS.write_stream("defstream", {"stream": "OhYeah"})
+    CRAWLOS.write_stream(
+        "nstream",
+        {"stream": "OhYeah"},
+        serialization_type=WorkflowSerializationFormat.NATIVE,
+    )
+    CRAWLOS.write_stream(
+        "pstream",
+        {"stream": "OhYeah"},
+        serialization_type=WorkflowSerializationFormat.PORTABLE,
+    )
+
+    if wfid is not None:
+        CRAWLOS.send(wfid, {"message": "Hello!"}, "default")
+        CRAWLOS.send(
+            wfid,
+            {"message": "Hello!"},
+            "native",
+            serialization_type=WorkflowSerializationFormat.NATIVE,
+        )
+        CRAWLOS.send(
+            wfid,
+            {"message": "Hello!"},
+            "portable",
+            serialization_type=WorkflowSerializationFormat.PORTABLE,
+        )
+
+    r = CRAWLOS.recv("incoming")
+
+    return f"{s}-{x}-{o['k']}:{','.join(o['v'])}@{json.dumps(r)}"
+
+
+def test_portable_ser(crawlos: CRAWLOS, client: CRAWLOSClient) -> None:
+    @CRAWLOS.crawlos_class("workflows")
+    class WFTest:
+        @staticmethod
+        @CRAWLOS.workflow(name="workflowDefault")
+        def defSerDefault(
+            s: str,
+            x: int,
+            o: Dict[str, Any],
+            wfid: Optional[str] = None,
+        ) -> str:
+            CRAWLOS.logger.info("defSerDefault was called...")
+            return workflow_func(s, x, o, wfid)
+
+        @staticmethod
+        @CRAWLOS.workflow(
+            name="workflowPortable",
+            serialization_type=WorkflowSerializationFormat.PORTABLE,
+        )
+        def defSerPortable(
+            s: str,
+            x: int,
+            o: Dict[str, Any],
+            wfid: Optional[str] = None,
+        ) -> str:
+            CRAWLOS.logger.info("defSerPortable was called...")
+            return workflow_func(s, x, o, wfid)
+
+        @classmethod
+        @CRAWLOS.workflow(
+            name="workflowPortableCls",
+            serialization_type=WorkflowSerializationFormat.PORTABLE,
+        )
+        def defSerPortableCls(
+            cls,
+            s: str,
+            x: int,
+            o: Dict[str, Any],
+            wfid: Optional[str] = None,
+        ) -> str:
+            CRAWLOS.logger.info("defSerPortableCls was called...")
+            return workflow_func(s, x, o, wfid)
+
+        @classmethod
+        @CRAWLOS.workflow(name="simpleRecv")
+        def recv(cls, topic: str) -> Any:
+            return CRAWLOS.recv(topic)
+
+        last_wf_id: str | None = ""
+
+        @staticmethod
+        @CRAWLOS.workflow(
+            name="workflowPortableError",
+            serialization_type=WorkflowSerializationFormat.PORTABLE,
+        )
+        def defSerError() -> None:
+            WFTest.last_wf_id = CRAWLOS.workflow_id
+            raise Exception("This is just a plain error")
+
+    queue = Queue("testq")
+
+    def check_wf_ser(wfid: str, ser: str) -> None:
+        with crawlos._sys_db.engine.connect() as c:
+            result = c.execute(
+                sa.select(SystemSchema.workflow_status.c.serialization).where(
+                    SystemSchema.workflow_status.c.workflow_uuid == wfid,
+                )
+            )
+            row = result.fetchone()
+            assert row is not None
+            assert row.serialization == ser
+
+    def check_msg_ser(dstdid: str, topic: str, ser: str) -> None:
+        with crawlos._sys_db.engine.connect() as c:
+            result = c.execute(
+                sa.select(SystemSchema.notifications.c.serialization).where(
+                    SystemSchema.notifications.c.destination_uuid == dstdid,
+                    SystemSchema.notifications.c.topic == topic,
+                )
+            )
+            row = result.fetchone()
+            assert row is not None
+            assert row.serialization == ser
+
+    def check_evt_ser(wfid: str, key: str, ser: str) -> None:
+        with crawlos._sys_db.engine.connect() as c:
+            result = c.execute(
+                sa.select(SystemSchema.workflow_events.c.serialization).where(
+                    SystemSchema.workflow_events.c.workflow_uuid == wfid,
+                    SystemSchema.workflow_events.c.key == key,
+                )
+            )
+            row = result.fetchone()
+
+            assert row is not None
+
+            assert row.serialization == ser
+
+    def check_stream_ser(wfid: str, key: str, ser: str) -> None:
+        with crawlos._sys_db.engine.connect() as c:
+            result = c.execute(
+                sa.select(SystemSchema.streams.c.serialization).where(
+                    SystemSchema.streams.c.workflow_uuid == wfid,
+                    SystemSchema.streams.c.key == key,
+                )
+            )
+            row = result.fetchone()
+
+            assert row is not None
+
+            assert row.serialization == ser
+
+    # Run WF with default serialization
+    # But first, receivers
+    drpwfh = CRAWLOS.start_workflow(WFTest.recv, "native")
+    wfhd = CRAWLOS.start_workflow(
+        WFTest.defSerDefault, "s", 1, {"k": "k", "v": ["v"]}, drpwfh.workflow_id
+    )
+    CRAWLOS.send(wfhd.workflow_id, "m", "incoming")
+    assert CRAWLOS.get_event(wfhd.workflow_id, "defstat") == {"status": "Happy"}
+    assert CRAWLOS.get_event(wfhd.workflow_id, "nstat") == {"status": "Happy"}
+    assert CRAWLOS.get_event(wfhd.workflow_id, "pstat") == {"status": "Happy"}
+    ddread = list(CRAWLOS.read_stream(wfhd.workflow_id, "defstream"))
+    assert ddread == [{"stream": "OhYeah"}]
+    dnread = list(CRAWLOS.read_stream(wfhd.workflow_id, "nstream"))
+    assert dnread == [{"stream": "OhYeah"}]
+    dpread = list(CRAWLOS.read_stream(wfhd.workflow_id, "pstream"))
+    assert dpread == [{"stream": "OhYeah"}]
+
+    rvd = wfhd.get_result()
+    assert rvd == 's-1-k:v@"m"'
+    assert drpwfh.get_result() == {"message": "Hello!"}
+
+    # Snoop the DB to make sure serialization format is correct
+    # WF
+    check_wf_ser(wfhd.workflow_id, CRAWLOSDefaultSerializer.name())
+    # Messages
+    check_msg_ser(drpwfh.workflow_id, "default", CRAWLOSDefaultSerializer.name())
+    # check_msg_ser(drpwfh.workflow_id, 'native', CRAWLOSDefaultSerializer.name()) # This got deleted
+    check_msg_ser(drpwfh.workflow_id, "portable", CRAWLOSPortableJSON.name())
+
+    # Events
+    check_evt_ser(wfhd.workflow_id, "defstat", CRAWLOSDefaultSerializer.name())
+    check_evt_ser(wfhd.workflow_id, "nstat", CRAWLOSDefaultSerializer.name())
+    check_evt_ser(wfhd.workflow_id, "pstat", CRAWLOSPortableJSON.name())
+
+    # Streams
+    check_stream_ser(wfhd.workflow_id, "defstream", CRAWLOSDefaultSerializer.name())
+    check_stream_ser(wfhd.workflow_id, "nstream", CRAWLOSDefaultSerializer.name())
+    check_stream_ser(wfhd.workflow_id, "pstream", CRAWLOSPortableJSON.name())
+
+    # Run with portable serialization
+    for fmt in ["crawlos", "client", "cclient"]:
+        drpwfh = CRAWLOS.start_workflow(WFTest.recv, "portable")
+        if fmt == "client":
+            wfhd = client.enqueue(
+                {
+                    "queue_name": "testq",
+                    # "class_name": "workflows", # Static does not actually register with the class_name
+                    "workflow_name": "workflowPortable",
+                    "serialization_type": WorkflowSerializationFormat.PORTABLE,
+                },
+                "s",
+                1,
+                {"k": "k", "v": ["v"]},
+                drpwfh.workflow_id,
+            )
+        elif fmt == "cclient":
+            wfhd = client.enqueue(
+                {
+                    "queue_name": "testq",
+                    "class_name": "workflows",
+                    "workflow_name": "workflowPortableCls",
+                    "serialization_type": WorkflowSerializationFormat.PORTABLE,
+                },
+                "s",
+                1,
+                {"k": "k", "v": ["v"]},
+                drpwfh.workflow_id,
+            )
+        else:
+            wfhd = CRAWLOS.start_workflow(
+                WFTest.defSerPortable,
+                "s",
+                1,
+                {"k": "k", "v": ["v"]},
+                drpwfh.workflow_id,
+            )
+        CRAWLOS.send(wfhd.workflow_id, "m", "incoming")
+        assert CRAWLOS.get_event(wfhd.workflow_id, "defstat") == {"status": "Happy"}
+        assert CRAWLOS.get_event(wfhd.workflow_id, "nstat") == {"status": "Happy"}
+        assert CRAWLOS.get_event(wfhd.workflow_id, "pstat") == {"status": "Happy"}
+        ddread = list(CRAWLOS.read_stream(wfhd.workflow_id, "defstream"))
+        assert ddread == [{"stream": "OhYeah"}]
+        dnread = list(CRAWLOS.read_stream(wfhd.workflow_id, "nstream"))
+        assert dnread == [{"stream": "OhYeah"}]
+        dpread = list(CRAWLOS.read_stream(wfhd.workflow_id, "pstream"))
+        assert dpread == [{"stream": "OhYeah"}]
+
+        rvd = wfhd.get_result()
+        assert rvd == 's-1-k:v@"m"'
+        assert drpwfh.get_result() == {"message": "Hello!"}
+
+        # Snoop the DB to make sure serialization format is correct
+        # WF
+        check_wf_ser(wfhd.workflow_id, CRAWLOSPortableJSON.name())
+        # Messages
+        check_msg_ser(drpwfh.workflow_id, "default", CRAWLOSPortableJSON.name())
+        check_msg_ser(drpwfh.workflow_id, "native", CRAWLOSDefaultSerializer.name())
+        # check_msg_ser(drpwfh.workflow_id, "portable", CRAWLOSPortableJSON.name()) # This got deleted
+
+        # Events
+        check_evt_ser(wfhd.workflow_id, "defstat", CRAWLOSPortableJSON.name())
+        check_evt_ser(wfhd.workflow_id, "nstat", CRAWLOSDefaultSerializer.name())
+        check_evt_ser(wfhd.workflow_id, "pstat", CRAWLOSPortableJSON.name())
+
+        # Streams
+        check_stream_ser(wfhd.workflow_id, "defstream", CRAWLOSPortableJSON.name())
+        check_stream_ser(wfhd.workflow_id, "nstream", CRAWLOSDefaultSerializer.name())
+        check_stream_ser(wfhd.workflow_id, "pstream", CRAWLOSPortableJSON.name())
+
+    # Test copy+paste workflow
+    # Export w/ children
+    expwf = crawlos._sys_db.export_workflow(wfhd.workflow_id, export_children=True)
+    assert 1 == len(expwf)
+    assert 10 == len(expwf[0]["operation_outputs"])
+    assert wfhd.workflow_id == expwf[0]["workflow_status"]["workflow_uuid"]
+    # Delete so it can be reimported
+    CRAWLOS.delete_workflow(wfhd.workflow_id, delete_children=True)
+    # Verify step outputs are deleted
+    pwfs = CRAWLOS.list_workflows(workflow_ids=[wfhd.workflow_id])
+    psteps = CRAWLOS.list_workflow_steps(wfhd.workflow_id)
+    assert 0 == len(pwfs)
+    assert 0 == len(psteps)
+
+    # Import after deletion
+    crawlos._sys_db.import_workflow(expwf)
+
+    # Check that everything is still there
+    rvd = wfhd.get_result()
+    assert rvd == 's-1-k:v@"m"'
+    # WF
+    check_wf_ser(wfhd.workflow_id, CRAWLOSPortableJSON.name())
+    # Messages
+    check_msg_ser(drpwfh.workflow_id, "default", CRAWLOSPortableJSON.name())
+    check_msg_ser(drpwfh.workflow_id, "native", CRAWLOSDefaultSerializer.name())
+    # check_msg_ser(drpwfh.workflow_id, "portable", CRAWLOSPortableJSON.name()) # This got deleted
+    # Events
+    check_evt_ser(wfhd.workflow_id, "defstat", CRAWLOSPortableJSON.name())
+    check_evt_ser(wfhd.workflow_id, "nstat", CRAWLOSDefaultSerializer.name())
+    check_evt_ser(wfhd.workflow_id, "pstat", CRAWLOSPortableJSON.name())
+    # Streams
+    check_stream_ser(wfhd.workflow_id, "defstream", CRAWLOSPortableJSON.name())
+    check_stream_ser(wfhd.workflow_id, "nstream", CRAWLOSDefaultSerializer.name())
+    check_stream_ser(wfhd.workflow_id, "pstream", CRAWLOSPortableJSON.name())
+
+    # Reexecute
+    crawlos._sys_db.update_workflow_outcome(wfhd.workflow_id, "PENDING")
+    wfhrex = crawlos._execute_workflow_id(wfhd.workflow_id)
+    assert wfhrex.get_result() == 's-1-k:v@"m"'
+
+    # Errors
+    with pytest.raises(Exception):
+        WFTest.defSerError()
+    lwfid = WFTest.last_wf_id
+    assert lwfid is not None
+    check_wf_ser(lwfid, CRAWLOSPortableJSON.name())
+    with pytest.raises(PortableWorkflowError) as ex_info:
+        CRAWLOS.retrieve_workflow(lwfid).get_result()
+    assert ex_info.value.name == "Exception"
+    assert ex_info.value.message == "This is just a plain error"
+
+
+def test_directinsert_workflows(crawlos: CRAWLOS) -> None:
+    dburl = crawlos._config["system_database_url"]
+    assert dburl is not None
+    schema = "crawlos." if dburl.startswith("postgres") else ""
+
+    @CRAWLOS.crawlos_class("workflows")
+    class WFTest:
+        @classmethod
+        @CRAWLOS.workflow(name="workflowPortable")
+        def defSerPortable(
+            cls,
+            s: str,
+            x: int,
+            o: Dict[str, Any],
+            wfid: Optional[str] = None,
+        ) -> str:
+            CRAWLOS.logger.info("defSerPortable was called...")
+            return workflow_func(s, x, o, wfid)
+
+    queue = Queue("testq")
+
+    id = str(uuid.uuid4())
+    with crawlos._sys_db.engine.begin() as c:
+        c.execute(
+            sa.text(
+                f"""
+            INSERT INTO {schema}workflow_status(
+              workflow_uuid,
+              name,
+              class_name,
+              queue_name,
+              status,
+              inputs,
+              created_at,
+              serialization
+            )
+            VALUES (:workflow_uuid, :name, :class_name, :queue_name, :status, :inputs, :created_at, :serialization);
+            """
+            ),
+            {
+                "workflow_uuid": id,
+                "name": "workflowPortable",
+                "class_name": "workflows",
+                "queue_name": "testq",
+                "status": "ENQUEUED",
+                "inputs": json.dumps(
+                    {"positionalArgs": ["s", 1, {"k": "k", "v": ["v"]}]},
+                    separators=(",", ":"),
+                ),
+                # milliseconds since epoch
+                "created_at": int(time.time() * 1000),
+                "serialization": "portable_json",
+            },
+        )
+
+        c.execute(
+            sa.text(
+                f"""
+            INSERT INTO {schema}notifications(
+              destination_uuid,
+              topic,
+              message,
+              serialization
+            )
+            VALUES (:destination_uuid, :topic, :message, :serialization);
+            """
+            ),
+            {
+                "destination_uuid": id,
+                "topic": "incoming",
+                "message": json.dumps("M"),
+                "serialization": "portable_json",
+            },
+        )
+
+        c.commit()
+
+    wfh: WorkflowHandle[str] = CRAWLOS.retrieve_workflow(id)
+    res = wfh.get_result()
+    assert res == 's-1-k:v@"M"'
+
+
+def test_directinsert_invalid_json(crawlos: CRAWLOS) -> None:
+    """Inserting unparseable JSON into the inputs column should cause an ERROR, not infinite retry."""
+    dburl = crawlos._config["system_database_url"]
+    assert dburl is not None
+    schema = "crawlos." if dburl.startswith("postgres") else ""
+
+    @CRAWLOS.crawlos_class("workflows")
+    class WFTest:
+        @classmethod
+        @CRAWLOS.workflow(name="workflowPortable")
+        def defSerPortable(
+            cls,
+            s: str,
+            x: int,
+            o: Dict[str, Any],
+        ) -> str:
+            return f"{s}-{x}"
+
+    queue = Queue("testq_badjson")
+
+    wf_id = str(uuid.uuid4())
+    with crawlos._sys_db.engine.begin() as c:
+        c.execute(
+            sa.text(
+                f"""
+            INSERT INTO {schema}workflow_status(
+              workflow_uuid, name, class_name, queue_name, status,
+              inputs, created_at, serialization
+            )
+            VALUES (:workflow_uuid, :name, :class_name, :queue_name, :status,
+                    :inputs, :created_at, :serialization);
+            """
+            ),
+            {
+                "workflow_uuid": wf_id,
+                "name": "workflowPortable",
+                "class_name": "workflows",
+                "queue_name": "testq_badjson",
+                "status": "ENQUEUED",
+                "inputs": "this is not valid json {{{",
+                "created_at": int(time.time() * 1000),
+                "serialization": "portable_json",
+            },
+        )
+        c.commit()
+
+    wfh: WorkflowHandle[str] = CRAWLOS.retrieve_workflow(wf_id)
+    with pytest.raises(PortableWorkflowError) as exc_info:
+        wfh.get_result()
+    assert "JSONDecodeError" in exc_info.value.name
+
+
+def test_directinsert_wrong_args(crawlos: CRAWLOS) -> None:
+    """Inserting valid JSON with wrong argument structure should cause an ERROR."""
+    dburl = crawlos._config["system_database_url"]
+    assert dburl is not None
+    schema = "crawlos." if dburl.startswith("postgres") else ""
+
+    @CRAWLOS.crawlos_class("workflows")
+    class WFTest:
+        @classmethod
+        @CRAWLOS.workflow(name="workflowPortable")
+        def defSerPortable(
+            cls,
+            s: str,
+            x: int,
+            o: Dict[str, Any],
+        ) -> str:
+            return f"{s}-{x}-{o['k']}"
+
+    queue = Queue("testq_wrongargs")
+
+    # Test: missing required positional args (only 1 of 3)
+    wf_id = str(uuid.uuid4())
+    with crawlos._sys_db.engine.begin() as c:
+        c.execute(
+            sa.text(
+                f"""
+            INSERT INTO {schema}workflow_status(
+              workflow_uuid, name, class_name, queue_name, status,
+              inputs, created_at, serialization
+            )
+            VALUES (:workflow_uuid, :name, :class_name, :queue_name, :status,
+                    :inputs, :created_at, :serialization);
+            """
+            ),
+            {
+                "workflow_uuid": wf_id,
+                "name": "workflowPortable",
+                "class_name": "workflows",
+                "queue_name": "testq_wrongargs",
+                "status": "ENQUEUED",
+                "inputs": json.dumps(
+                    {"positionalArgs": ["s"]},
+                ),
+                "created_at": int(time.time() * 1000),
+                "serialization": "portable_json",
+            },
+        )
+        c.commit()
+
+    wfh: WorkflowHandle[str] = CRAWLOS.retrieve_workflow(wf_id)
+    with pytest.raises(PortableWorkflowError) as exc_info:
+        wfh.get_result()
+
+    # The workflow function is missing required arguments
+    assert "TypeError" in exc_info.value.name
+
+    # Test: wrong type that causes runtime error (int where dict expected)
+    wf_id2 = str(uuid.uuid4())
+    with crawlos._sys_db.engine.begin() as c:
+        c.execute(
+            sa.text(
+                f"""
+            INSERT INTO {schema}workflow_status(
+              workflow_uuid, name, class_name, queue_name, status,
+              inputs, created_at, serialization
+            )
+            VALUES (:workflow_uuid, :name, :class_name, :queue_name, :status,
+                    :inputs, :created_at, :serialization);
+            """
+            ),
+            {
+                "workflow_uuid": wf_id2,
+                "name": "workflowPortable",
+                "class_name": "workflows",
+                "queue_name": "testq_wrongargs",
+                "status": "ENQUEUED",
+                "inputs": json.dumps({"positionalArgs": ["s", 1, 42]}),
+                "created_at": int(time.time() * 1000),
+                "serialization": "portable_json",
+            },
+        )
+        c.commit()
+
+    wfh2: WorkflowHandle[str] = CRAWLOS.retrieve_workflow(wf_id2)
+    with pytest.raises(PortableWorkflowError) as exc_info:
+        wfh2.get_result()
+    # 42['k'] raises TypeError
+    assert "TypeError" in exc_info.value.name
+
+
+def test_directinsert_bogus_notification(crawlos: CRAWLOS) -> None:
+    """A bogus notification message (unparseable JSON) should cause the receiving
+    workflow to fail with ERROR, not hang or retry forever."""
+    dburl = crawlos._config["system_database_url"]
+    assert dburl is not None
+    schema = "crawlos." if dburl.startswith("postgres") else ""
+
+    @CRAWLOS.crawlos_class("workflows")
+    class WFTest:
+        @classmethod
+        @CRAWLOS.workflow(
+            name="workflowRecvTest",
+            serialization_type=WorkflowSerializationFormat.PORTABLE,
+        )
+        def recvWorkflow(cls, topic: str) -> Any:
+            return CRAWLOS.recv(topic)
+
+    queue = Queue("testq_bogusnotif")
+
+    # Test 1: Unparseable JSON in notification message
+    wf_id = str(uuid.uuid4())
+    with crawlos._sys_db.engine.begin() as c:
+        c.execute(
+            sa.text(
+                f"""
+            INSERT INTO {schema}workflow_status(
+              workflow_uuid, name, class_name, queue_name, status,
+              inputs, created_at, serialization
+            )
+            VALUES (:workflow_uuid, :name, :class_name, :queue_name, :status,
+                    :inputs, :created_at, :serialization);
+            """
+            ),
+            {
+                "workflow_uuid": wf_id,
+                "name": "workflowRecvTest",
+                "class_name": "workflows",
+                "queue_name": "testq_bogusnotif",
+                "status": "ENQUEUED",
+                "inputs": json.dumps({"positionalArgs": ["incoming"]}),
+                "created_at": int(time.time() * 1000),
+                "serialization": "portable_json",
+            },
+        )
+        c.execute(
+            sa.text(
+                f"""
+            INSERT INTO {schema}notifications(
+              destination_uuid, topic, message, serialization
+            )
+            VALUES (:destination_uuid, :topic, :message, :serialization);
+            """
+            ),
+            {
+                "destination_uuid": wf_id,
+                "topic": "incoming",
+                "message": "this is not valid json {{{",
+                "serialization": "portable_json",
+            },
+        )
+        c.commit()
+
+    wfh: WorkflowHandle[Any] = CRAWLOS.retrieve_workflow(wf_id)
+    with pytest.raises(PortableWorkflowError) as exc_info:
+        wfh.get_result()
+    assert "JSONDecodeError" in exc_info.value.name
+
+    # Test 2: Valid JSON but unexpected structure (object where scalar expected)
+    wf_id2 = str(uuid.uuid4())
+    with crawlos._sys_db.engine.begin() as c:
+        c.execute(
+            sa.text(
+                f"""
+            INSERT INTO {schema}workflow_status(
+              workflow_uuid, name, class_name, queue_name, status,
+              inputs, created_at, serialization
+            )
+            VALUES (:workflow_uuid, :name, :class_name, :queue_name, :status,
+                    :inputs, :created_at, :serialization);
+            """
+            ),
+            {
+                "workflow_uuid": wf_id2,
+                "name": "workflowRecvTest",
+                "class_name": "workflows",
+                "queue_name": "testq_bogusnotif",
+                "status": "ENQUEUED",
+                "inputs": json.dumps({"positionalArgs": ["incoming2"]}),
+                "created_at": int(time.time() * 1000),
+                "serialization": "portable_json",
+            },
+        )
+        c.execute(
+            sa.text(
+                f"""
+            INSERT INTO {schema}notifications(
+              destination_uuid, topic, message, serialization
+            )
+            VALUES (:destination_uuid, :topic, :message, :serialization);
+            """
+            ),
+            {
+                "destination_uuid": wf_id2,
+                "topic": "incoming2",
+                "message": json.dumps({"unexpected": "structure"}),
+                "serialization": "portable_json",
+            },
+        )
+        c.commit()
+
+    # This should succeed — recv just returns whatever was deserialized,
+    # the dict is valid JSON and gets delivered as-is
+    wfh2: WorkflowHandle[Any] = CRAWLOS.retrieve_workflow(wf_id2)
+    result = wfh2.get_result()
+    assert result == {"unexpected": "structure"}
+
+
+def test_directinsert_with_pydantic_validation(crawlos: CRAWLOS) -> None:
+    """Pydantic validation catches type mismatches before workflow execution."""
+    dburl = crawlos._config["system_database_url"]
+    assert dburl is not None
+    schema = "crawlos." if dburl.startswith("postgres") else ""
+
+    @CRAWLOS.crawlos_class("workflows")
+    class WFTest:
+        @classmethod
+        @CRAWLOS.workflow(
+            name="workflowValidated",
+            serialization_type=WorkflowSerializationFormat.PORTABLE,
+            validate_args=pydantic_args_validator,
+        )
+        def validatedWorkflow(
+            cls,
+            s: str,
+            x: int,
+            o: Dict[str, Any],
+        ) -> str:
+            return f"{s}-{x}-{o['k']}"
+
+    queue = Queue("testq_pydantic")
+
+    # Test 1: Valid args should succeed
+    wf_id_ok = str(uuid.uuid4())
+    with crawlos._sys_db.engine.begin() as c:
+        c.execute(
+            sa.text(
+                f"""
+            INSERT INTO {schema}workflow_status(
+              workflow_uuid, name, class_name, queue_name, status,
+              inputs, created_at, serialization
+            )
+            VALUES (:workflow_uuid, :name, :class_name, :queue_name, :status,
+                    :inputs, :created_at, :serialization);
+            """
+            ),
+            {
+                "workflow_uuid": wf_id_ok,
+                "name": "workflowValidated",
+                "class_name": "workflows",
+                "queue_name": "testq_pydantic",
+                "status": "ENQUEUED",
+                "inputs": json.dumps(
+                    {"positionalArgs": ["hello", 42, {"k": "key", "v": ["a", "b"]}]}
+                ),
+                "created_at": int(time.time() * 1000),
+                "serialization": "portable_json",
+            },
+        )
+        c.commit()
+
+    wfh_ok: WorkflowHandle[str] = CRAWLOS.retrieve_workflow(wf_id_ok)
+    assert wfh_ok.get_result() == "hello-42-key"
+
+    # Test: enqueue round-trip through the queue with portable serialization
+    wfh_enq = queue.enqueue(WFTest.validatedWorkflow, "enqueued", 7, {"k": "val"})
+    assert wfh_enq.get_result() == "enqueued-7-val"
+
+    # Test 2: String where int expected — pydantic should reject it
+    wf_id_bad_type = str(uuid.uuid4())
+    with crawlos._sys_db.engine.begin() as c:
+        c.execute(
+            sa.text(
+                f"""
+            INSERT INTO {schema}workflow_status(
+              workflow_uuid, name, class_name, queue_name, status,
+              inputs, created_at, serialization
+            )
+            VALUES (:workflow_uuid, :name, :class_name, :queue_name, :status,
+                    :inputs, :created_at, :serialization);
+            """
+            ),
+            {
+                "workflow_uuid": wf_id_bad_type,
+                "name": "workflowValidated",
+                "class_name": "workflows",
+                "queue_name": "testq_pydantic",
+                "status": "ENQUEUED",
+                "inputs": json.dumps(
+                    {"positionalArgs": ["hello", "not_a_number", {"k": "key"}]}
+                ),
+                "created_at": int(time.time() * 1000),
+                "serialization": "portable_json",
+            },
+        )
+        c.commit()
+
+    wfh_bad: WorkflowHandle[str] = CRAWLOS.retrieve_workflow(wf_id_bad_type)
+    with pytest.raises(PortableWorkflowError) as exc_info:
+        wfh_bad.get_result()
+    assert "ValueError" in exc_info.value.name
+    assert "validation" in exc_info.value.message.lower()
+
+    # Test 3: Missing required args — pydantic validator should catch it
+    wf_id_missing = str(uuid.uuid4())
+    with crawlos._sys_db.engine.begin() as c:
+        c.execute(
+            sa.text(
+                f"""
+            INSERT INTO {schema}workflow_status(
+              workflow_uuid, name, class_name, queue_name, status,
+              inputs, created_at, serialization
+            )
+            VALUES (:workflow_uuid, :name, :class_name, :queue_name, :status,
+                    :inputs, :created_at, :serialization);
+            """
+            ),
+            {
+                "workflow_uuid": wf_id_missing,
+                "name": "workflowValidated",
+                "class_name": "workflows",
+                "queue_name": "testq_pydantic",
+                "status": "ENQUEUED",
+                "inputs": json.dumps({"positionalArgs": ["hello"]}),
+                "created_at": int(time.time() * 1000),
+                "serialization": "portable_json",
+            },
+        )
+        c.commit()
+
+    wfh_missing: WorkflowHandle[str] = CRAWLOS.retrieve_workflow(wf_id_missing)
+    with pytest.raises(PortableWorkflowError) as exc_info:
+        wfh_missing.get_result()
+    assert "ValueError" in exc_info.value.name
+    assert "missing" in exc_info.value.message.lower()
+
+
+def test_directinsert_datetime_validation(crawlos: CRAWLOS) -> None:
+    """JSON has no native date type — pydantic should coerce ISO strings to datetime,
+    and reject values that aren't valid date strings."""
+    dburl = crawlos._config["system_database_url"]
+    assert dburl is not None
+    schema = "crawlos." if dburl.startswith("postgres") else ""
+
+    @CRAWLOS.crawlos_class("workflows")
+    class WFTest:
+        @classmethod
+        @CRAWLOS.workflow(
+            name="workflowWithDatetime",
+            serialization_type=WorkflowSerializationFormat.PORTABLE,
+            validate_args=pydantic_args_validator,
+        )
+        def datetimeWorkflow(
+            cls,
+            name: str,
+            due: datetime,
+            tags: List[str],
+        ) -> str:
+            return f"{name}@{due.isoformat()}#{','.join(tags)}"
+
+    queue = Queue("testq_datetime")
+
+    # Test 1: ISO date string should be coerced to datetime by pydantic
+    wf_id_ok = str(uuid.uuid4())
+    with crawlos._sys_db.engine.begin() as c:
+        c.execute(
+            sa.text(
+                f"""
+            INSERT INTO {schema}workflow_status(
+              workflow_uuid, name, class_name, queue_name, status,
+              inputs, created_at, serialization
+            )
+            VALUES (:workflow_uuid, :name, :class_name, :queue_name, :status,
+                    :inputs, :created_at, :serialization);
+            """
+            ),
+            {
+                "workflow_uuid": wf_id_ok,
+                "name": "workflowWithDatetime",
+                "class_name": "workflows",
+                "queue_name": "testq_datetime",
+                "status": "ENQUEUED",
+                "inputs": json.dumps(
+                    {
+                        "positionalArgs": [
+                            "task1",
+                            "2025-06-15T10:30:00",
+                            ["urgent", "review"],
+                        ]
+                    },
+                ),
+                "created_at": int(time.time() * 1000),
+                "serialization": "portable_json",
+            },
+        )
+        c.commit()
+
+    wfh_ok: WorkflowHandle[str] = CRAWLOS.retrieve_workflow(wf_id_ok)
+    result = wfh_ok.get_result()
+    assert "task1@2025-06-15T10:30:00" in result
+    assert "urgent,review" in result
+
+    # Test: enqueue round-trip with a real datetime object through portable serialization
+    dt = datetime(2026, 1, 20, 14, 0, 0)
+    wfh_enq = queue.enqueue(WFTest.datetimeWorkflow, "enqueued", dt, ["live"])
+    enq_result = wfh_enq.get_result()
+    assert "enqueued@2026-01-20T14:00:00" in enq_result
+    assert "live" in enq_result
+
+    # Test 2: Not a valid date string — pydantic should reject it
+    wf_id_bad = str(uuid.uuid4())
+    with crawlos._sys_db.engine.begin() as c:
+        c.execute(
+            sa.text(
+                f"""
+            INSERT INTO {schema}workflow_status(
+              workflow_uuid, name, class_name, queue_name, status,
+              inputs, created_at, serialization
+            )
+            VALUES (:workflow_uuid, :name, :class_name, :queue_name, :status,
+                    :inputs, :created_at, :serialization);
+            """
+            ),
+            {
+                "workflow_uuid": wf_id_bad,
+                "name": "workflowWithDatetime",
+                "class_name": "workflows",
+                "queue_name": "testq_datetime",
+                "status": "ENQUEUED",
+                "inputs": json.dumps(
+                    {
+                        "positionalArgs": [
+                            "task2",
+                            "not-a-date-at-all",
+                            ["tag"],
+                        ]
+                    },
+                ),
+                "created_at": int(time.time() * 1000),
+                "serialization": "portable_json",
+            },
+        )
+        c.commit()
+
+    wfh_bad: WorkflowHandle[str] = CRAWLOS.retrieve_workflow(wf_id_bad)
+    with pytest.raises(PortableWorkflowError) as exc_info:
+        wfh_bad.get_result()
+    assert "ValueError" in exc_info.value.name
+    assert "validation" in exc_info.value.message.lower()
+
+    # Test 3: A boolean where datetime expected — should be rejected
+    # (Note: pydantic coerces ints to datetime as unix timestamps, which is valid)
+    wf_id_bool = str(uuid.uuid4())
+    with crawlos._sys_db.engine.begin() as c:
+        c.execute(
+            sa.text(
+                f"""
+            INSERT INTO {schema}workflow_status(
+              workflow_uuid, name, class_name, queue_name, status,
+              inputs, created_at, serialization
+            )
+            VALUES (:workflow_uuid, :name, :class_name, :queue_name, :status,
+                    :inputs, :created_at, :serialization);
+            """
+            ),
+            {
+                "workflow_uuid": wf_id_bool,
+                "name": "workflowWithDatetime",
+                "class_name": "workflows",
+                "queue_name": "testq_datetime",
+                "status": "ENQUEUED",
+                "inputs": json.dumps(
+                    {
+                        "positionalArgs": [
+                            "task3",
+                            True,
+                            ["tag"],
+                        ]
+                    },
+                ),
+                "created_at": int(time.time() * 1000),
+                "serialization": "portable_json",
+            },
+        )
+        c.commit()
+
+    wfh_bool: WorkflowHandle[str] = CRAWLOS.retrieve_workflow(wf_id_bool)
+    with pytest.raises(PortableWorkflowError) as exc_info:
+        wfh_bool.get_result()
+    assert "ValueError" in exc_info.value.name
+
+
+def test_nodejs_invoke(crawlos: CRAWLOS) -> None:
+    dburl = crawlos._config["system_database_url"]
+    assert dburl is not None
+    if not dburl.startswith("postgres"):
+        CRAWLOS.logger.warning(
+            "Not a Postgres database - skipping TypeScript enqueue test"
+        )
+        return
+
+    @CRAWLOS.crawlos_class("workflows")
+    class WFTest:
+        @classmethod
+        @CRAWLOS.workflow(name="workflowPortable")
+        def defSerPortable(
+            cls,
+            s: str,
+            x: int,
+            o: Dict[str, Any],
+            wfid: Optional[str] = None,
+        ) -> str:
+            CRAWLOS.logger.info("defSerPortable was called...")
+            return workflow_func(s, x, o, wfid)
+
+        @classmethod
+        @CRAWLOS.workflow(
+            name="workflowRichTypes",
+            serialization_type=WorkflowSerializationFormat.PORTABLE,
+            validate_args=pydantic_args_validator,
+        )
+        def richTypes(
+            cls,
+            date: datetime,
+            items: List[Any],
+            nested: Dict[str, Any],
+        ) -> Dict[str, Any]:
+            CRAWLOS.logger.info("richTypes was called...")
+            CRAWLOS.set_event(
+                "date_event",
+                date,
+                serialization_type=WorkflowSerializationFormat.PORTABLE,
+            )
+            CRAWLOS.set_event(
+                "array_event",
+                items,
+                serialization_type=WorkflowSerializationFormat.PORTABLE,
+            )
+            CRAWLOS.set_event(
+                "map_event",
+                nested,
+                serialization_type=WorkflowSerializationFormat.PORTABLE,
+            )
+            msg = CRAWLOS.recv("rich_incoming")
+            return {
+                "date_echo": date.isoformat(timespec="milliseconds").replace(
+                    "+00:00", "Z"
+                ),
+                "date_obj": date,
+                "items": items,
+                "items_count": len(items),
+                "nested": nested,
+                "nested_keys": sorted(nested.keys()),
+                "received_msg": msg,
+            }
+
+    queue = Queue("testq")
+
+    script_path = os.path.join(
+        os.path.dirname(__file__), "ts_client", "bundles", "portableinvoke.cjs"
+    )
+    args = ["node", script_path, dburl]
+
+    env = os.environ.copy()
+    result = subprocess.run(args, env=env, capture_output=True, text=True)
+    assert result.returncode == 0, f"Worker failed with error: {result.stderr}"
+    CRAWLOS.logger.info(result.stdout)
+
+
+def test_custom_serializer_across_restarts(
+    config: CRAWLOSConfig,
+    cleanup_test_databases: None,
+) -> None:
+    """Test that serializer changes across CRAWLOS restarts are handled correctly.
+
+    Phase 1: Run workflows with the default (pickle) serializer.
+    Phase 2: Restart with a custom JSON serializer; verify old and new data are readable.
+    Phase 3: Restart without the custom serializer; verify old pickle data still works,
+             custom-serialized data raises TypeError on hard paths, and safe
+             introspection (list_workflows / list_workflow_steps) degrades gracefully.
+    """
+
+    class JsonSerializer(Serializer):
+        def serialize(self, data: Any) -> str:
+            return json.dumps(data)
+
+        def deserialize(self, serialized_data: str) -> Any:
+            return json.loads(serialized_data)
+
+        def name(self) -> str:
+            return "custom_json"
+
+    # --- DB inspection helpers ---
+    def check_wf_ser(engine: sa.Engine, wfid: str, expected_ser: str) -> None:
+        with engine.connect() as c:
+            row = c.execute(
+                sa.select(SystemSchema.workflow_status.c.serialization).where(
+                    SystemSchema.workflow_status.c.workflow_uuid == wfid,
+                )
+            ).fetchone()
+            assert row is not None
+            assert row.serialization == expected_ser
+
+    def check_evt_ser(
+        engine: sa.Engine, wfid: str, key: str, expected_ser: str
+    ) -> None:
+        with engine.connect() as c:
+            row = c.execute(
+                sa.select(SystemSchema.workflow_events.c.serialization).where(
+                    SystemSchema.workflow_events.c.workflow_uuid == wfid,
+                    SystemSchema.workflow_events.c.key == key,
+                )
+            ).fetchone()
+            assert row is not None
+            assert row.serialization == expected_ser
+
+    # --- Workflow registration helper ---
+    # Must produce the same qualified name each time so retrieve_workflow works
+    # across restarts.
+    def register_workflows() -> Any:
+        @CRAWLOS.workflow(name="ser_restart_workflow")
+        def ser_restart_workflow(val: str) -> str:
+            step_result = ser_restart_step(val)
+            CRAWLOS.set_event("evt_key", {"data": val})
+            return f"result_{step_result}"
+
+        @CRAWLOS.step()
+        def ser_restart_step(val: str) -> str:
+            return val
+
+        return ser_restart_workflow
+
+    sys_db_url = config["system_database_url"]
+    assert sys_db_url is not None
+
+    # ======= PHASE 1: Default serializer (py_pickle) =======
+    CRAWLOS.destroy(destroy_registry=True)
+    crawlos_inst = CRAWLOS(config=config)
+    CRAWLOS.launch()
+    phase_workflow = register_workflows()
+
+    handle1 = CRAWLOS.start_workflow(phase_workflow, "phase1")
+    result1 = handle1.get_result()
+    assert result1 == "result_phase1"
+    phase1_wfid = handle1.workflow_id
+
+    # Verify DB serialization column
+    check_wf_ser(crawlos_inst._sys_db.engine, phase1_wfid, CRAWLOSDefaultSerializer.name())
+    check_evt_ser(
+        crawlos_inst._sys_db.engine, phase1_wfid, "evt_key", CRAWLOSDefaultSerializer.name()
+    )
+
+    # Verify get_event works
+    assert CRAWLOS.get_event(phase1_wfid, "evt_key") == {"data": "phase1"}
+
+    # Verify list_workflows returns properly deserialized data
+    wfs = CRAWLOS.list_workflows(workflow_ids=[phase1_wfid])
+    assert len(wfs) == 1
+    assert wfs[0].output == "result_phase1"
+
+    # Verify list_workflow_steps returns step outputs
+    steps1 = CRAWLOS.list_workflow_steps(phase1_wfid)
+    assert len(steps1) >= 1
+
+    # CRAWLOSClient (default serializer) can also read phase 1 data
+    client = CRAWLOSClient(system_database_url=sys_db_url)
+    cwfs = client.list_workflows(workflow_ids=[phase1_wfid])
+    assert len(cwfs) == 1
+    assert cwfs[0].output == "result_phase1"
+    assert client.retrieve_workflow(phase1_wfid).get_result() == "result_phase1"
+    assert client.get_event(phase1_wfid, "evt_key") == {"data": "phase1"}
+    csteps = client.list_workflow_steps(phase1_wfid)
+    assert len(csteps) >= 1
+    client.destroy()
+
+    CRAWLOS.destroy(destroy_registry=True)
+
+    # ======= PHASE 2: Custom serializer (custom_json) =======
+    config["serializer"] = JsonSerializer()
+    crawlos_inst = CRAWLOS(config=config)
+    CRAWLOS.launch()
+    phase_workflow = register_workflows()
+
+    handle2 = CRAWLOS.start_workflow(phase_workflow, "phase2")
+    result2 = handle2.get_result()
+    assert result2 == "result_phase2"
+    phase2_wfid = handle2.workflow_id
+
+    # Verify DB uses custom_json for the new workflow
+    check_wf_ser(crawlos_inst._sys_db.engine, phase2_wfid, "custom_json")
+    check_evt_ser(crawlos_inst._sys_db.engine, phase2_wfid, "evt_key", "custom_json")
+
+    # Phase 1 data (py_pickle) is still readable because it's a built-in serializer
+    assert CRAWLOS.retrieve_workflow(phase1_wfid).get_result() == "result_phase1"
+    assert CRAWLOS.get_event(phase1_wfid, "evt_key") == {"data": "phase1"}
+
+    # list_workflows sees both, all properly deserialized
+    wfs = CRAWLOS.list_workflows(workflow_ids=[phase1_wfid, phase2_wfid])
+    assert len(wfs) == 2
+    wf_by_id = {wf.workflow_id: wf for wf in wfs}
+    assert wf_by_id[phase1_wfid].output == "result_phase1"
+    assert wf_by_id[phase2_wfid].output == "result_phase2"
+
+    # CRAWLOSClient with the custom serializer reads both phases correctly
+    client_custom = CRAWLOSClient(
+        system_database_url=sys_db_url, serializer=JsonSerializer()
+    )
+    assert client_custom.retrieve_workflow(phase1_wfid).get_result() == "result_phase1"
+    assert client_custom.retrieve_workflow(phase2_wfid).get_result() == "result_phase2"
+    assert client_custom.get_event(phase1_wfid, "evt_key") == {"data": "phase1"}
+    assert client_custom.get_event(phase2_wfid, "evt_key") == {"data": "phase2"}
+    cwfs = client_custom.list_workflows(workflow_ids=[phase1_wfid, phase2_wfid])
+    assert len(cwfs) == 2
+    cwf_by_id = {wf.workflow_id: wf for wf in cwfs}
+    assert cwf_by_id[phase1_wfid].output == "result_phase1"
+    assert cwf_by_id[phase2_wfid].output == "result_phase2"
+    client_custom.destroy()
+
+    # CRAWLOSClient without the custom serializer: safe paths degrade gracefully
+    client_default = CRAWLOSClient(system_database_url=sys_db_url)
+    # Phase 1 data still readable (py_pickle is built-in)
+    assert client_default.retrieve_workflow(phase1_wfid).get_result() == "result_phase1"
+    assert client_default.get_event(phase1_wfid, "evt_key") == {"data": "phase1"}
+    # Phase 2 data raises TypeError on hard paths
+    with pytest.raises(TypeError, match="custom_json is not available"):
+        client_default.retrieve_workflow(phase2_wfid).get_result()
+    with pytest.raises(TypeError, match="custom_json is not available"):
+        client_default.get_event(phase2_wfid, "evt_key")
+    # list_workflows returns raw strings for phase 2 data
+    cwfs = client_default.list_workflows(workflow_ids=[phase1_wfid, phase2_wfid])
+    assert len(cwfs) == 2
+    cwf_by_id = {wf.workflow_id: wf for wf in cwfs}
+    assert cwf_by_id[phase1_wfid].output == "result_phase1"
+    assert isinstance(cwf_by_id[phase2_wfid].output, str)
+    assert cwf_by_id[phase2_wfid].output == json.dumps("result_phase2")
+    client_default.destroy()
+
+    CRAWLOS.destroy(destroy_registry=True)
+
+    # ======= PHASE 3: Back to default serializer (custom removed) =======
+    config.pop("serializer", None)
+    crawlos_inst = CRAWLOS(config=config)
+    CRAWLOS.launch()
+    phase_workflow = register_workflows()
+
+    # Phase 1 data (py_pickle) still works fine
+    assert CRAWLOS.retrieve_workflow(phase1_wfid).get_result() == "result_phase1"
+    assert CRAWLOS.get_event(phase1_wfid, "evt_key") == {"data": "phase1"}
+
+    # Phase 2 data (custom_json) raises TypeError on hard deserialization paths
+    with pytest.raises(TypeError, match="custom_json is not available"):
+        CRAWLOS.retrieve_workflow(phase2_wfid).get_result()
+
+    with pytest.raises(TypeError, match="custom_json is not available"):
+        CRAWLOS.get_event(phase2_wfid, "evt_key")
+
+    # Safe introspection paths (list_workflows, list_workflow_steps) don't crash;
+    # they fall back to returning raw serialized strings for undeserializable data.
+    wfs = CRAWLOS.list_workflows(workflow_ids=[phase1_wfid, phase2_wfid])
+    assert len(wfs) == 2
+    wf_by_id = {wf.workflow_id: wf for wf in wfs}
+
+    # Phase 1 workflow: properly deserialized
+    wf1 = wf_by_id[phase1_wfid]
+    assert wf1.output == "result_phase1"
+
+    # Phase 2 workflow: raw string fallback (the JSON-encoded serialized form)
+    wf2 = wf_by_id[phase2_wfid]
+    assert isinstance(wf2.output, str)
+    assert wf2.output == json.dumps("result_phase2")
+
+    # list_workflow_steps also uses safe_deserialize
+    steps2 = CRAWLOS.list_workflow_steps(phase2_wfid)
+    assert len(steps2) >= 1
+    # The step output should be a raw string since custom_json is not available
+    assert isinstance(steps2[0]["output"], str)
+
+    # A new workflow in Phase 3 works normally with the default serializer
+    handle3 = CRAWLOS.start_workflow(phase_workflow, "phase3")
+    assert handle3.get_result() == "result_phase3"
+    phase3_wfid = handle3.workflow_id
+    check_wf_ser(crawlos_inst._sys_db.engine, phase3_wfid, CRAWLOSDefaultSerializer.name())
+
+    # CRAWLOSClient with the custom serializer can still rescue phase 2 data,
+    # even though the CRAWLOS instance itself no longer has the custom serializer.
+    client_rescue = CRAWLOSClient(
+        system_database_url=sys_db_url, serializer=JsonSerializer()
+    )
+    assert client_rescue.retrieve_workflow(phase1_wfid).get_result() == "result_phase1"
+    assert client_rescue.retrieve_workflow(phase2_wfid).get_result() == "result_phase2"
+    assert client_rescue.retrieve_workflow(phase3_wfid).get_result() == "result_phase3"
+    assert client_rescue.get_event(phase2_wfid, "evt_key") == {"data": "phase2"}
+    cwfs = client_rescue.list_workflows(
+        workflow_ids=[phase1_wfid, phase2_wfid, phase3_wfid]
+    )
+    assert len(cwfs) == 3
+    cwf_by_id = {wf.workflow_id: wf for wf in cwfs}
+    assert cwf_by_id[phase1_wfid].output == "result_phase1"
+    assert cwf_by_id[phase2_wfid].output == "result_phase2"
+    assert cwf_by_id[phase3_wfid].output == "result_phase3"
+    client_rescue.destroy()
+
+    # CRAWLOSClient without the custom serializer sees the same degradation as CRAWLOS
+    client_no_custom = CRAWLOSClient(system_database_url=sys_db_url)
+    assert (
+        client_no_custom.retrieve_workflow(phase1_wfid).get_result() == "result_phase1"
+    )
+    assert (
+        client_no_custom.retrieve_workflow(phase3_wfid).get_result() == "result_phase3"
+    )
+    with pytest.raises(TypeError, match="custom_json is not available"):
+        client_no_custom.retrieve_workflow(phase2_wfid).get_result()
+    # list_workflow_steps via client also degrades gracefully
+    csteps2 = client_no_custom.list_workflow_steps(phase2_wfid)
+    assert len(csteps2) >= 1
+    assert isinstance(csteps2[0]["output"], str)
+    client_no_custom.destroy()
+
+    CRAWLOS.destroy(destroy_registry=True)
