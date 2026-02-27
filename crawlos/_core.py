@@ -1227,8 +1227,17 @@ def decorate_transaction(
                 raise CRAWLOSException(
                     f"Function {transaction_name} invoked before CRAWLOS initialized"
                 )
-
             crawlos = crawlosreg.crawlos
+
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                pass
+            else:
+                crawlosreg.crawlos.logger.warning(
+                    f"Transaction {transaction_name} was called while an event loop is running. Invoke transactions from an async context using asyncio.to_thread to avoid blocking the event loop."
+                )
+
             assert (
                 crawlos._app_db
             ), "Transactions can only be used if CRAWLOS is configured with an application_database_url"
