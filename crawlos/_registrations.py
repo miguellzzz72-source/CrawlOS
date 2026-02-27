@@ -22,7 +22,7 @@ def set_crawlos_func_name(f: Any, name: str) -> None:
     setattr(f, "crawlos_function_name", name)
 
 
-TempWorkflowType = Literal["transaction", "step", "send", None]
+TempWorkflowType = Literal["transaction", "step", None]
 
 
 def get_temp_workflow_type(f: Any) -> TempWorkflowType:

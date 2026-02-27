@@ -268,7 +268,6 @@ def test_client_send_idempotent(
     topic = f"test-topic-{now}"
     message = f"Hello, CRAWLOS! {now}"
     idempotency_key = f"test-idempotency-{now}"
-    sendWFID = f"{wfid}-{idempotency_key}"
 
     run_send_worker(wfid, topic, CRAWLOS.application_version)
 
@@ -282,18 +281,6 @@ def test_client_send_idempotent(
             ).bindparams(wfid=wfid)
         ).fetchall()
         assert len(nresult) == 1
-        oresult = conn.execute(
-            sa.text(
-                "SELECT * FROM crawlos.operation_outputs WHERE workflow_uuid = :wfid"
-            ).bindparams(wfid=sendWFID)
-        ).fetchall()
-        assert len(oresult) == 1
-        sresult = conn.execute(
-            sa.text(
-                "SELECT * FROM crawlos.workflow_status WHERE workflow_uuid = :wfid"
-            ).bindparams(wfid=sendWFID)
-        ).fetchall()
-        assert len(sresult) == 1
 
     CRAWLOS._recover_pending_workflows()
     handle: WorkflowHandle[str] = CRAWLOS.retrieve_workflow(wfid)
@@ -304,61 +291,6 @@ def test_client_send_idempotent(
 def reexecute_workflow_by_id(crawlos: CRAWLOS, wfid: str) -> "WorkflowHandle[Any]":
     crawlos._sys_db.update_workflow_outcome(wfid, "PENDING")
     return crawlos._execute_workflow_id(wfid)
-
-
-def test_client_send_failure(
-    crawlos: CRAWLOS, client: CRAWLOSClient, skip_with_sqlite: None
-) -> None:
-    run_client_collateral()
-
-    now = math.floor(time.time())
-    wfid = f"test-send-fail-{now}"
-    topic = f"test-topic-{now}"
-    message = f"Hello, CRAWLOS! {now}"
-    idempotency_key = f"test-idempotency-{now}"
-    sendWFID = f"{wfid}-{idempotency_key}"
-
-    run_send_worker(wfid, topic, CRAWLOS.application_version)
-
-    client.send(wfid, message, topic, idempotency_key)
-
-    # simulate a send failure by deleting notification but leaving the WF status table result
-    with crawlos._sys_db.engine.connect() as conn:
-        oresult = conn.execute(
-            sa.text(
-                "DELETE FROM crawlos.operation_outputs WHERE workflow_uuid = :wfid"
-            ).bindparams(wfid=sendWFID)
-        )
-        assert oresult.rowcount == 1
-        nresult = conn.execute(
-            sa.text(
-                "DELETE FROM crawlos.notifications WHERE destination_uuid = :wfid"
-            ).bindparams(wfid=wfid)
-        )
-        assert nresult.rowcount == 1
-        sresult = conn.execute(
-            sa.text(
-                "SELECT recovery_attempts FROM crawlos.workflow_status WHERE workflow_uuid = :wfid"
-            ).bindparams(wfid=sendWFID)
-        ).fetchall()
-        assert len(sresult) == 1
-        assert sresult[0][0] == 1
-
-    reexecute_workflow_by_id(crawlos, sendWFID)
-
-    with crawlos._sys_db.engine.connect() as conn:
-        s2result = conn.execute(
-            sa.text(
-                "SELECT recovery_attempts FROM crawlos.workflow_status WHERE workflow_uuid = :wfid"
-            ).bindparams(wfid=sendWFID)
-        ).fetchall()
-        assert len(s2result) == 1
-        assert s2result[0][0] == 2
-
-    CRAWLOS._recover_pending_workflows()
-    handle: WorkflowHandle[str] = CRAWLOS.retrieve_workflow(wfid)
-    result = handle.get_result()
-    assert result == message
 
 
 def test_client_get_event(client: CRAWLOSClient, crawlos: CRAWLOS) -> None:

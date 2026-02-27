@@ -953,13 +953,8 @@ def test_send_recv_temp_wf(crawlos: CRAWLOS) -> None:
     assert handle.get_result() == "testsend1"
 
     wfs = CRAWLOS.list_workflows()
-    assert len(wfs) == 2
+    assert len(wfs) == 1
     assert wfs[0].workflow_id == dest_uuid
-    assert wfs[1].workflow_id != dest_uuid
-
-    wfi = CRAWLOS.get_workflow_status(wfs[1].workflow_id)
-    assert wfi
-    assert wfi.name == "<temp>.temp_send_workflow"
 
     assert recv_counter == 1
 
@@ -988,6 +983,125 @@ def test_send_recv_temp_wf(crawlos: CRAWLOS) -> None:
 
     x = CRAWLOS.list_workflows(workflow_id_prefix="1" + dest_uuid)
     assert len(x) == 0
+
+
+def test_send_idempotency_key(crawlos: CRAWLOS) -> None:
+    recv_two_messages_event = threading.Event()
+
+    @CRAWLOS.workflow()
+    def recv_two_msgs() -> str:
+        msg1 = CRAWLOS.recv(timeout_seconds=10)
+        recv_two_messages_event.set()
+        msg2 = CRAWLOS.recv(timeout_seconds=2)
+        return f"{msg1}-{msg2}"
+
+    # Test 1: Sending with the same idempotency key twice delivers only one message.
+    dest_uuid = str(uuid.uuid4())
+    with SetWorkflowID(dest_uuid):
+        handle = crawlos.start_workflow(recv_two_msgs)
+
+    idem_key = str(uuid.uuid4())
+    CRAWLOS.send(dest_uuid, "hello", idempotency_key=idem_key)
+    recv_two_messages_event.wait()
+    # Duplicate send with the same key should be silently ignored.
+    CRAWLOS.send(dest_uuid, "hello_duplicate", idempotency_key=idem_key)
+    # The second recv times out (returns None), proving only one message was delivered.
+    assert handle.get_result() == "hello-None"
+
+    # Test 2: Different idempotency keys deliver separate messages.
+    dest_uuid2 = str(uuid.uuid4())
+
+    @CRAWLOS.workflow()
+    def recv_two_workflow() -> str:
+        msg1 = CRAWLOS.recv("t", timeout_seconds=10)
+        msg2 = CRAWLOS.recv("t", timeout_seconds=10)
+        return f"{msg1}-{msg2}"
+
+    with SetWorkflowID(dest_uuid2):
+        handle2 = crawlos.start_workflow(recv_two_workflow)
+
+    CRAWLOS.send(dest_uuid2, "a", "t", idempotency_key=str(uuid.uuid4()))
+    CRAWLOS.send(dest_uuid2, "b", "t", idempotency_key=str(uuid.uuid4()))
+    assert handle2.get_result() == "a-b"
+
+    # Test 3: Send from a workflow with same idempotency key twice delivers only one message.
+    recv_wf_event = threading.Event()
+
+    @CRAWLOS.workflow()
+    def recv_two_msgs_wf_idem() -> str:
+        msg1 = CRAWLOS.recv(timeout_seconds=10)
+        recv_wf_event.set()
+        msg2 = CRAWLOS.recv(timeout_seconds=2)
+        return f"{msg1}-{msg2}"
+
+    dest_uuid_wf = str(uuid.uuid4())
+    with SetWorkflowID(dest_uuid_wf):
+        handle_wf = crawlos.start_workflow(recv_two_msgs_wf_idem)
+
+    wf_idem_key = str(uuid.uuid4())
+
+    @CRAWLOS.workflow()
+    def send_with_key_wf(dest: str, msg: str, key: str) -> None:
+        CRAWLOS.send(dest, msg, idempotency_key=key)
+
+    send_with_key_wf(dest_uuid_wf, "hello_wf", wf_idem_key)
+    recv_wf_event.wait()
+    # Duplicate send with the same key should be silently ignored.
+    send_with_key_wf(dest_uuid_wf, "hello_wf_dup", wf_idem_key)
+    assert handle_wf.get_result() == "hello_wf-None"
+
+    # Test 4: Send from a step (without idempotency key).
+    @CRAWLOS.step()
+    def send_from_step(dest: str, msg: str, topic: Optional[str] = None) -> None:
+        CRAWLOS.send(dest, msg, topic)
+
+    dest_uuid3 = str(uuid.uuid4())
+
+    @CRAWLOS.workflow()
+    def recv_one_msg_wf() -> str:
+        return str(CRAWLOS.recv("s", timeout_seconds=10))
+
+    with SetWorkflowID(dest_uuid3):
+        handle3 = crawlos.start_workflow(recv_one_msg_wf)
+
+    @CRAWLOS.workflow()
+    def send_from_step_wf() -> None:
+        send_from_step(dest_uuid3, "from_step", "s")
+
+    send_from_step_wf()
+    assert handle3.get_result() == "from_step"
+
+    # Test 5: Send from a step with same idempotency key twice delivers only one message.
+    recv_step_event = threading.Event()
+
+    @CRAWLOS.workflow()
+    def recv_two_msgs_step() -> str:
+        msg1 = CRAWLOS.recv(timeout_seconds=10)
+        recv_step_event.set()
+        msg2 = CRAWLOS.recv(timeout_seconds=2)
+        return f"{msg1}-{msg2}"
+
+    @CRAWLOS.step()
+    def send_from_step_with_key(dest: str, msg: str, key: str) -> None:
+        CRAWLOS.send(dest, msg, idempotency_key=key)
+
+    dest_uuid4 = str(uuid.uuid4())
+    with SetWorkflowID(dest_uuid4):
+        handle4 = crawlos.start_workflow(recv_two_msgs_step)
+
+    step_idem_key = str(uuid.uuid4())
+
+    @CRAWLOS.workflow()
+    def send_from_step_idem_wf() -> None:
+        send_from_step_with_key(dest_uuid4, "hello_step", step_idem_key)
+
+    send_from_step_idem_wf()
+    recv_step_event.wait()
+
+    # Duplicate send with the same key should be silently ignored.
+    send_from_step_idem_wf()
+    # The second recv times out (returns None), proving only one message was delivered.
+    assert handle4.get_result() == "hello_step-None"
 
 
 def test_set_get_events(crawlos: CRAWLOS, config: CRAWLOSConfig) -> None:
@@ -1410,7 +1524,6 @@ def test_duplicate_registration(
     CRAWLOS.destroy()
     CRAWLOS(config=config)
     CRAWLOS.launch()
-    assert "Duplicate registration of function 'temp_send_workflow'" not in caplog.text
 
     # Reset logging
     logging.getLogger("crawlos").propagate = original_propagate
@@ -1868,6 +1981,8 @@ def test_custom_database(
 
     key = "key"
     val = "val"
+    ready_evt = threading.Event()
+    send_evt = threading.Event()
 
     @CRAWLOS.transaction()
     def transaction() -> None:
@@ -1877,15 +1992,18 @@ def test_custom_database(
     def recv_workflow() -> Any:
         transaction()
         CRAWLOS.set_event(key, val)
+        ready_evt.set()
+        send_evt.wait()
         return CRAWLOS.recv()
 
     handle = CRAWLOS.start_workflow(recv_workflow)
-    assert CRAWLOS.get_event(handle.workflow_id, key) == val
+    ready_evt.wait()
     CRAWLOS.send(handle.workflow_id, val)
+    send_evt.set()
     assert handle.get_result() == val
-    assert len(CRAWLOS.list_workflows()) == 2
+    assert len(CRAWLOS.list_workflows()) == 1
     steps = CRAWLOS.list_workflow_steps(handle.workflow_id)
-    assert len(steps) == 4
+    assert len(steps) == 3
     assert "transaction" in steps[0]["function_name"]
     CRAWLOS.destroy(destroy_registry=True)
 
@@ -1894,9 +2012,9 @@ def test_custom_database(
         system_database_url=config["system_database_url"],
         application_database_url=config["application_database_url"],
     )
-    assert len(client.list_workflows()) == 2
+    assert len(client.list_workflows()) == 1
     steps = client.list_workflow_steps(handle.workflow_id)
-    assert len(steps) == 4
+    assert len(steps) == 3
     assert "transaction" in steps[0]["function_name"]
 
 
@@ -1919,6 +2037,8 @@ def test_custom_schema(
 
     key = "key"
     val = "val"
+    ready_evt = threading.Event()
+    send_evt = threading.Event()
 
     @CRAWLOS.transaction()
     def transaction() -> None:
@@ -1928,15 +2048,18 @@ def test_custom_schema(
     def recv_workflow() -> Any:
         transaction()
         CRAWLOS.set_event(key, val)
+        ready_evt.set()
+        send_evt.wait()
         return CRAWLOS.recv()
 
     handle = CRAWLOS.start_workflow(recv_workflow)
-    assert CRAWLOS.get_event(handle.workflow_id, key) == val
+    ready_evt.wait()
     CRAWLOS.send(handle.workflow_id, val)
+    send_evt.set()
     assert handle.get_result() == val
-    assert len(CRAWLOS.list_workflows()) == 2
+    assert len(CRAWLOS.list_workflows()) == 1
     steps = CRAWLOS.list_workflow_steps(handle.workflow_id)
-    assert len(steps) == 4
+    assert len(steps) == 3
     assert "transaction" in steps[0]["function_name"]
     CRAWLOS.destroy(destroy_registry=True)
 
@@ -1946,9 +2069,9 @@ def test_custom_schema(
         application_database_url=config["application_database_url"],
         crawlos_system_schema=config["crawlos_system_schema"],
     )
-    assert len(client.list_workflows()) == 2
+    assert len(client.list_workflows()) == 1
     steps = client.list_workflow_steps(handle.workflow_id)
-    assert len(steps) == 4
+    assert len(steps) == 3
     assert "transaction" in steps[0]["function_name"]
 
 
@@ -1986,20 +2109,25 @@ def test_custom_engine(
 
     key = "key"
     val = "val"
+    ready_evt = threading.Event()
+    send_evt = threading.Event()
 
     @CRAWLOS.workflow()
     def recv_workflow() -> Any:
         CRAWLOS.set_event(key, val)
+        ready_evt.set()
+        send_evt.wait()
         return CRAWLOS.recv()
 
     assert crawlos._sys_db.engine == engine
     handle = CRAWLOS.start_workflow(recv_workflow)
-    assert CRAWLOS.get_event(handle.workflow_id, key) == val
+    ready_evt.wait()
     CRAWLOS.send(handle.workflow_id, val)
+    send_evt.set()
     assert handle.get_result() == val
-    assert len(CRAWLOS.list_workflows()) == 2
+    assert len(CRAWLOS.list_workflows()) == 1
     steps = CRAWLOS.list_workflow_steps(handle.workflow_id)
-    assert len(steps) == 3
+    assert len(steps) == 2
     assert "setEvent" in steps[0]["function_name"]
     CRAWLOS.destroy(destroy_registry=True)
 
@@ -2014,18 +2142,18 @@ def test_custom_engine(
         system_database_url="postgresql://bogus:url@not:42/fake",
         system_database_engine=config["system_database_engine"],
     )
-    assert len(client.list_workflows()) == 2
+    assert len(client.list_workflows()) == 1
     steps = client.list_workflow_steps(handle.workflow_id)
-    assert len(steps) == 3
+    assert len(steps) == 2
     assert "setEvent" in steps[0]["function_name"]
 
     # Test custom engine with client and no URL
     client = CRAWLOSClient(
         system_database_engine=config["system_database_engine"],
     )
-    assert len(client.list_workflows()) == 2
+    assert len(client.list_workflows()) == 1
     steps = client.list_workflow_steps(handle.workflow_id)
-    assert len(steps) == 3
+    assert len(steps) == 2
     assert "setEvent" in steps[0]["function_name"]
 
 
@@ -2103,9 +2231,14 @@ def test_custom_serializer(
     key = "key"
     val = "val"
 
+    ready_evt = threading.Event()
+    send_evt = threading.Event()
+
     @CRAWLOS.workflow()
     def recv_workflow(input: str) -> Any:
         CRAWLOS.set_event(key, input)
+        ready_evt.set()
+        send_evt.wait()
         return CRAWLOS.recv()
 
     expected_input = {
@@ -2116,15 +2249,16 @@ def test_custom_serializer(
     # Run an enqueued workflow testing workflow communication methods
     queue = Queue("example_queue")
     handle = queue.enqueue(recv_workflow, val)
-    assert CRAWLOS.get_event(handle.workflow_id, key) == val
+    ready_evt.wait()
     CRAWLOS.send(handle.workflow_id, val)
+    send_evt.set()
     assert handle.get_result() == val
     assert handle.get_status().input == expected_input
 
     # Verify the workflow is correctly stored in the system database
-    assert len(CRAWLOS.list_workflows()) == 2
+    assert len(CRAWLOS.list_workflows()) == 1
     steps = CRAWLOS.list_workflow_steps(handle.workflow_id)
-    assert len(steps) == 3
+    assert len(steps) == 2
     assert "setEvent" in steps[0]["function_name"]
     assert "CRAWLOS.recv" in steps[1]["function_name"]
     assert steps[1]["output"] == val
@@ -2134,9 +2268,9 @@ def test_custom_serializer(
         system_database_url=config["system_database_url"],
         serializer=JsonSerializer(),
     )
-    assert len(client.list_workflows()) == 2
+    assert len(client.list_workflows()) == 1
     steps = client.list_workflow_steps(handle.workflow_id)
-    assert len(steps) == 3
+    assert len(steps) == 2
     assert "setEvent" in steps[0]["function_name"]
     assert "CRAWLOS.recv" in steps[1]["function_name"]
     assert steps[1]["output"] == val
@@ -2153,7 +2287,7 @@ def test_custom_serializer(
         system_database_url=config["system_database_url"],
     )
     workflows = client.list_workflows()
-    assert len(workflows) == 4
+    assert len(workflows) == 2
     assert cast(str, workflows[0].input) == json.dumps(expected_input)
     assert workflows[0].output == json.dumps(val)
 
