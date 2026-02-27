@@ -13,9 +13,6 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 
 # Public API
 from crawlos import CRAWLOS, CRAWLOSContextSetAuth
-
-# Private API because this is a unit test
-from crawlos._context import assert_current_crawlos_context
 from crawlos._error import CRAWLOSInitializationError, CRAWLOSNotAuthorizedError
 from tests.conftest import TestOtelType
 
@@ -48,44 +45,34 @@ def test_simple_endpoint(
     @CRAWLOS.required_roles([])
     @CRAWLOS.workflow()
     def test_open_endpoint(var1: str) -> str:
-        result = var1
-        ctx = assert_current_crawlos_context()
-        return result
+        return var1
 
     @app.get("/user/{var1}")
     @CRAWLOS.required_roles(["user"])
     @CRAWLOS.workflow()
     def test_user_endpoint(var1: str) -> str:
-        result = var1
-        ctx = assert_current_crawlos_context()
-        assert ctx.assumed_role == "user"
-        return result
+        assert CRAWLOS.assumed_role == "user"
+        return var1
 
     @app.get("/engineer/{var1}")
     @CRAWLOS.required_roles(["engineer"])
     @CRAWLOS.workflow()
     def test_engineer_endpoint(var1: str) -> str:
-        result = var1
-        ctx = assert_current_crawlos_context()
-        assert ctx.assumed_role == "engineer"
-        return result
+        assert CRAWLOS.assumed_role == "engineer"
+        return var1
 
     @app.get("/admin/{var1}")
     @CRAWLOS.required_roles(["admin"])
     @CRAWLOS.workflow()
     def test_admin_endpoint(var1: str) -> str:
-        result = var1
-        ctx = assert_current_crawlos_context()
-        assert ctx.assumed_role == "admin"
-        return result
+        assert CRAWLOS.assumed_role == "admin"
+        return var1
 
     @CRAWLOS.required_roles(["admin"])
     @CRAWLOS.workflow()
     def test_admin_endpoint_nh(var1: str) -> str:
-        result = var1
-        ctx = assert_current_crawlos_context()
-        assert ctx.assumed_role == "admin"
-        return result
+        assert CRAWLOS.assumed_role == "admin"
+        return var1
 
     @app.get("/adminalt/{var1}")
     def test_admin_handler(var1: str) -> str:
@@ -165,6 +152,51 @@ def test_simple_endpoint(
         response.text
         == '{"message":"Function test_simple_endpoint.<locals>.test_admin_endpoint has required roles, but user is not authenticated for any of them","crawlos_error_code":"8","crawlos_error":"CRAWLOSNotAuthorizedError"}'
     )
+
+
+def test_roles_recovery(crawlos: CRAWLOS) -> None:
+
+    @CRAWLOS.required_roles(["admin"])
+    @CRAWLOS.workflow()
+    def workflow() -> None:
+        assert CRAWLOS.authenticated_roles == ["user", "admin"]
+        assert CRAWLOS.authenticated_user == "admin"
+        assert CRAWLOS.assumed_role == "admin"
+
+    with CRAWLOSContextSetAuth("admin", ["user", "admin"]):
+        handle = CRAWLOS.start_workflow(workflow)
+
+    assert handle.get_result() is None
+
+    # Recover the workflow, verify roles are set right
+    crawlos._sys_db.update_workflow_outcome(handle.workflow_id, "PENDING")
+    recovery_handles = CRAWLOS._recover_pending_workflows()
+    assert len(recovery_handles) == 1
+    recovery_handle = recovery_handles[0]
+    assert recovery_handle.get_result() is None
+
+
+@pytest.mark.asyncio
+async def test_roles_recovery_async(crawlos: CRAWLOS) -> None:
+
+    @CRAWLOS.required_roles(["admin"])
+    @CRAWLOS.workflow()
+    async def workflow() -> None:
+        assert CRAWLOS.authenticated_roles == ["user", "admin"]
+        assert CRAWLOS.authenticated_user == "admin"
+        assert CRAWLOS.assumed_role == "admin"
+
+    with CRAWLOSContextSetAuth("admin", ["user", "admin"]):
+        handle = await CRAWLOS.start_workflow_async(workflow)
+
+    await handle.get_result()
+
+    # Recover the workflow, verify roles are set right
+    crawlos._sys_db.update_workflow_outcome(handle.workflow_id, "PENDING")
+    recovery_handles = CRAWLOS._recover_pending_workflows()
+    assert len(recovery_handles) == 1
+    recovery_handle = recovery_handles[0]
+    assert recovery_handle.get_result() is None
 
 
 # This does not test CRAWLOS at all
