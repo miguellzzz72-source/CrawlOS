@@ -11,6 +11,7 @@ from sqlalchemy import text
 
 # Public API
 from crawlos import CRAWLOS, SetWorkflowID, StepInfo
+from crawlos._crawlos_config import CRAWLOSConfig
 from crawlos._error import CRAWLOSNonExistentWorkflowError
 from tests.conftest import using_sqlite
 
@@ -632,3 +633,63 @@ async def test_gather_many_set_event(crawlos: CRAWLOS) -> None:
     assert wfsteps_serial is not None
     assert wfsteps_concurrent is not None
     compare_wf_runs(wfsteps_serial, wfsteps_concurrent)
+
+
+@pytest.mark.asyncio
+async def test_high_async_concurrency(crawlos: CRAWLOS, config: CRAWLOSConfig) -> None:
+    config["max_executor_threads"] = 32
+    CRAWLOS.destroy(destroy_registry=True)
+    CRAWLOS(config=config)
+    CRAWLOS.launch()
+
+    peak_threads = 0
+
+    @CRAWLOS.step()
+    async def sleep_step() -> None:
+        nonlocal peak_threads
+        peak_threads = max(peak_threads, threading.active_count())
+        await asyncio.sleep(5)
+
+    @CRAWLOS.workflow()
+    async def sleep_workflow() -> None:
+        assert CRAWLOS.workflow_id
+        nonlocal peak_threads
+        peak_threads = max(peak_threads, threading.active_count())
+        await CRAWLOS.sleep_async(5)
+        message = await CRAWLOS.recv_async(timeout_seconds=5)
+        assert message is None
+        value = await CRAWLOS.get_event_async(CRAWLOS.workflow_id, "key", timeout_seconds=5)
+        assert value is None
+
+    @CRAWLOS.workflow()
+    async def concurrent_step_workflow() -> None:
+        await asyncio.gather(*[sleep_step() for _ in range(1000)])
+
+    @CRAWLOS.workflow()
+    async def concurrent_wf_workflow() -> None:
+        handles = await asyncio.gather(
+            *[CRAWLOS.start_workflow_async(sleep_workflow) for _ in range(1000)]
+        )
+        await asyncio.gather(*[h.get_result() for h in handles])
+
+    # Test concurrent steps
+    start_time = time.time()
+    await concurrent_step_workflow()
+    elapsed = time.time() - start_time
+    print(f"Steps elapsed: {elapsed}, peak threads: {peak_threads}")
+    assert (
+        config["max_executor_threads"]
+        and peak_threads < config["max_executor_threads"] + 10
+    )
+    assert elapsed < 30
+
+    # Test concurrent workflows
+    start_time = time.time()
+    await concurrent_wf_workflow()
+    elapsed = time.time() - start_time
+    print(f"Workflows elapsed: {elapsed}, peak threads: {peak_threads}")
+    assert (
+        config["max_executor_threads"]
+        and peak_threads < config["max_executor_threads"] + 10
+    )
+    assert elapsed < 60

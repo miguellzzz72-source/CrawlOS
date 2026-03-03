@@ -2102,7 +2102,7 @@ def test_custom_database(
     assert handle.get_result() == val
     assert len(CRAWLOS.list_workflows()) == 1
     steps = CRAWLOS.list_workflow_steps(handle.workflow_id)
-    assert len(steps) == 3
+    assert len(steps) == 4
     assert "transaction" in steps[0]["function_name"]
     CRAWLOS.destroy(destroy_registry=True)
 
@@ -2113,7 +2113,7 @@ def test_custom_database(
     )
     assert len(client.list_workflows()) == 1
     steps = client.list_workflow_steps(handle.workflow_id)
-    assert len(steps) == 3
+    assert len(steps) == 4
     assert "transaction" in steps[0]["function_name"]
 
 
@@ -2158,7 +2158,7 @@ def test_custom_schema(
     assert handle.get_result() == val
     assert len(CRAWLOS.list_workflows()) == 1
     steps = CRAWLOS.list_workflow_steps(handle.workflow_id)
-    assert len(steps) == 3
+    assert len(steps) == 4
     assert "transaction" in steps[0]["function_name"]
     CRAWLOS.destroy(destroy_registry=True)
 
@@ -2170,7 +2170,7 @@ def test_custom_schema(
     )
     assert len(client.list_workflows()) == 1
     steps = client.list_workflow_steps(handle.workflow_id)
-    assert len(steps) == 3
+    assert len(steps) == 4
     assert "transaction" in steps[0]["function_name"]
 
 
@@ -2226,7 +2226,7 @@ def test_custom_engine(
     assert handle.get_result() == val
     assert len(CRAWLOS.list_workflows()) == 1
     steps = CRAWLOS.list_workflow_steps(handle.workflow_id)
-    assert len(steps) == 2
+    assert len(steps) == 3
     assert "setEvent" in steps[0]["function_name"]
     CRAWLOS.destroy(destroy_registry=True)
 
@@ -2243,7 +2243,7 @@ def test_custom_engine(
     )
     assert len(client.list_workflows()) == 1
     steps = client.list_workflow_steps(handle.workflow_id)
-    assert len(steps) == 2
+    assert len(steps) == 3
     assert "setEvent" in steps[0]["function_name"]
 
     # Test custom engine with client and no URL
@@ -2252,7 +2252,7 @@ def test_custom_engine(
     )
     assert len(client.list_workflows()) == 1
     steps = client.list_workflow_steps(handle.workflow_id)
-    assert len(steps) == 2
+    assert len(steps) == 3
     assert "setEvent" in steps[0]["function_name"]
 
 
@@ -2357,7 +2357,7 @@ def test_custom_serializer(
     # Verify the workflow is correctly stored in the system database
     assert len(CRAWLOS.list_workflows()) == 1
     steps = CRAWLOS.list_workflow_steps(handle.workflow_id)
-    assert len(steps) == 2
+    assert len(steps) == 3
     assert "setEvent" in steps[0]["function_name"]
     assert "CRAWLOS.recv" in steps[1]["function_name"]
     assert steps[1]["output"] == val
@@ -2369,7 +2369,7 @@ def test_custom_serializer(
     )
     assert len(client.list_workflows()) == 1
     steps = client.list_workflow_steps(handle.workflow_id)
-    assert len(steps) == 2
+    assert len(steps) == 3
     assert "setEvent" in steps[0]["function_name"]
     assert "CRAWLOS.recv" in steps[1]["function_name"]
     assert steps[1]["output"] == val
@@ -2724,6 +2724,34 @@ async def test_wait_first_async(crawlos: CRAWLOS, client: CRAWLOSClient) -> None
 
     # Wait for slow workflow to finish so it doesn't hang
     await handle_slow.get_result()
+
+    # Test wait_first_async called from within a workflow and verify checkpointing
+    @CRAWLOS.workflow()
+    async def caller_wf() -> str:
+        h_fast = await CRAWLOS.start_workflow_async(fast_async_wf)
+        h_slow = await CRAWLOS.start_workflow_async(slow_async_wf)
+        winner = await CRAWLOS.wait_first_async([h_fast, h_slow])
+        result: str = await winner.get_result()
+        await h_slow.get_result()
+        return result
+
+    caller_wfid = str(uuid.uuid4())
+    with SetWorkflowID(caller_wfid):
+        assert await caller_wf() == "fast"
+
+    steps = await CRAWLOS.list_workflow_steps_async(caller_wfid)
+    assert len(steps) == 5
+    # Step 1: start fast workflow
+    assert steps[0]["function_name"] == fast_async_wf.__qualname__
+    # Step 2: start slow workflow
+    assert steps[1]["function_name"] == slow_async_wf.__qualname__
+    # Step 3: wait_first returns the fast workflow's ID
+    assert steps[2]["function_name"] == "CRAWLOS.waitFirst"
+    assert steps[2]["output"] == steps[0]["child_workflow_id"]
+    # Step 4: get_result on the fast workflow
+    assert steps[3]["function_name"] == "CRAWLOS.getResult"
+    # Step 5: get_result on the slow workflow
+    assert steps[4]["function_name"] == "CRAWLOS.getResult"
 
 
 def test_get_event_timeout(crawlos: CRAWLOS) -> None:
