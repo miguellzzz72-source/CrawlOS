@@ -1,16 +1,15 @@
 # type: ignore
 
 import os
-from unittest.mock import mock_open, patch
+from unittest.mock import mock_open
 from urllib.parse import quote
 
 import pytest
-import pytest_mock
-from sqlalchemy import event
+from sqlalchemy import NullPool, event
 from sqlalchemy.exc import OperationalError
 
 # Public API
-from crawlos import CRAWLOS, CRAWLOSClient
+from crawlos import CRAWLOS
 from crawlos._crawlos_config import (
     ConfigFile,
     CRAWLOSConfig,
@@ -21,7 +20,6 @@ from crawlos._crawlos_config import (
     translate_crawlos_config_to_config_file,
 )
 from crawlos._error import CRAWLOSInitializationError
-from crawlos._schemas.system_database import SystemSchema
 
 mock_filename = "crawlos-config.yaml"
 original_open = __builtins__["open"]
@@ -1293,4 +1291,13 @@ def test_log_config(crawlos: CRAWLOS):
     assert any(
         h.level == 40 for h in crawlos.logger.handlers
     )  # at least one handler at ERROR
+    CRAWLOS.destroy(destroy_registry=True)
+
+
+def test_null_pool(crawlos: CRAWLOS, config: CRAWLOSConfig):
+    CRAWLOS.destroy(destroy_registry=True)
+    config["db_engine_kwargs"] = {"poolclass": NullPool}
+    crawlos = CRAWLOS(config=config)
+    CRAWLOS.launch()
+    assert isinstance(crawlos._sys_db.engine.pool, NullPool)
     CRAWLOS.destroy(destroy_registry=True)
