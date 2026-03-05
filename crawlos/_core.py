@@ -31,7 +31,6 @@ from ._app_db import ApplicationDatabase, TransactionResultInternal
 from ._context import (
     CRAWLOSAssumeRole,
     CRAWLOSContext,
-    CRAWLOSContextEnsure,
     CRAWLOSContextSetAuth,
     EnterCRAWLOSStepCtx,
     EnterCRAWLOSTransaction,
@@ -54,7 +53,6 @@ from ._error import (
     CRAWLOSWorkflowConflictIDError,
     CRAWLOSWorkflowFunctionNotFoundError,
 )
-from ._logger import crawlos_logger
 from ._registrations import (
     DEFAULT_MAX_RECOVERY_ATTEMPTS,
     CRAWLOSFuncType,
@@ -123,7 +121,13 @@ class WorkflowHandleFuture(Generic[R]):
         self, *, polling_interval_sec: float = DEFAULT_POLLING_INTERVAL
     ) -> R:
         try:
-            r = self.future.result()
+            try:
+                r = self.future.result()
+            # If the handle was cancelled, check the database
+            except (CRAWLOSWorkflowCancelledError, CRAWLOSAwaitedWorkflowCancelledError):
+                r = self.crawlos._sys_db.await_workflow_result(
+                    self.workflow_id, polling_interval_sec
+                )
         except Exception as e:
             serialized_e, serialization = serialize_exception(
                 e, None, self.crawlos._serializer
@@ -196,7 +200,13 @@ class WorkflowHandleAsyncTask(Generic[R]):
         self, *, polling_interval_sec: float = DEFAULT_POLLING_INTERVAL
     ) -> R:
         try:
-            r = await self.task
+            try:
+                r = await self.task
+            # If the handle was cancelled, check the database
+            except (CRAWLOSWorkflowCancelledError, CRAWLOSAwaitedWorkflowCancelledError):
+                r = await self.crawlos._sys_db.await_workflow_result_async(
+                    self.workflow_id, polling_interval_sec
+                )
         except Exception as e:
             serialized_e, serialization = serialize_exception(
                 e, None, self.crawlos._serializer
