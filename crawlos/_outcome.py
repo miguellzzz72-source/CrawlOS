@@ -16,6 +16,7 @@ from typing import (
 
 from crawlos._context import EnterCRAWLOSStepRetry
 from crawlos._error import CRAWLOSException
+from crawlos._logger import crawlos_logger
 from crawlos._registrations import get_crawlos_func_name
 
 if TYPE_CHECKING:
@@ -184,6 +185,9 @@ class Pending(Outcome[T]):
         try:
             value = await func()
             return await asyncio.to_thread(after, lambda: value)
+        except asyncio.CancelledError:
+            crawlos_logger.warning(f"Asyncio task cancelled for workflow or step {func}")
+            raise
         except BaseException as exp:
             return await asyncio.to_thread(after, lambda: Pending._raise(exp))
 
