@@ -1468,25 +1468,35 @@ class CRAWLOS:
     @classmethod
     def cancel_workflow(cls, workflow_id: str) -> None:
         """Cancel a workflow by ID."""
-        check_async("cancel_workflow")
+        cls.cancel_workflows([workflow_id])
+
+    @classmethod
+    async def cancel_workflow_async(cls, workflow_id: str) -> None:
+        """Cancel a workflow by ID."""
+        await cls.cancel_workflows_async([workflow_id])
+
+    @classmethod
+    def cancel_workflows(cls, workflow_ids: List[str]) -> None:
+        """Cancel multiple workflows by ID."""
+        check_async("cancel_workflows")
 
         def fn() -> None:
-            crawlos_logger.info(f"Cancelling workflow: {workflow_id}")
-            _get_crawlos_instance()._sys_db.cancel_workflow(workflow_id)
+            crawlos_logger.info(f"Cancelling workflow(s): {workflow_ids}")
+            _get_crawlos_instance()._sys_db.cancel_workflows(workflow_ids)
 
         return _get_crawlos_instance()._sys_db.call_function_as_step(
             fn, "CRAWLOS.cancelWorkflow", snapshot_step_context(reserve_sleep_id=False)
         )
 
     @classmethod
-    async def cancel_workflow_async(cls, workflow_id: str) -> None:
-        """Cancel a workflow by ID."""
+    async def cancel_workflows_async(cls, workflow_ids: List[str]) -> None:
+        """Cancel multiple workflows by ID."""
         step_ctx = snapshot_step_context(reserve_sleep_id=False)
         await cls._configure_asyncio_thread_pool()
 
         def fn() -> None:
-            crawlos_logger.info(f"Cancelling workflow: {workflow_id}")
-            _get_crawlos_instance()._sys_db.cancel_workflow(workflow_id)
+            crawlos_logger.info(f"Cancelling workflow(s): {workflow_ids}")
+            _get_crawlos_instance()._sys_db.cancel_workflows(workflow_ids)
 
         return await asyncio.to_thread(
             _get_crawlos_instance()._sys_db.call_function_as_step,
@@ -1499,16 +1509,30 @@ class CRAWLOS:
     def delete_workflow(
         cls, workflow_id: str, *, delete_children: bool = False
     ) -> None:
-        """Delete a workflow and all its associated data by ID.
+        """Delete a workflow and all its associated data by ID."""
+        cls.delete_workflows([workflow_id], delete_children=delete_children)
+
+    @classmethod
+    async def delete_workflow_async(
+        cls, workflow_id: str, *, delete_children: bool = False
+    ) -> None:
+        """Delete a workflow and all its associated data by ID."""
+        await cls.delete_workflows_async([workflow_id], delete_children=delete_children)
+
+    @classmethod
+    def delete_workflows(
+        cls, workflow_ids: List[str], *, delete_children: bool = False
+    ) -> None:
+        """Delete multiple workflows and all their associated data by ID.
 
         If delete_children is True, also deletes all child workflows recursively.
         """
-        check_async("delete_workflow")
+        check_async("delete_workflows")
 
         def fn() -> None:
-            crawlos_logger.info(f"Deleting workflow: {workflow_id}")
+            crawlos_logger.info(f"Deleting workflow(s): {workflow_ids}")
             delete_workflow(
-                _get_crawlos_instance(), workflow_id, delete_children=delete_children
+                _get_crawlos_instance(), workflow_ids, delete_children=delete_children
             )
 
         return _get_crawlos_instance()._sys_db.call_function_as_step(
@@ -1516,10 +1540,10 @@ class CRAWLOS:
         )
 
     @classmethod
-    async def delete_workflow_async(
-        cls, workflow_id: str, *, delete_children: bool = False
+    async def delete_workflows_async(
+        cls, workflow_ids: List[str], *, delete_children: bool = False
     ) -> None:
-        """Delete a workflow and all its associated data by ID.
+        """Delete multiple workflows and all their associated data by ID.
 
         If delete_children is True, also deletes all child workflows recursively.
         """
@@ -1527,9 +1551,9 @@ class CRAWLOS:
         await cls._configure_asyncio_thread_pool()
 
         def fn() -> None:
-            crawlos_logger.info(f"Deleting workflow: {workflow_id}")
+            crawlos_logger.info(f"Deleting workflow(s): {workflow_ids}")
             delete_workflow(
-                _get_crawlos_instance(), workflow_id, delete_children=delete_children
+                _get_crawlos_instance(), workflow_ids, delete_children=delete_children
             )
 
         return await asyncio.to_thread(
@@ -1556,23 +1580,58 @@ class CRAWLOS:
 
         def fn() -> None:
             crawlos_logger.info(f"Resuming workflow: {workflow_id}")
-            _get_crawlos_instance()._sys_db.resume_workflow(workflow_id)
+            _get_crawlos_instance()._sys_db.resume_workflows([workflow_id])
 
         _get_crawlos_instance()._sys_db.call_function_as_step(
             fn, "CRAWLOS.resumeWorkflow", snapshot_step_context(reserve_sleep_id=False)
         )
-        return cls.retrieve_workflow(workflow_id)
+        return WorkflowHandlePolling(workflow_id, _get_crawlos_instance())
 
     @classmethod
     async def resume_workflow_async(cls, workflow_id: str) -> WorkflowHandleAsync[Any]:
         """Resume a workflow by ID."""
         step_ctx_res = snapshot_step_context(reserve_sleep_id=False)
-        step_ctx_ret = snapshot_step_context(reserve_sleep_id=False)
         await cls._configure_asyncio_thread_pool()
 
         def fnres() -> None:
             crawlos_logger.info(f"Resuming workflow: {workflow_id}")
-            _get_crawlos_instance()._sys_db.resume_workflow(workflow_id)
+            _get_crawlos_instance()._sys_db.resume_workflows([workflow_id])
+
+        await asyncio.to_thread(
+            _get_crawlos_instance()._sys_db.call_function_as_step,
+            fnres,
+            "CRAWLOS.resumeWorkflow",
+            step_ctx_res,
+        )
+        return WorkflowHandleAsyncPolling(workflow_id, _get_crawlos_instance())
+
+    @classmethod
+    def resume_workflows(cls, workflow_ids: List[str]) -> List[WorkflowHandle[Any]]:
+        """Resume multiple workflows by ID."""
+        check_async("resume_workflows")
+
+        def fn() -> None:
+            crawlos_logger.info(f"Resuming workflows: {workflow_ids}")
+            _get_crawlos_instance()._sys_db.resume_workflows(workflow_ids)
+
+        _get_crawlos_instance()._sys_db.call_function_as_step(
+            fn, "CRAWLOS.resumeWorkflow", snapshot_step_context(reserve_sleep_id=False)
+        )
+        return [
+            WorkflowHandlePolling(wfid, _get_crawlos_instance()) for wfid in workflow_ids
+        ]
+
+    @classmethod
+    async def resume_workflows_async(
+        cls, workflow_ids: List[str]
+    ) -> List[WorkflowHandleAsync[Any]]:
+        """Resume multiple workflows by ID."""
+        step_ctx_res = snapshot_step_context(reserve_sleep_id=False)
+        await cls._configure_asyncio_thread_pool()
+
+        def fnres() -> None:
+            crawlos_logger.info(f"Resuming workflows: {workflow_ids}")
+            _get_crawlos_instance()._sys_db.resume_workflows(workflow_ids)
 
         await asyncio.to_thread(
             _get_crawlos_instance()._sys_db.call_function_as_step,
@@ -1581,18 +1640,10 @@ class CRAWLOS:
             step_ctx_res,
         )
 
-        def fnret() -> Optional[WorkflowStatus]:
-            return get_workflow(_get_crawlos_instance()._sys_db, workflow_id)
-
-        stat = await asyncio.to_thread(
-            _get_crawlos_instance()._sys_db.call_function_as_step,
-            fnret,
-            "CRAWLOS.getStatus",
-            step_ctx_ret,
-        )
-        if stat is None:
-            raise CRAWLOSNonExistentWorkflowError("target", workflow_id)
-        return WorkflowHandleAsyncPolling(workflow_id, _get_crawlos_instance())
+        return [
+            WorkflowHandleAsyncPolling(wfid, _get_crawlos_instance())
+            for wfid in workflow_ids
+        ]
 
     @classmethod
     def fork_workflow(

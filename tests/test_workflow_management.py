@@ -5,7 +5,7 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from crawlos import CRAWLOS, Queue, SetWorkflowID, WorkflowHandle
+from crawlos import CRAWLOS, CRAWLOSClient, Queue, SetWorkflowID, WorkflowHandle
 from crawlos._error import CRAWLOSAwaitedWorkflowCancelledError
 from crawlos._schemas.application_database import ApplicationSchema
 from crawlos._utils import INTERNAL_QUEUE_NAME, GlobalParams
@@ -147,6 +147,144 @@ def test_delete_workflow(crawlos: CRAWLOS) -> None:
 
     # Verify deleting a non-existent workflow doesn't error
     CRAWLOS.delete_workflow(parent_wfid2, delete_children=False)
+
+
+def test_bulk_cancel(crawlos: CRAWLOS) -> None:
+    steps_completed = 0
+    workflow_events: dict[str, threading.Event] = {}
+    main_events: dict[str, threading.Event] = {}
+
+    @CRAWLOS.step()
+    def step_one() -> None:
+        nonlocal steps_completed
+        steps_completed += 1
+
+    @CRAWLOS.step()
+    def step_two() -> None:
+        nonlocal steps_completed
+        steps_completed += 1
+
+    @CRAWLOS.workflow()
+    def blocking_workflow() -> str:
+        wfid = CRAWLOS.workflow_id
+        assert wfid is not None
+        step_one()
+        main_events[wfid].set()
+        workflow_events[wfid].wait()
+        step_two()
+        return wfid
+
+    # Start three workflows, wait for each to reach its blocking point
+    wfids: list[str] = []
+    handles = []
+    for _ in range(3):
+        wfid = str(uuid.uuid4())
+        wfids.append(wfid)
+        workflow_events[wfid] = threading.Event()
+        main_events[wfid] = threading.Event()
+        with SetWorkflowID(wfid):
+            handles.append(CRAWLOS.start_workflow(blocking_workflow))
+        main_events[wfid].wait()
+
+    assert steps_completed == 3
+
+    # Bulk cancel all three workflows at once
+    CRAWLOS.cancel_workflows(wfids)
+
+    # Release all workflows so they can observe cancellation
+    for evt in workflow_events.values():
+        evt.set()
+
+    for handle in handles:
+        with pytest.raises(CRAWLOSAwaitedWorkflowCancelledError):
+            handle.get_result()
+
+    # step_two should not have run for any workflow
+    assert steps_completed == 3
+
+    assert queue_entries_are_cleaned_up(crawlos)
+
+
+def test_bulk_resume(crawlos: CRAWLOS) -> None:
+    steps_completed = 0
+    workflow_events: dict[str, threading.Event] = {}
+    main_events: dict[str, threading.Event] = {}
+
+    @CRAWLOS.step()
+    def step_one() -> None:
+        nonlocal steps_completed
+        steps_completed += 1
+
+    @CRAWLOS.step()
+    def step_two() -> None:
+        nonlocal steps_completed
+        steps_completed += 1
+
+    @CRAWLOS.workflow()
+    def blocking_workflow(x: int) -> int:
+        wfid = CRAWLOS.workflow_id
+        assert wfid is not None
+        step_one()
+        main_events[wfid].set()
+        workflow_events[wfid].wait()
+        step_two()
+        return x
+
+    # Start three workflows and cancel them
+    wfids: list[str] = []
+    handles = []
+    for i in range(3):
+        wfid = str(uuid.uuid4())
+        wfids.append(wfid)
+        workflow_events[wfid] = threading.Event()
+        main_events[wfid] = threading.Event()
+        with SetWorkflowID(wfid):
+            handles.append(CRAWLOS.start_workflow(blocking_workflow, i))
+        main_events[wfid].wait()
+
+    assert steps_completed == 3
+
+    CRAWLOS.cancel_workflows(wfids)
+    for evt in workflow_events.values():
+        evt.set()
+    for handle in handles:
+        with pytest.raises(CRAWLOSAwaitedWorkflowCancelledError):
+            handle.get_result()
+    assert steps_completed == 3
+
+    # Bulk resume all three workflows
+    resumed_handles = CRAWLOS.resume_workflows(wfids)
+    assert len(resumed_handles) == 3
+    for i, handle in enumerate(resumed_handles):
+        assert handle.get_result() == i
+    assert steps_completed == 6
+
+    assert queue_entries_are_cleaned_up(crawlos)
+
+
+def test_bulk_delete(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.workflow()
+    def simple_workflow(x: int) -> int:
+        return x
+
+    # Run three workflows
+    wfids: list[str] = []
+    for i in range(3):
+        wfid = str(uuid.uuid4())
+        wfids.append(wfid)
+        with SetWorkflowID(wfid):
+            assert simple_workflow(i) == i
+
+    # Verify all exist
+    for wfid in wfids:
+        assert CRAWLOS.get_workflow_status(wfid) is not None
+
+    # Bulk delete all three
+    CRAWLOS.delete_workflows(wfids)
+
+    # Verify all are gone
+    for wfid in wfids:
+        assert CRAWLOS.get_workflow_status(wfid) is None
 
 
 def test_cancel_resume_txn(crawlos: CRAWLOS) -> None:
@@ -882,3 +1020,129 @@ def test_fork_streams(crawlos: CRAWLOS) -> None:
     for handle in [fork_one, fork_two, fork_three, fork_four, fork_five]:
         assert handle.get_result()
         assert list(CRAWLOS.read_stream(handle.workflow_id, key)) == [0, 1, 2]
+
+
+def test_get_all_events(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.workflow()
+    def event_workflow() -> str:
+        CRAWLOS.set_event("key1", "value1")
+        CRAWLOS.set_event("key2", 42)
+        CRAWLOS.set_event("key1", "updated")
+        return CRAWLOS.workflow_id  # type: ignore
+
+    handle = CRAWLOS.start_workflow(event_workflow)
+    wfid = handle.get_result()
+
+    events = crawlos._sys_db.get_all_events(wfid)
+    assert events == {"key1": "updated", "key2": 42}
+
+    # Empty workflow has no events
+    empty_events = crawlos._sys_db.get_all_events("nonexistent")
+    assert empty_events == {}
+
+
+def test_get_all_notifications(crawlos: CRAWLOS) -> None:
+    recv_event = threading.Event()
+
+    @CRAWLOS.workflow()
+    def receiver_workflow() -> str:
+        CRAWLOS.recv(topic="topic_a")
+        CRAWLOS.recv(topic="topic_b")
+        recv_event.set()
+        return CRAWLOS.workflow_id  # type: ignore
+
+    wfid = str(uuid.uuid4())
+    with SetWorkflowID(wfid):
+        handle = CRAWLOS.start_workflow(receiver_workflow)
+
+    # Send messages to the receiver workflow (two consumed, one unconsumed)
+    CRAWLOS.send(wfid, "hello", topic="topic_a")
+    CRAWLOS.send(wfid, {"data": 123}, topic="topic_b")
+    recv_event.wait()
+    handle.get_result()
+
+    # Send an extra message that the workflow never consumes
+    CRAWLOS.send(wfid, "unconsumed", topic="topic_c")
+
+    notifications = crawlos._sys_db.get_all_notifications(wfid)
+    assert len(notifications) == 3
+    assert notifications[0]["topic"] == "topic_a"
+    assert notifications[0]["message"] == "hello"
+    assert notifications[0]["consumed"] is True
+    assert notifications[1]["topic"] == "topic_b"
+    assert notifications[1]["message"] == {"data": 123}
+    assert notifications[1]["consumed"] is True
+    assert notifications[2]["topic"] == "topic_c"
+    assert notifications[2]["message"] == "unconsumed"
+    assert notifications[2]["consumed"] is False
+
+    # Nonexistent workflow has no notifications
+    assert crawlos._sys_db.get_all_notifications("nonexistent") == []
+
+
+def test_get_all_notifications_null_topic(crawlos: CRAWLOS) -> None:
+    recv_event = threading.Event()
+
+    @CRAWLOS.workflow()
+    def receiver_workflow() -> str:
+        CRAWLOS.recv()
+        recv_event.set()
+        return CRAWLOS.workflow_id  # type: ignore
+
+    wfid = str(uuid.uuid4())
+    with SetWorkflowID(wfid):
+        handle = CRAWLOS.start_workflow(receiver_workflow)
+
+    CRAWLOS.send(wfid, "no_topic_msg")
+    recv_event.wait()
+    handle.get_result()
+
+    notifications = crawlos._sys_db.get_all_notifications(wfid)
+    assert len(notifications) == 1
+    assert notifications[0]["topic"] is None
+    assert notifications[0]["message"] == "no_topic_msg"
+
+
+def test_get_all_stream_entries(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.workflow()
+    def stream_workflow() -> str:
+        CRAWLOS.write_stream("stream_a", 10)
+        CRAWLOS.write_stream("stream_a", 20)
+        CRAWLOS.write_stream("stream_b", "hello")
+        CRAWLOS.close_stream("stream_a")
+        CRAWLOS.close_stream("stream_b")
+        return CRAWLOS.workflow_id  # type: ignore
+
+    handle = CRAWLOS.start_workflow(stream_workflow)
+    wfid = handle.get_result()
+
+    streams = crawlos._sys_db.get_all_stream_entries(wfid)
+    assert streams == {"stream_a": [10, 20], "stream_b": ["hello"]}
+
+    # Nonexistent workflow has no streams
+    assert crawlos._sys_db.get_all_stream_entries("nonexistent") == {}
+
+
+def test_client_delete_workflow(client: CRAWLOSClient, crawlos: CRAWLOS) -> None:
+    @CRAWLOS.workflow()
+    def simple_workflow(x: int) -> int:
+        return x
+
+    # Test single delete
+    wfid = str(uuid.uuid4())
+    with SetWorkflowID(wfid):
+        assert simple_workflow(1) == 1
+    assert len(client.list_workflows(workflow_ids=[wfid])) == 1
+    client.delete_workflow(wfid)
+    assert len(client.list_workflows(workflow_ids=[wfid])) == 0
+
+    # Test bulk delete
+    wfids: list[str] = []
+    for i in range(3):
+        wfid = str(uuid.uuid4())
+        wfids.append(wfid)
+        with SetWorkflowID(wfid):
+            assert simple_workflow(i) == i
+    assert len(client.list_workflows(workflow_ids=wfids)) == 3
+    client.delete_workflows(wfids)
+    assert len(client.list_workflows(workflow_ids=wfids)) == 0
