@@ -19,7 +19,7 @@ from crawlos._crawlos_config import (
     process_config,
     translate_crawlos_config_to_config_file,
 )
-from crawlos._error import CRAWLOSInitializationError
+from crawlos._error import CRAWLOSException, CRAWLOSInitializationError
 
 mock_filename = "crawlos-config.yaml"
 original_open = __builtins__["open"]
@@ -1301,3 +1301,25 @@ def test_null_pool(crawlos: CRAWLOS, config: CRAWLOSConfig):
     CRAWLOS.launch()
     assert isinstance(crawlos._sys_db.engine.pool, NullPool)
     CRAWLOS.destroy(destroy_registry=True)
+
+
+def test_conductor_executor_metadata_valid():
+    CRAWLOS.destroy()
+    config: CRAWLOSConfig = {
+        "name": "test-app",
+        "conductor_executor_metadata": {"region": "us-east-1", "instance": 42},
+    }
+    crawlos = CRAWLOS(config=config)
+    assert crawlos._conductor_executor_metadata == {"region": "us-east-1", "instance": 42}
+    crawlos.destroy()
+
+
+def test_conductor_executor_metadata_not_serializable():
+    CRAWLOS.destroy()
+    config: CRAWLOSConfig = {
+        "name": "test-app",
+        "conductor_executor_metadata": {"bad": object()},
+    }
+    with pytest.raises(CRAWLOSException):
+        CRAWLOS(config=config)
+    CRAWLOS.destroy()
