@@ -519,6 +519,9 @@ async def test_workflow_timeout_async(crawlos: CRAWLOS) -> None:
         await (await CRAWLOS.retrieve_workflow_async(direct_child)).get_result()
     assert "was cancelled" in str(exc_info.value)
 
+    # Verify all timeout tasks completed
+    assert len(crawlos._timeout_tasks) == 0
+
 
 @pytest.mark.asyncio
 async def test_max_parallel_workflows(crawlos: CRAWLOS) -> None:

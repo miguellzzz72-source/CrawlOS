@@ -37,7 +37,7 @@ from crawlos._error import (
 )
 from crawlos._schemas.system_database import SystemSchema
 from crawlos._utils import GlobalParams
-from tests.conftest import using_sqlite
+from tests.conftest import retry_until_success, using_sqlite
 
 
 def test_simple_workflow(crawlos: CRAWLOS) -> None:
@@ -1870,6 +1870,36 @@ def test_workflow_timeout(crawlos: CRAWLOS) -> None:
             assert assert_current_crawlos_context().workflow_timeout_ms is None
         assert assert_current_crawlos_context().workflow_timeout_ms == 1000
     assert get_local_crawlos_context() is None
+
+    # Verify all timeout tasks completed
+    assert len(crawlos._timeout_tasks) == 0
+
+
+def test_timeout_cleanup_on_destroy(crawlos: CRAWLOS, config: CRAWLOSConfig) -> None:
+    @CRAWLOS.workflow()
+    def slow_workflow() -> None:
+        while True:
+            CRAWLOS.sleep(0.1)
+
+    # Start a workflow with a long timeout so the timeout task is still live at destroy time
+    with SetWorkflowTimeout(60):
+        handle = CRAWLOS.start_workflow(slow_workflow)
+
+    # Verify a timeout task was created (scheduled asynchronously on the event loop)
+    def check_timeout_task() -> None:
+        assert len(crawlos._timeout_tasks) == 1
+
+    retry_until_success(check_timeout_task, interval=0.05, max_attempts=20)
+
+    # Destroy CRAWLOS while the timeout task is still pending
+    CRAWLOS.destroy(destroy_registry=True)
+
+    # Verify the timeout task was cancelled and cleaned up
+    assert len(crawlos._timeout_tasks) == 0
+
+    # Re-initialize for fixture teardown
+    crawlos = CRAWLOS(config=config)
+    CRAWLOS.launch()
 
 
 def test_custom_names(crawlos: CRAWLOS) -> None:
