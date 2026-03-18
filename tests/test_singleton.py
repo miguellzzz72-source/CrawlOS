@@ -10,7 +10,9 @@ from crawlos._context import CRAWLOSContextEnsure, assert_current_crawlos_contex
 from tests.conftest import default_config
 
 
-def test_crawlos_singleton(cleanup_test_databases: None) -> None:
+def test_crawlos_singleton(
+    cleanup_test_databases: None, skip_with_sqlite_imprecise_time: None
+) -> None:
     # Initialize singleton
     CRAWLOS.destroy()  # In case of other tests leaving it
 
