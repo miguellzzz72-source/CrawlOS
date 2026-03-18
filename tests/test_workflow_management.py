@@ -5,7 +5,7 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from crawlos import CRAWLOS, CRAWLOSClient, Queue, SetWorkflowID, WorkflowHandle
+from crawlos import CRAWLOS, CRAWLOSClient, Queue, SetEnqueueOptions, SetWorkflowID
 from crawlos._error import CRAWLOSAwaitedWorkflowCancelledError
 from crawlos._schemas.application_database import ApplicationSchema
 from crawlos._utils import INTERNAL_QUEUE_NAME, GlobalParams
@@ -939,6 +939,29 @@ def test_garbage_collection(crawlos: CRAWLOS, skip_with_sqlite_imprecise_time: N
     # Verify only the blocked workflow remains
     workflows = CRAWLOS.list_workflows()
     assert len(workflows) == 0
+
+    # ENQUEUED and DELAYED workflows must not be garbage collected
+    queue = Queue("gc_test_queue")
+
+    @CRAWLOS.workflow()
+    def gc_test_workflow() -> None:
+        pass
+
+    enqueued_handle = queue.enqueue(gc_test_workflow)
+    with SetEnqueueOptions(delay_seconds=60.0):
+        delayed_handle = queue.enqueue(gc_test_workflow)
+
+    garbage_collect(
+        crawlos, cutoff_epoch_timestamp_ms=int(time.time() * 1000), rows_threshold=None
+    )
+    workflows = CRAWLOS.list_workflows()
+    wf_ids = {w.workflow_id for w in workflows}
+    assert enqueued_handle.workflow_id in wf_ids
+    assert delayed_handle.workflow_id in wf_ids
+
+    # Clean up so they don't interfere with the rest of the test
+    CRAWLOS.cancel_workflow(enqueued_handle.workflow_id)
+    CRAWLOS.cancel_workflow(delayed_handle.workflow_id)
 
     # Verify GC runs without error on a blank table
     garbage_collect(crawlos, cutoff_epoch_timestamp_ms=None, rows_threshold=1)
