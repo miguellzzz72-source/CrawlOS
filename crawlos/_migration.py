@@ -45,23 +45,23 @@ def run_crawlos_migrations(
     engine: sa.Engine, schema: str, use_listen_notify: bool
 ) -> None:
     """Run CRAWLOS-managed migrations by executing each SQL command in crawlos_migrations."""
+    # Get current migration version
     with engine.begin() as conn:
-        # Get current migration version
         result = conn.execute(
             sa.text(f'SELECT version FROM "{schema}".crawlos_migrations')
         )
         current_version = result.fetchone()
         last_applied = current_version[0] if current_version else 0
 
-        # Apply migrations starting from the next version
-        migrations = get_crawlos_migrations(schema, use_listen_notify)
-        for i, migration_sql in enumerate(migrations, 1):
-            if i <= last_applied:
-                continue
+    # Apply each migration in its own transaction
+    migrations = get_crawlos_migrations(schema, use_listen_notify)
+    for i, migration_sql in enumerate(migrations, 1):
+        if i <= last_applied:
+            continue
 
-            # Execute the migration
-            crawlos_logger.info(f"Applying CRAWLOS system database schema migration {i}")
+        crawlos_logger.info(f"Applying CRAWLOS system database schema migration {i}")
 
+        with engine.begin() as conn:
             # Migration 10 adds a primary key to the notifications table.
             # Skip it if the table already has one.
             if (
