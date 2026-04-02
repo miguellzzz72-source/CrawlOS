@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional
 import pytest
 import sqlalchemy as sa
 
-from crawlos import CRAWLOS, CRAWLOSConfig, Queue, WorkflowHandle, pydantic_args_validator
+from crawlos import CRAWLOS, CRAWLOSConfig, Queue, SetWorkflowID, WorkflowHandle, pydantic_args_validator
 from crawlos._client import CRAWLOSClient
 from crawlos._schemas.system_database import SystemSchema
 from crawlos._serialization import (
@@ -342,6 +342,89 @@ def test_portable_ser(crawlos: CRAWLOS, client: CRAWLOSClient) -> None:
         CRAWLOS.retrieve_workflow(lwfid).get_result()
     assert ex_info.value.name == "Exception"
     assert ex_info.value.message == "This is just a plain error"
+
+
+@pytest.mark.asyncio
+async def test_client_send_async_serialization(
+    crawlos: CRAWLOS, client: CRAWLOSClient
+) -> None:
+    @CRAWLOS.workflow()
+    async def recv_workflow(topic: str) -> Any:
+        return await crawlos.recv_async(topic, timeout_seconds=10)
+
+    def check_msg_ser(dstid: str, topic: str, ser: str) -> None:
+        with crawlos._sys_db.engine.connect() as c:
+            result = c.execute(
+                sa.select(SystemSchema.notifications.c.serialization).where(
+                    SystemSchema.notifications.c.destination_uuid == dstid,
+                    SystemSchema.notifications.c.topic == topic,
+                )
+            )
+            row = result.fetchone()
+            assert row is not None
+            assert row.serialization == ser
+
+    # Test default serialization
+    dest_default = str(uuid.uuid4())
+    with SetWorkflowID(dest_default):
+        h_default = await crawlos.start_workflow_async(recv_workflow, "default")
+    await client.send_async(
+        dest_default, {"msg": "hello"}, topic="default"
+    )
+    assert (await h_default.get_result()) == {"msg": "hello"}
+    check_msg_ser(dest_default, "default", CRAWLOSDefaultSerializer.name())
+
+    # Test portable serialization
+    dest_portable = str(uuid.uuid4())
+    with SetWorkflowID(dest_portable):
+        h_portable = await crawlos.start_workflow_async(recv_workflow, "portable")
+    await client.send_async(
+        dest_portable,
+        {"msg": "hello"},
+        topic="portable",
+        serialization_type=WorkflowSerializationFormat.PORTABLE,
+    )
+    assert (await h_portable.get_result()) == {"msg": "hello"}
+    check_msg_ser(dest_portable, "portable", CRAWLOSPortableJSON.name())
+
+
+def test_client_send_serialization(crawlos: CRAWLOS, client: CRAWLOSClient) -> None:
+    @CRAWLOS.workflow()
+    def recv_workflow(topic: str) -> Any:
+        return CRAWLOS.recv(topic, timeout_seconds=10)
+
+    def check_msg_ser(dstid: str, topic: str, ser: str) -> None:
+        with crawlos._sys_db.engine.connect() as c:
+            result = c.execute(
+                sa.select(SystemSchema.notifications.c.serialization).where(
+                    SystemSchema.notifications.c.destination_uuid == dstid,
+                    SystemSchema.notifications.c.topic == topic,
+                )
+            )
+            row = result.fetchone()
+            assert row is not None
+            assert row.serialization == ser
+
+    # Test default serialization
+    dest_default = str(uuid.uuid4())
+    with SetWorkflowID(dest_default):
+        h_default = CRAWLOS.start_workflow(recv_workflow, "default")
+    client.send(dest_default, {"msg": "hello"}, topic="default")
+    assert h_default.get_result() == {"msg": "hello"}
+    check_msg_ser(dest_default, "default", CRAWLOSDefaultSerializer.name())
+
+    # Test portable serialization
+    dest_portable = str(uuid.uuid4())
+    with SetWorkflowID(dest_portable):
+        h_portable = CRAWLOS.start_workflow(recv_workflow, "portable")
+    client.send(
+        dest_portable,
+        {"msg": "hello"},
+        topic="portable",
+        serialization_type=WorkflowSerializationFormat.PORTABLE,
+    )
+    assert h_portable.get_result() == {"msg": "hello"}
+    check_msg_ser(dest_portable, "portable", CRAWLOSPortableJSON.name())
 
 
 def test_directinsert_workflows(crawlos: CRAWLOS) -> None:
