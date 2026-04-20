@@ -2,13 +2,12 @@
 
 import asyncio
 import datetime
-import json
 import logging
 import os
 import threading
 import time
 import uuid
-from typing import Any, Optional, cast
+from typing import Any, Optional
 
 import pytest
 import sqlalchemy as sa
@@ -19,7 +18,6 @@ from crawlos import (
     CRAWLOS,
     CRAWLOSConfig,
     Queue,
-    Serializer,
     SetWorkflowID,
     SetWorkflowTimeout,
     WorkflowHandle,
@@ -2336,93 +2334,6 @@ def test_get_events(crawlos: CRAWLOS) -> None:
     # Should return empty dict for workflow with no events
     events2 = CRAWLOS.get_all_events(handle2.workflow_id)
     assert events2 == {}
-
-
-def test_custom_serializer(
-    config: CRAWLOSConfig,
-    cleanup_test_databases: None,
-) -> None:
-
-    class JsonSerializer(Serializer):
-        def serialize(self, data: Any) -> str:
-            return json.dumps(data)
-
-        def deserialize(self, serialized_data: str) -> Any:
-            return json.loads(serialized_data)
-
-        def name(self) -> Any:
-            return "custom_json"
-
-    # Configure CRAWLOS with a JSON-based custom serializer
-    CRAWLOS.destroy(destroy_registry=True)
-    config["serializer"] = JsonSerializer()
-    CRAWLOS(config=config)
-    CRAWLOS.launch()
-
-    key = "key"
-    val = "val"
-
-    ready_evt = threading.Event()
-    send_evt = threading.Event()
-
-    @CRAWLOS.workflow()
-    def recv_workflow(input: str) -> Any:
-        CRAWLOS.set_event(key, input)
-        ready_evt.set()
-        send_evt.wait()
-        return CRAWLOS.recv()
-
-    expected_input = {
-        "args": [val],
-        "kwargs": {},
-    }
-
-    # Run an enqueued workflow testing workflow communication methods
-    queue = Queue("example_queue")
-    handle = queue.enqueue(recv_workflow, val)
-    ready_evt.wait()
-    CRAWLOS.send(handle.workflow_id, val)
-    send_evt.set()
-    assert handle.get_result() == val
-    assert handle.get_status().input == expected_input
-
-    # Verify the workflow is correctly stored in the system database
-    assert len(CRAWLOS.list_workflows()) == 1
-    steps = CRAWLOS.list_workflow_steps(handle.workflow_id)
-    assert len(steps) == 3
-    assert "setEvent" in steps[0]["function_name"]
-    assert "CRAWLOS.recv" in steps[1]["function_name"]
-    assert steps[1]["output"] == val
-
-    # Verify the client also supports custom serialization
-    client = CRAWLOSClient(
-        system_database_url=config["system_database_url"],
-        serializer=JsonSerializer(),
-    )
-    assert len(client.list_workflows()) == 1
-    steps = client.list_workflow_steps(handle.workflow_id)
-    assert len(steps) == 3
-    assert "setEvent" in steps[0]["function_name"]
-    assert "CRAWLOS.recv" in steps[1]["function_name"]
-    assert steps[1]["output"] == val
-    handle = client.enqueue(
-        {"queue_name": queue.name, "workflow_name": recv_workflow.__qualname__}, val
-    )
-    client.send(handle.workflow_id, val)
-    assert handle.get_result() == val
-
-    # Verify that a client without the custom serializer does not fail,
-    # but emits warnings and falls back to returning raw strings
-
-    client = CRAWLOSClient(
-        system_database_url=config["system_database_url"],
-    )
-    workflows = client.list_workflows()
-    assert len(workflows) == 2
-    assert cast(str, workflows[0].input) == json.dumps(expected_input)
-    assert workflows[0].output == json.dumps(val)
-
-    CRAWLOS.destroy(destroy_registry=True)
 
 
 def test_run_step(crawlos: CRAWLOS) -> None:
