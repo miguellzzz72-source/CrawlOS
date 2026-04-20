@@ -1,4 +1,6 @@
+import logging
 import threading
+import time
 import uuid
 from typing import Callable, Optional
 
@@ -907,6 +909,69 @@ def test_class_step_without_crawlos(crawlos: CRAWLOS, config: CRAWLOSConfig) -> 
     CRAWLOS.launch()
 
     assert inst.step(input) == input + input
+
+
+def test_inst_recovery_missing_instance(
+    crawlos: CRAWLOS, config: CRAWLOSConfig, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Reproduces issue #645: when startup recovery runs for an instance-method
+    # workflow whose CRAWLOSConfiguredInstance has not been registered, the lookup
+    # raises CRAWLOSWorkflowFunctionNotFoundError but the recovery thread swallows
+    # it without any log or other indication to the user.
+    wfid = str(uuid.uuid4())
+    CRAWLOS.destroy(destroy_registry=True)
+    config["application_version"] = "1.0.0"
+    crawlos = CRAWLOS(config=config)
+
+    @CRAWLOS.crawlos_class()
+    class TestClass(CRAWLOSConfiguredInstance):
+        def __init__(self) -> None:
+            super().__init__("test_class")
+
+        @CRAWLOS.workflow()
+        def wf(self, x: int) -> int:
+            return x
+
+    inst = TestClass()
+    CRAWLOS.launch()
+    with SetWorkflowID(wfid):
+        handle = CRAWLOS.start_workflow(inst.wf, 1)
+    assert handle.get_result() == 1
+
+    # Mark the workflow pending so startup recovery will attempt to recover it.
+    crawlos._sys_db.update_workflow_outcome(wfid, "PENDING")
+
+    # Restart CRAWLOS, re-registering the class but NOT creating the instance.
+    CRAWLOS.destroy(destroy_registry=True)
+    CRAWLOS(config=config)
+
+    @CRAWLOS.crawlos_class()
+    class TestClass(CRAWLOSConfiguredInstance):  # type: ignore[no-redef]
+        def __init__(self) -> None:
+            super().__init__("test_class")
+
+        @CRAWLOS.workflow()
+        def wf(self, x: int) -> int:
+            return x
+
+    original_propagate = logging.getLogger("crawlos").propagate
+    logging.getLogger("crawlos").propagate = True
+    caplog.set_level(logging.WARNING, "crawlos")
+    try:
+        CRAWLOS.launch()
+        # Give startup_recovery_thread a moment to run and emit a warning.
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            if "is not registered" in caplog.text:
+                break
+            time.sleep(0.1)
+    finally:
+        logging.getLogger("crawlos").propagate = original_propagate
+
+    assert f"is not registered" in caplog.text
+    assert "test_class" in caplog.text
+    inst = TestClass()
+    assert CRAWLOS.retrieve_workflow(wfid).get_result()
 
 
 def test_class_with_only_steps(crawlos: CRAWLOS) -> None:
