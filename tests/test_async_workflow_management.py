@@ -186,7 +186,7 @@ async def test_list_workflows_async(crawlos: CRAWLOS) -> None:
 @pytest.mark.asyncio
 async def test_list_queued_workflows_async(crawlos: CRAWLOS) -> None:
     """Test async list_queued_workflows method."""
-    queue = Queue("test_queue_async")
+    CRAWLOS.register_queue("test_queue_async")
     workflow_event = asyncio.Event()
 
     @CRAWLOS.workflow()
@@ -197,7 +197,9 @@ async def test_list_queued_workflows_async(crawlos: CRAWLOS) -> None:
     # Enqueue a workflow but don't let it complete yet
     wfid = str(uuid.uuid4())
     with SetWorkflowID(wfid):
-        handle = await queue.enqueue_async(blocking_workflow, 42)
+        handle = await CRAWLOS.enqueue_workflow_async(
+            "test_queue_async", blocking_workflow, 42
+        )
 
     # List queued workflows async while workflow is still running
     queued_workflows = await CRAWLOS.list_queued_workflows_async(

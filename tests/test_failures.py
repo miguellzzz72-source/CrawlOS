@@ -9,7 +9,7 @@ import sqlalchemy as sa
 from psycopg.errors import SerializationFailure
 from sqlalchemy.exc import InvalidRequestError, OperationalError
 
-from crawlos import CRAWLOS, Queue, SetWorkflowID
+from crawlos import CRAWLOS, SetWorkflowID
 from crawlos._client import CRAWLOSClient
 from crawlos._crawlos import WorkflowHandle
 from crawlos._crawlos_config import CRAWLOSConfig
@@ -290,7 +290,7 @@ def test_nondeterministic_workflow_txn(crawlos: CRAWLOS) -> None:
 def test_step_retries(crawlos: CRAWLOS) -> None:
     step_counter = 0
 
-    queue = Queue("test-queue")
+    CRAWLOS.register_queue("test-queue")
     max_attempts = 2
 
     @CRAWLOS.step(retries_allowed=True, interval_seconds=0, max_attempts=max_attempts)
@@ -305,7 +305,7 @@ def test_step_retries(crawlos: CRAWLOS) -> None:
 
     @CRAWLOS.workflow()
     def enqueue_failing_step() -> None:
-        queue.enqueue(failing_step).get_result()
+        CRAWLOS.enqueue_workflow("test-queue", failing_step).get_result()
 
     error_message = f"Step {failing_step.__qualname__} has exceeded its maximum of {max_attempts} retries"
 
@@ -327,7 +327,7 @@ def test_step_retries(crawlos: CRAWLOS) -> None:
 
     # Test enqueueing the step
     step_counter = 0
-    handle = queue.enqueue(failing_step)
+    handle = CRAWLOS.enqueue_workflow("test-queue", failing_step)
     with pytest.raises(CRAWLOSMaxStepRetriesExceeded) as excinfo:
         handle.get_result()
     assert error_message in str(excinfo.value)
@@ -335,7 +335,7 @@ def test_step_retries(crawlos: CRAWLOS) -> None:
 
     # Test enqueuing the workflow
     step_counter = 0
-    handle = queue.enqueue(failing_workflow)
+    handle = CRAWLOS.enqueue_workflow("test-queue", failing_workflow)
     with pytest.raises(CRAWLOSMaxStepRetriesExceeded) as excinfo:
         handle.get_result()
     assert error_message in str(excinfo.value)
@@ -823,9 +823,9 @@ def test_recovery_attempts(crawlos: CRAWLOS, config: CRAWLOSConfig) -> None:
             child_workflow()
         event.wait()
 
-    queue = Queue("test_queue", polling_interval_sec=0.1)
+    CRAWLOS.register_queue("test_queue", polling_interval_sec=0.1)
 
-    parent_handle = queue.enqueue(parent_workflow)
+    parent_handle = CRAWLOS.enqueue_workflow("test_queue", parent_workflow)
     child_handle: WorkflowHandle[None] = CRAWLOS.retrieve_workflow(
         child_id, existing_workflow=False
     )

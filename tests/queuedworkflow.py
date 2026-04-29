@@ -1,10 +1,8 @@
 # Public API
 import os
 
-from crawlos import CRAWLOS, Queue, SetWorkflowID
+from crawlos import CRAWLOS, SetWorkflowID
 from tests.conftest import default_config
-
-q = Queue("testq", concurrency=1, limiter={"limit": 1, "period": 1})
 
 
 @CRAWLOS.crawlos_class()
@@ -41,6 +39,7 @@ def main() -> None:
         }
     )
     CRAWLOS.launch()
+    CRAWLOS.register_queue("testq", concurrency=1, limiter={"limit": 1, "period": 1})
     CRAWLOS._recover_pending_workflows()
 
     with SetWorkflowID("testqueuedwfcrash"):

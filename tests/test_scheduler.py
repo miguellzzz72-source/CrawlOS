@@ -1341,7 +1341,7 @@ def test_instance_method_schedule_rejected(crawlos: CRAWLOS) -> None:
 
 
 def test_schedule_with_queue_name(crawlos: CRAWLOS) -> None:
-    my_queue = Queue("scheduler-test-queue")
+    CRAWLOS.register_queue("scheduler-test-queue")
     received: list[Any] = []
 
     @CRAWLOS.workflow()

@@ -12,7 +12,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 # Public API
-from crawlos import CRAWLOS, CRAWLOSConfig, Queue
+from crawlos import CRAWLOS, CRAWLOSConfig
 
 # Private API because this is a unit test
 from crawlos._context import assert_current_crawlos_context
@@ -159,12 +159,11 @@ async def test_custom_lifespan(
     CRAWLOS.destroy()
     CRAWLOS(fastapi=app, config=config)
 
-    queue = Queue("queue")
-
     @app.get("/")
     @CRAWLOS.workflow()
     async def resource_workflow() -> Any:
-        handle = await queue.enqueue_async(queue_workflow)
+        CRAWLOS.register_queue("queue")
+        handle = await CRAWLOS.enqueue_workflow_async("queue", queue_workflow)
         return {
             "resource": resource,
             "loop": id(asyncio.get_event_loop()),

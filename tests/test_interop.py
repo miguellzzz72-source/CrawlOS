@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional
 
 import sqlalchemy as sa
 
-from crawlos import CRAWLOS, Queue, WorkflowHandle, pydantic_args_validator
+from crawlos import CRAWLOS, WorkflowHandle, pydantic_args_validator
 from crawlos._client import CRAWLOSClient
 from crawlos._schemas.system_database import SystemSchema
 from crawlos._serialization import WorkflowSerializationFormat
@@ -113,7 +113,7 @@ def test_interop_canonical(crawlos: CRAWLOS, client: CRAWLOSClient) -> None:
                 "received": msg,
             }
 
-    queue = Queue("interopq")
+    CRAWLOS.register_queue("interopq")
 
     # Start the canonical workflow w/ Enqueue
     wfh: WorkflowHandle[str] = client.enqueue(
@@ -264,7 +264,7 @@ def test_interop_direct_insert(crawlos: CRAWLOS) -> None:
                 "received": msg,
             }
 
-    queue = Queue("interopq")
+    CRAWLOS.register_queue("interopq")
 
     wf_id = str(uuid.uuid4())
     with crawlos._sys_db.engine.begin() as c:
@@ -385,7 +385,7 @@ def test_interop_kwargs(crawlos: CRAWLOS) -> None:
         '{"positionalArgs":[],"namedArgs":{"name":"test","count":42,"tags":["a","b"]}}'
     )
 
-    queue = Queue("interopkq")
+    CRAWLOS.register_queue("interopkq")
 
     wf_id2 = str(uuid.uuid4())
     with crawlos._sys_db.engine.begin() as c:

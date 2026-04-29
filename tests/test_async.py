@@ -411,7 +411,7 @@ async def test_retrieve_workflow_async(crawlos: CRAWLOS) -> None:
 def test_unawaited_workflow(crawlos: CRAWLOS) -> None:
     input = 5
     child_id = str(uuid.uuid4())
-    queue = Queue("test_queue")
+    CRAWLOS.register_queue("test_queue")
 
     @CRAWLOS.workflow()
     async def child_workflow(x: int) -> int:
@@ -423,7 +423,9 @@ def test_unawaited_workflow(crawlos: CRAWLOS) -> None:
         with SetWorkflowID(child_id):
             await CRAWLOS.start_workflow_async(child_workflow, x)
 
-    assert queue.enqueue(parent_workflow, input).get_result() is None
+    assert (
+        CRAWLOS.enqueue_workflow("test_queue", parent_workflow, input).get_result() is None
+    )
     handle: WorkflowHandle[int] = CRAWLOS.retrieve_workflow(
         child_id, existing_workflow=False
     )
@@ -432,7 +434,7 @@ def test_unawaited_workflow(crawlos: CRAWLOS) -> None:
 
 def test_unawaited_workflow_exception(crawlos: CRAWLOS) -> None:
     child_id = str(uuid.uuid4())
-    queue = Queue("test_queue")
+    CRAWLOS.register_queue("test_queue")
 
     @CRAWLOS.workflow()
     async def child_workflow(s: str) -> int:
@@ -446,7 +448,9 @@ def test_unawaited_workflow_exception(crawlos: CRAWLOS) -> None:
 
     # Verify the unawaited child properly throws an exception
     input = "alice"
-    assert queue.enqueue(parent_workflow, input).get_result() is None
+    assert (
+        CRAWLOS.enqueue_workflow("test_queue", parent_workflow, input).get_result() is None
+    )
     handle: WorkflowHandle[int] = CRAWLOS.retrieve_workflow(
         child_id, existing_workflow=False
     )
@@ -457,7 +461,9 @@ def test_unawaited_workflow_exception(crawlos: CRAWLOS) -> None:
     # Verify it works if run again
     input = "bob"
     child_id = str(uuid.uuid4())
-    assert queue.enqueue(parent_workflow, input).get_result() is None
+    assert (
+        CRAWLOS.enqueue_workflow("test_queue", parent_workflow, input).get_result() is None
+    )
     handle = CRAWLOS.retrieve_workflow(child_id, existing_workflow=False)
     with pytest.raises(Exception) as exc_info:
         handle.get_result()
@@ -525,7 +531,7 @@ async def test_workflow_timeout_async(crawlos: CRAWLOS) -> None:
 
 @pytest.mark.asyncio
 async def test_max_parallel_workflows(crawlos: CRAWLOS) -> None:
-    queue = Queue("parallel_queue")
+    CRAWLOS.register_queue("parallel_queue")
 
     @CRAWLOS.workflow()
     async def test_workflow(i: int) -> int:
@@ -552,7 +558,9 @@ async def test_max_parallel_workflows(crawlos: CRAWLOS) -> None:
     tasks = []
 
     for i in range(50):
-        tasks.append(await queue.enqueue_async(test_workflow, i))
+        tasks.append(
+            await CRAWLOS.enqueue_workflow_async("parallel_queue", test_workflow, i)
+        )
 
     # Wait for all tasks to complete
     for i in range(50):
@@ -570,7 +578,7 @@ async def test_main_loop(crawlos: CRAWLOS, config: CRAWLOSConfig) -> None:
     crawlos = CRAWLOS(config=config)
     CRAWLOS.launch()
 
-    queue = Queue("queue")
+    CRAWLOS.register_queue("queue")
 
     @CRAWLOS.workflow()
     async def test_workflow() -> int:
@@ -578,7 +586,7 @@ async def test_main_loop(crawlos: CRAWLOS, config: CRAWLOSConfig) -> None:
         return id(asyncio.get_running_loop())
 
     # Verify the enqueued task is submitted into the main event loop
-    handle = await queue.enqueue_async(test_workflow)
+    handle = await CRAWLOS.enqueue_workflow_async("queue", test_workflow)
     assert await handle.get_result() == id(asyncio.get_running_loop())
 
 

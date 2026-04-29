@@ -4,7 +4,7 @@ from urllib.parse import urlparse, urlunparse
 import pytest
 from sqlalchemy import create_engine, text
 
-from crawlos import CRAWLOS, CRAWLOSConfig, Queue
+from crawlos import CRAWLOS, CRAWLOSConfig
 
 
 def test_cockroachdb() -> None:
@@ -32,8 +32,6 @@ def test_cockroachdb() -> None:
         message: str = CRAWLOS.recv()
         return message
 
-    queue = Queue("queue")
-
     try:
         engine = create_engine(test_url)
         config: CRAWLOSConfig = {
@@ -44,7 +42,8 @@ def test_cockroachdb() -> None:
         }
         CRAWLOS(config=config)
         CRAWLOS.launch()
-        handle = queue.enqueue(workflow)
+        CRAWLOS.register_queue("queue")
+        handle = CRAWLOS.enqueue_workflow("queue", workflow)
         assert CRAWLOS.get_event(handle.workflow_id, key) == value
         CRAWLOS.send(handle.workflow_id, value)
         assert handle.get_result() == value
