@@ -22,7 +22,13 @@ import sqlalchemy as sa
 
 from crawlos._context import MaxPriority, MinPriority
 from crawlos._core import DEFAULT_POLLING_INTERVAL
-from crawlos._queue import Queue, QueueConflictResolution, QueueRateLimit, log_queue
+from crawlos._queue import (
+    Queue,
+    QueueConflictResolution,
+    QueueRateLimit,
+    _warn_sync_db_call_in_async_context,
+    log_queue,
+)
 from crawlos._sys_db import SystemDatabase
 from crawlos._utils import generate_uuid
 
@@ -326,6 +332,9 @@ class CRAWLOSClient:
 
         :returns: A :class:`Queue` bound to this client's system database.
         """
+        _warn_sync_db_call_in_async_context(
+            "CRAWLOSClient.register_queue", "CRAWLOSClient.register_queue_async"
+        )
         Queue._validate_queue(
             concurrency=concurrency,
             worker_concurrency=worker_concurrency,
@@ -361,13 +370,53 @@ class CRAWLOSClient:
             log_queue(queue)
         return queue
 
+    async def register_queue_async(
+        self,
+        name: str,
+        *,
+        concurrency: Optional[int] = None,
+        limiter: Optional[QueueRateLimit] = None,
+        worker_concurrency: Optional[int] = None,
+        priority_enabled: bool = False,
+        partition_queue: bool = False,
+        polling_interval_sec: float = 1.0,
+        on_conflict: QueueConflictResolution = "always_update",
+    ) -> Queue:
+        """Async version of :meth:`register_queue`."""
+        return await asyncio.to_thread(
+            lambda: self.register_queue(
+                name,
+                concurrency=concurrency,
+                limiter=limiter,
+                worker_concurrency=worker_concurrency,
+                priority_enabled=priority_enabled,
+                partition_queue=partition_queue,
+                polling_interval_sec=polling_interval_sec,
+                on_conflict=on_conflict,
+            )
+        )
+
     def retrieve_queue(self, name: str) -> Optional[Queue]:
         """Retrieve a database-backed queue by name from the client."""
+        _warn_sync_db_call_in_async_context(
+            "CRAWLOSClient.retrieve_queue", "CRAWLOSClient.retrieve_queue_async"
+        )
         return self._sys_db.get_queue(name, client_system_database=self._sys_db)
+
+    async def retrieve_queue_async(self, name: str) -> Optional[Queue]:
+        """Async version of :meth:`retrieve_queue`."""
+        return await asyncio.to_thread(self.retrieve_queue, name)
 
     def delete_queue(self, name: str) -> None:
         """Delete a database-backed queue. Pending workflows on it are unrecoverable."""
+        _warn_sync_db_call_in_async_context(
+            "CRAWLOSClient.delete_queue", "CRAWLOSClient.delete_queue_async"
+        )
         self._sys_db.delete_queue(name)
+
+    async def delete_queue_async(self, name: str) -> None:
+        """Async version of :meth:`delete_queue`."""
+        await asyncio.to_thread(self.delete_queue, name)
 
     def retrieve_workflow(self, workflow_id: str) -> "WorkflowHandle[R]":
         status = get_workflow(self._sys_db, workflow_id)

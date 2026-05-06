@@ -186,7 +186,7 @@ async def test_list_workflows_async(crawlos: CRAWLOS) -> None:
 @pytest.mark.asyncio
 async def test_list_queued_workflows_async(crawlos: CRAWLOS) -> None:
     """Test async list_queued_workflows method."""
-    CRAWLOS.register_queue("test_queue_async")
+    await CRAWLOS.register_queue_async("test_queue_async")
     workflow_event = asyncio.Event()
 
     @CRAWLOS.workflow()

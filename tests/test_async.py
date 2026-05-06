@@ -531,7 +531,7 @@ async def test_workflow_timeout_async(crawlos: CRAWLOS) -> None:
 
 @pytest.mark.asyncio
 async def test_max_parallel_workflows(crawlos: CRAWLOS) -> None:
-    CRAWLOS.register_queue("parallel_queue")
+    await CRAWLOS.register_queue_async("parallel_queue")
 
     @CRAWLOS.workflow()
     async def test_workflow(i: int) -> int:
@@ -578,7 +578,7 @@ async def test_main_loop(crawlos: CRAWLOS, config: CRAWLOSConfig) -> None:
     crawlos = CRAWLOS(config=config)
     CRAWLOS.launch()
 
-    CRAWLOS.register_queue("queue")
+    await CRAWLOS.register_queue_async("queue")
 
     @CRAWLOS.workflow()
     async def test_workflow() -> int:

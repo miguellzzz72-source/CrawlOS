@@ -1,3 +1,4 @@
+import asyncio
 import importlib
 import math
 import os
@@ -423,7 +424,7 @@ def test_client_fork(crawlos: CRAWLOS, client: CRAWLOSClient) -> None:
 
 @pytest.mark.asyncio
 async def test_client_fork_async(crawlos: CRAWLOS, client: CRAWLOSClient) -> None:
-    run_client_collateral()
+    await asyncio.to_thread(run_client_collateral)
 
     options: EnqueueOptions = {
         "queue_name": "test_queue",

@@ -817,7 +817,7 @@ def test_list_steps_errors(crawlos: CRAWLOS) -> None:
 
 @pytest.mark.asyncio
 async def test_list_steps_errors_async(crawlos: CRAWLOS) -> None:
-    CRAWLOS.register_queue("test-queue")
+    await CRAWLOS.register_queue_async("test-queue")
 
     @CRAWLOS.step()
     async def failing_step() -> None:

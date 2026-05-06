@@ -162,7 +162,7 @@ async def test_custom_lifespan(
     @app.get("/")
     @CRAWLOS.workflow()
     async def resource_workflow() -> Any:
-        CRAWLOS.register_queue("queue")
+        await CRAWLOS.register_queue_async("queue")
         handle = await CRAWLOS.enqueue_workflow_async("queue", queue_workflow)
         return {
             "resource": resource,
