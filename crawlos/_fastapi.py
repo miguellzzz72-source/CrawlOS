@@ -8,6 +8,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from . import CRAWLOS
 from ._context import EnterCRAWLOSHandler, OperationType, SetWorkflowID, TracedAttributes
 from ._error import CRAWLOSException
+from ._tracer import crawlos_tracer
 from ._utils import generate_uuid, request_id_header
 
 
@@ -88,5 +89,8 @@ def setup_fastapi_middleware(app: FastAPI, crawlos: CRAWLOS) -> None:
                 and hasattr(response, "status_code")
             ):
                 if CRAWLOS.span is not None:
-                    CRAWLOS.span.set_attribute("responseCode", response.status_code)
+                    CRAWLOS.span.set_attribute(
+                        crawlos_tracer._resolve_attribute_name("responseCode"),
+                        response.status_code,
+                    )
         return response
