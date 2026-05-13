@@ -8,6 +8,7 @@ from ._context import (
     SetWorkflowTimeout,
 )
 from ._core import StepOptions
+from ._datasource import AsyncSQLAlchemyDatasource, SQLAlchemyDatasource
 from ._crawlos import (
     CRAWLOS,
     CRAWLOSConfiguredInstance,
@@ -69,4 +70,6 @@ __all__ = [
     "pydantic_args_validator",
     "make_pydantic_args_validator",
     "run_crawlos_database_migrations",
+    "SQLAlchemyDatasource",
+    "AsyncSQLAlchemyDatasource",
 ]
