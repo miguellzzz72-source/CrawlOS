@@ -5,7 +5,7 @@ import psycopg
 import sqlalchemy as sa
 from sqlalchemy.exc import DBAPIError
 
-from crawlos._migration import ensure_crawlos_schema, run_crawlos_migrations
+from crawlos._migration import ensure_crawlos_schema, run_crawlos_migrations, should_migrate
 
 from ._logger import crawlos_logger
 from ._sys_db import SystemDatabase
@@ -52,6 +52,11 @@ class PostgresSystemDatabase(SystemDatabase):
                 conn.execute(sa.text("SELECT 1"))
 
         assert self.schema
+        # Skip the advisory lock and migration work entirely if the schema
+        # and crawlos_migrations table already exist and are at the latest version.
+        if not should_migrate(self.engine, self.schema, self.use_listen_notify):
+            return
+
         # Use an advisory lock to serialize concurrent migrations.
         # Try to acquire the lock for up to 30 seconds. If we can't, log a
         # warning and proceed to run migrations without it, rather than
