@@ -196,6 +196,7 @@ def test_workflow_commands(config: CRAWLOSConfig) -> None:
         )
     with tempfile.TemporaryDirectory() as temp_path:
         env = os.environ.copy()
+        env["CRAWLOS_DATABASE_URL"] = db_url
         env["CRAWLOS_SYSTEM_DATABASE_URL"] = db_url
         subprocess.check_call(
             ["crawlos", "init", "--template", "crawlos-toolbox"],
@@ -204,6 +205,9 @@ def test_workflow_commands(config: CRAWLOSConfig) -> None:
         )
         subprocess.check_call(
             ["crawlos", "reset", "-y", "--sys-db-url", db_url], cwd=temp_path
+        )
+        subprocess.check_call(
+            ["crawlos", "migrate", "--sys-db-url", db_url], cwd=temp_path, env=env
         )
 
         schema = "crawlos"
