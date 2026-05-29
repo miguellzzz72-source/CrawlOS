@@ -40,6 +40,88 @@ def test_basic_stream_write_read(crawlos: CRAWLOS) -> None:
     assert read_values == test_values
 
 
+def test_stream_read_offset(crawlos: CRAWLOS) -> None:
+    """Test reading a stream starting from a non-zero offset."""
+    stream_key = "offset_stream"
+
+    @CRAWLOS.workflow()
+    def writer_workflow() -> None:
+        for i in range(5):
+            CRAWLOS.write_stream(stream_key, i)
+        CRAWLOS.close_stream(stream_key)
+
+    wfid = str(uuid.uuid4())
+    with SetWorkflowID(wfid):
+        writer_workflow()
+
+    # The default offset of 0 reads the whole stream
+    assert list(CRAWLOS.read_stream(wfid, stream_key)) == [0, 1, 2, 3, 4]
+    assert list(CRAWLOS.read_stream(wfid, stream_key, offset=0)) == [0, 1, 2, 3, 4]
+
+    # A non-zero offset skips earlier values
+    assert list(CRAWLOS.read_stream(wfid, stream_key, offset=2)) == [2, 3, 4]
+    assert list(CRAWLOS.read_stream(wfid, stream_key, offset=4)) == [4]
+
+    # An offset at or past the close sentinel yields nothing
+    assert list(CRAWLOS.read_stream(wfid, stream_key, offset=5)) == []
+    assert list(CRAWLOS.read_stream(wfid, stream_key, offset=100)) == []
+
+
+@pytest.mark.asyncio
+async def test_stream_read_offset_async(crawlos: CRAWLOS) -> None:
+    """Test async reading a stream starting from a non-zero offset."""
+    stream_key = "offset_stream_async"
+
+    @CRAWLOS.workflow()
+    async def writer_workflow() -> None:
+        for i in range(5):
+            await CRAWLOS.write_stream_async(stream_key, i)
+        await CRAWLOS.close_stream_async(stream_key)
+
+    wfid = str(uuid.uuid4())
+    with SetWorkflowID(wfid):
+        await writer_workflow()
+
+    values = [v async for v in CRAWLOS.read_stream_async(wfid, stream_key, offset=3)]
+    assert values == [3, 4]
+
+
+def test_client_read_stream_offset(crawlos: CRAWLOS, client: CRAWLOSClient) -> None:
+    """Test reading a stream from a client starting from a non-zero offset."""
+    stream_key = "client_offset_stream"
+
+    @CRAWLOS.workflow()
+    def writer_workflow() -> None:
+        for i in range(5):
+            CRAWLOS.write_stream(stream_key, i)
+        CRAWLOS.close_stream(stream_key)
+
+    wfid = str(uuid.uuid4())
+    with SetWorkflowID(wfid):
+        writer_workflow()
+
+    assert list(client.read_stream(wfid, stream_key, offset=2)) == [2, 3, 4]
+
+
+@pytest.mark.asyncio
+async def test_client_read_stream_offset_async(crawlos: CRAWLOS, client: CRAWLOSClient) -> None:
+    """Test async reading a stream from a client starting from a non-zero offset."""
+    stream_key = "client_offset_stream_async"
+
+    @CRAWLOS.workflow()
+    async def writer_workflow() -> None:
+        for i in range(5):
+            await CRAWLOS.write_stream_async(stream_key, i)
+        await CRAWLOS.close_stream_async(stream_key)
+
+    wfid = str(uuid.uuid4())
+    with SetWorkflowID(wfid):
+        await writer_workflow()
+
+    values = [v async for v in client.read_stream_async(wfid, stream_key, offset=3)]
+    assert values == [3, 4]
+
+
 def test_unclosed_stream(crawlos: CRAWLOS) -> None:
     """Test that reading from a stream stops when the workflow terminates."""
     test_values = ["hello", 42, {"key": "value"}, [1, 2, 3], None]
