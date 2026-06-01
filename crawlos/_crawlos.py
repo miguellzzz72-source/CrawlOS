@@ -43,6 +43,7 @@ from crawlos._serialization import (
     Serializer,
     WorkflowSerializationFormat,
     deserialize_value,
+    safe_deserialize_schedule_context,
     serialize_value,
 )
 from crawlos._sys_db import SystemDatabase, WorkflowStatus
@@ -2641,7 +2642,11 @@ class CRAWLOS:
                 schedule_name_prefix=schedule_name_prefix,
             )
         for s in schedules:
-            s["context"] = crawlos._sys_db.serializer.deserialize(s["context"])
+            s["context"] = safe_deserialize_schedule_context(
+                crawlos._sys_db.serializer,
+                s["schedule_name"],
+                serialized_context=s["context"],
+            )
         return schedules
 
     @classmethod
@@ -2660,8 +2665,10 @@ class CRAWLOS:
         else:
             schedule = crawlos._sys_db.get_schedule(name)
         if schedule is not None:
-            schedule["context"] = crawlos._sys_db.serializer.deserialize(
-                schedule["context"]
+            schedule["context"] = safe_deserialize_schedule_context(
+                crawlos._sys_db.serializer,
+                schedule["schedule_name"],
+                serialized_context=schedule["context"],
             )
         return schedule
 
