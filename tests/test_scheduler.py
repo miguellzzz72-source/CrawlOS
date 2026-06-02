@@ -7,6 +7,7 @@ import pytest
 
 from crawlos import CRAWLOS, CRAWLOSClient, CRAWLOSConfig, CRAWLOSConfiguredInstance, Queue
 from crawlos._error import CRAWLOSException
+from crawlos._serialization import CRAWLOSPortableJSONSerializer
 from crawlos._utils import INTERNAL_QUEUE_NAME
 
 from .conftest import default_config, retry_until_success
@@ -1456,4 +1457,76 @@ def test_schedule_with_queue_name(crawlos: CRAWLOS) -> None:
     sched = CRAWLOS.get_schedule("no-queue-schedule")
     assert sched is not None
     assert sched["queue_name"] is None
+
     CRAWLOS.delete_schedule("no-queue-schedule")
+
+
+def test_scheduled_workflow_datetime_with_portable_serializer(
+    config: CRAWLOSConfig, cleanup_test_databases: None
+) -> None:
+    """Reproduces issue #697.
+
+    With the portable JSON serializer, the scheduled-time first argument of a
+    scheduled workflow is round-tripped through serialization when the workflow
+    is enqueued (by cron, trigger, or recovery). Because the portable serializer
+    encodes datetimes as RFC3339 strings, the workflow receives a `str` instead
+    of the `datetime` it gets when invoked directly in-process.
+    """
+    config["serializer"] = CRAWLOSPortableJSONSerializer()
+    CRAWLOS.destroy(destroy_registry=True)
+    CRAWLOS(config=config)
+    CRAWLOS.launch()
+    try:
+        received: list[tuple[Any, Any]] = []
+
+        @CRAWLOS.workflow()
+        def scheduled_workflow(scheduled_at: datetime, ctx: Any) -> None:
+            received.append((scheduled_at, ctx))
+
+        CRAWLOS.create_schedule(
+            schedule_name="portable-schedule",
+            workflow_fn=scheduled_workflow,
+            schedule="0 0 * * *",  # daily, won't fire during the test
+            context={"env": "test"},
+        )
+
+        handle = CRAWLOS.trigger_schedule("portable-schedule")
+        handle.get_result()
+
+        assert len(received) == 1
+        scheduled_at, ctx = received[0]
+        assert ctx == {"env": "test"}
+        # BUG: with the portable serializer this is a `str`, not a `datetime`.
+        assert isinstance(scheduled_at, datetime)
+
+        CRAWLOS.delete_schedule("portable-schedule")
+
+        # Also exercise a class-method scheduled workflow: the leading `cls`
+        # parameter must be skipped so the scheduled-time hint still aligns.
+        cls_received: list[tuple[Any, Any]] = []
+
+        @CRAWLOS.crawlos_class()
+        class ScheduledClass:
+            @classmethod
+            @CRAWLOS.workflow()
+            def scheduled_wf(cls, scheduled_at: datetime, ctx: Any) -> None:
+                cls_received.append((scheduled_at, ctx))
+
+        CRAWLOS.create_schedule(
+            schedule_name="portable-class-schedule",
+            workflow_fn=ScheduledClass.scheduled_wf,
+            schedule="0 0 * * *",  # daily, won't fire during the test
+            context={"env": "cls"},
+        )
+
+        cls_handle = CRAWLOS.trigger_schedule("portable-class-schedule")
+        cls_handle.get_result()
+
+        assert len(cls_received) == 1
+        cls_scheduled_at, cls_ctx = cls_received[0]
+        assert cls_ctx == {"env": "cls"}
+        assert isinstance(cls_scheduled_at, datetime)
+
+        CRAWLOS.delete_schedule("portable-class-schedule")
+    finally:
+        CRAWLOS.destroy(destroy_registry=True)
