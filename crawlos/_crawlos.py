@@ -893,7 +893,11 @@ class CRAWLOS:
         queue = crawlos.retrieve_queue(name)
         assert queue is not None, f"Queue {name} missing from database after upsert"
         if inserted:
-            crawlos.logger.info("Registered new queue:")
+            listening = crawlos._listening_queues is None or name in crawlos._listening_queues
+            if listening:
+                crawlos.logger.info("Registered and listening to new queue:")
+            else:
+                crawlos.logger.info("Registered new queue (not listening):")
             log_queue(queue)
         return queue
 
