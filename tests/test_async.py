@@ -19,7 +19,11 @@ from crawlos import (
 from crawlos._context import assert_current_crawlos_context
 from crawlos._crawlos import WorkflowHandle
 from crawlos._crawlos_config import ConfigFile
-from crawlos._error import CRAWLOSAwaitedWorkflowCancelledError, CRAWLOSException
+from crawlos._error import (
+    CRAWLOSAwaitedWorkflowCancelledError,
+    CRAWLOSException,
+    CRAWLOSPatchNondeterminismError,
+)
 from crawlos._schemas.system_database import SystemSchema
 
 
@@ -992,3 +996,56 @@ async def test_workflow_recovery_async(crawlos: CRAWLOS, config: CRAWLOSConfig) 
     stat = await CRAWLOS.get_workflow_status_async(workflow_id)
     assert stat
     assert stat.recovery_attempts == 2
+
+
+@pytest.mark.asyncio
+async def test_concurrent_patch_async(crawlos: CRAWLOS, config: CRAWLOSConfig) -> None:
+    # Calling CRAWLOS.patch_async from concurrent tasks inside one workflow is
+    # inherently nondeterministic: the position each patch marker lands at
+    # depends on task scheduling, so a replay cannot reliably match markers
+    # to patch calls. Instead of recording a scheduling-dependent history
+    # (or corrupting the checkpoint counter and zombie-polling, see #714),
+    # patch_async must detect the interleaving and fail the workflow with a
+    # clean error.
+    CRAWLOS.destroy(destroy_registry=True)
+    config["enable_patching"] = True
+    CRAWLOS(config=config)
+
+    @CRAWLOS.step()
+    async def small_step(tag: str, i: int) -> str:
+        await asyncio.sleep(0)
+        return f"{tag}:{i}"
+
+    async def patch_then_steps(tag: str) -> str:
+        await CRAWLOS.patch_async(tag)
+        for i in range(5):
+            await small_step(tag, i)
+            await asyncio.sleep(0)
+        return tag
+
+    @CRAWLOS.workflow()
+    async def parallel_patch_workflow() -> List[str]:
+        return list(
+            await asyncio.gather(
+                patch_then_steps("a"), patch_then_steps("b"), patch_then_steps("c")
+            )
+        )
+
+    CRAWLOS.launch()
+
+    # The detection is deterministic: the gather schedules all three probes
+    # before any of them can reserve a checkpoint position, so every task
+    # that loses the race observes another task's reservation and raises.
+    # Repeat to exercise many interleavings of which task wins the race.
+    for i in range(15):
+        wfid = f"concurrent-patch-{i}"
+        with SetWorkflowID(wfid):
+            with pytest.raises(CRAWLOSPatchNondeterminismError, match="concurrently"):
+                # The guard is generous because SQLite busy_timeout stalls can
+                # reach 30s; it exists only so a regression cannot hang the test.
+                await asyncio.wait_for(parallel_patch_workflow(), timeout=60.0)
+
+        # The workflow fails cleanly rather than hanging or zombie-polling.
+        status = await CRAWLOS.get_workflow_status_async(wfid)
+        assert status is not None
+        assert status.status == "ERROR"
