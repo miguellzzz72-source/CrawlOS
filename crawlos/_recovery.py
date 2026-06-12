@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Any, List
 from crawlos._context import UseLogAttributes
 from crawlos._utils import GlobalParams
 
-from ._core import execute_workflow_by_id
+from ._core import WorkflowHandlePolling, execute_workflow_by_id
 from ._error import CRAWLOSWorkflowFunctionNotFoundError
 from ._sys_db import GetPendingWorkflowsOutput
 
@@ -19,7 +19,7 @@ def _recover_workflow(
     if workflow.queue_name:
         cleared = crawlos._sys_db.clear_queue_assignment(workflow.workflow_id)
         if cleared:
-            return crawlos.retrieve_workflow(workflow.workflow_id)
+            return WorkflowHandlePolling(workflow.workflow_id, crawlos)
     return execute_workflow_by_id(crawlos, workflow.workflow_id, True, False)
 
 
