@@ -540,6 +540,9 @@ def _get_wf_invoke_func(
             return output
         except CRAWLOSWorkflowConflictIDError:
             # Await the workflow result
+            crawlos.logger.warning(
+                f"Aborting duplicate execution of workflow {status['workflow_uuid']}."
+            )
             r: R = crawlos._sys_db.await_workflow_result(
                 status["workflow_uuid"], polling_interval=DEFAULT_POLLING_INTERVAL
             )
