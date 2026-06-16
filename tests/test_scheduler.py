@@ -692,6 +692,94 @@ def test_trigger_schedule(crawlos: CRAWLOS) -> None:
     CRAWLOS.delete_schedule("trigger-test")
 
 
+def test_list_workflows_by_schedule_name(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.workflow()
+    def scheduled_workflow(scheduled_at: datetime, ctx: Any) -> None:
+        pass
+
+    @CRAWLOS.workflow()
+    def manual_workflow() -> str:
+        return "manual"
+
+    # A directly-invoked workflow has no schedule_name and is not returned by
+    # the schedule_name filter.
+    manual_handle = CRAWLOS.start_workflow(manual_workflow)
+    assert manual_handle.get_result() == "manual"
+    manual_status = CRAWLOS.list_workflows(workflow_ids=[manual_handle.workflow_id])
+    assert len(manual_status) == 1
+    assert manual_status[0].schedule_name is None
+
+    # Two distinct schedules sharing the same workflow function. schedule_name
+    # is what distinguishes their runs, since both have the same name.
+    for name in ("search-a", "search-b"):
+        CRAWLOS.create_schedule(
+            schedule_name=name,
+            workflow_fn=scheduled_workflow,
+            schedule="0 0 * * *",  # daily, won't fire during the test
+        )
+
+    handle_a = CRAWLOS.trigger_schedule("search-a")
+    handle_b = CRAWLOS.trigger_schedule("search-b")
+    handle_a.get_result()
+    handle_b.get_result()
+
+    # Filter by a single schedule name
+    runs_a = CRAWLOS.list_workflows(schedule_name="search-a")
+    assert len(runs_a) == 1
+    assert runs_a[0].workflow_id == handle_a.workflow_id
+    assert runs_a[0].schedule_name == "search-a"
+    assert runs_a[0].name == scheduled_workflow.crawlos_function_name  # type: ignore
+
+    # Filter by a list of schedule names
+    runs_both = CRAWLOS.list_workflows(schedule_name=["search-a", "search-b"])
+    assert {w.workflow_id for w in runs_both} == {
+        handle_a.workflow_id,
+        handle_b.workflow_id,
+    }
+    assert all(w.schedule_name in ("search-a", "search-b") for w in runs_both)
+
+    # A schedule name that produced no runs returns nothing
+    assert CRAWLOS.list_workflows(schedule_name="never-fired") == []
+
+    CRAWLOS.delete_schedule("search-a")
+    CRAWLOS.delete_schedule("search-b")
+
+
+def test_schedule_name_survives_export_import(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.workflow()
+    def scheduled_workflow(scheduled_at: datetime, ctx: Any) -> None:
+        pass
+
+    CRAWLOS.create_schedule(
+        schedule_name="export-test",
+        workflow_fn=scheduled_workflow,
+        schedule="0 0 * * *",  # daily, won't fire during the test
+    )
+    handle = CRAWLOS.trigger_schedule("export-test")
+    handle.get_result()
+    workflow_id = handle.workflow_id
+
+    original = CRAWLOS.get_workflow_status(workflow_id)
+    assert original is not None
+    assert original.schedule_name == "export-test"
+
+    # Export, delete, then reimport: schedule_name must survive the round-trip.
+    exported = crawlos._sys_db.export_workflow(workflow_id, export_children=True)
+    CRAWLOS.delete_workflow(workflow_id)
+    assert CRAWLOS.list_workflows(workflow_ids=[workflow_id]) == []
+
+    crawlos._sys_db.import_workflow(exported)
+    imported = CRAWLOS.get_workflow_status(workflow_id)
+    assert imported is not None
+    assert imported.schedule_name == "export-test"
+    # The reimported run is still found by the schedule_name filter.
+    assert [
+        w.workflow_id for w in CRAWLOS.list_workflows(schedule_name="export-test")
+    ] == [workflow_id]
+
+    CRAWLOS.delete_schedule("export-test")
+
+
 def test_client_schedule_crud(client: CRAWLOSClient) -> None:
     # Create a schedule with context and timezone
     client.create_schedule(
