@@ -2496,7 +2496,8 @@ def test_custom_engine(
         send_evt.wait()
         return CRAWLOS.recv()
 
-    assert crawlos._sys_db.engine == engine
+    # CRAWLOS derives a schema-aware engine sharing the custom engine's pool.
+    assert crawlos._sys_db.engine.pool is engine.pool
     handle = CRAWLOS.start_workflow(recv_workflow)
     ready_evt.wait()
     CRAWLOS.send(handle.workflow_id, val)

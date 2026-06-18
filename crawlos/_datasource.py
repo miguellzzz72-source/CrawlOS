@@ -31,6 +31,7 @@ from crawlos._app_db import RecordedResult
 from crawlos._context import CRAWLOSContextEnsure, get_local_crawlos_context
 from crawlos._crawlos import IsolationLevel
 from crawlos._error import CRAWLOSException
+from crawlos._schemas import SCHEMA_PLACEHOLDER
 from crawlos._schemas.datasource_database import DatasourceSchema
 from crawlos._serialization import (
     CRAWLOSDefaultSerializer,
@@ -126,13 +127,16 @@ class AsyncSQLAlchemyDatasource(ABC):
         )
         self.dialect = sq if database_url.startswith("sqlite") else pg
         self.schema = _resolve_schema(database_url, schema)
-        DatasourceSchema.datasource_outputs.schema = self.schema
         if engine:
-            self.engine = engine
+            base_engine = engine
             self.created_engine = False
         else:
-            self.engine = self._create_engine(database_url, engine_kwargs)
+            base_engine = self._create_engine(database_url, engine_kwargs)
             self.created_engine = True
+        # Translate the placeholder schema to this instance's schema per-engine (None for SQLite = unqualified).
+        self.engine = base_engine.execution_options(
+            schema_translate_map={SCHEMA_PLACEHOLDER: self.schema}
+        )
         self._engine_kwargs = engine_kwargs
         self.sessionmaker = async_sessionmaker(bind=self.engine)
         self.serializer = serializer
@@ -422,13 +426,16 @@ class SQLAlchemyDatasource(ABC):
         )
         self.dialect = sq if database_url.startswith("sqlite") else pg
         self.schema = _resolve_schema(database_url, schema)
-        DatasourceSchema.datasource_outputs.schema = self.schema
         if engine:
-            self.engine = engine
+            base_engine = engine
             self.created_engine = False
         else:
-            self.engine = self._create_engine(database_url, engine_kwargs)
+            base_engine = self._create_engine(database_url, engine_kwargs)
             self.created_engine = True
+        # Translate the placeholder schema to this instance's schema per-engine (None for SQLite = unqualified).
+        self.engine = base_engine.execution_options(
+            schema_translate_map={SCHEMA_PLACEHOLDER: self.schema}
+        )
         self._engine_kwargs = engine_kwargs
         self.sessionmaker = sessionmaker(bind=self.engine)
         self.serializer = serializer
