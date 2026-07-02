@@ -5,7 +5,9 @@ from crawlos import CRAWLOS, CRAWLOSConfig
 from crawlos._error import CRAWLOSUnexpectedStepError
 
 
-def test_patch(crawlos: CRAWLOS, config: CRAWLOSConfig) -> None:
+def test_patch(
+    crawlos: CRAWLOS, config: CRAWLOSConfig, skip_with_sqlite_imprecise_time: None
+) -> None:
     CRAWLOS.destroy(destroy_registry=True)
     config["enable_patching"] = True
     test_version = "test_version"
@@ -224,7 +226,9 @@ def test_patch(crawlos: CRAWLOS, config: CRAWLOSConfig) -> None:
 
 
 @pytest.mark.asyncio
-async def test_patch_async(crawlos: CRAWLOS, config: CRAWLOSConfig) -> None:
+async def test_patch_async(
+    crawlos: CRAWLOS, config: CRAWLOSConfig, skip_with_sqlite_imprecise_time: None
+) -> None:
     CRAWLOS.destroy(destroy_registry=True)
     config["enable_patching"] = True
     CRAWLOS(config=config)
