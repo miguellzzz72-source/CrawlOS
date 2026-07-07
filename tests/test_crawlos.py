@@ -35,6 +35,7 @@ from crawlos._error import (
     CRAWLOSAwaitedWorkflowCancelledError,
     CRAWLOSConflictingRegistrationError,
     CRAWLOSException,
+    CRAWLOSRecoveryError,
 )
 from crawlos._schemas.system_database import SystemSchema
 from crawlos._utils import GlobalParams
@@ -440,6 +441,42 @@ def test_recovery_workflow(crawlos: CRAWLOS) -> None:
     stat = workflow_handles[0].get_status()
     assert stat
     assert stat.recovery_attempts == 2  # original attempt + recovery attempt
+
+
+def test_recovery_empty_id_dead_letters(crawlos: CRAWLOS) -> None:
+    # A poisoned empty-string workflow_uuid must be dead-lettered as ERROR, never ghost-forked under a fresh UUID (#759).
+    from crawlos._core import execute_workflow_by_id
+
+    wf_counter: int = 0
+
+    @CRAWLOS.workflow()
+    def test_workflow(var: str) -> str:
+        nonlocal wf_counter
+        wf_counter += 1
+        return var
+
+    wfuuid = str(uuid.uuid4())
+    with SetWorkflowID(wfuuid):
+        assert test_workflow("bob") == "bob"
+    assert wf_counter == 1
+
+    # Poison the row: rename its id to the empty string and mark it PENDING.
+    with crawlos._sys_db.engine.begin() as c:
+        c.execute(
+            sa.update(SystemSchema.workflow_status)
+            .values({"workflow_uuid": "", "status": "PENDING"})
+            .where(SystemSchema.workflow_status.c.workflow_uuid == wfuuid)
+        )
+
+    # Recovery of the poisoned row must raise, not silently fork a new execution.
+    with pytest.raises(CRAWLOSRecoveryError):
+        execute_workflow_by_id(crawlos, "", True, False)
+
+    # The workflow body did not run again, and the row is now terminal ERROR.
+    assert wf_counter == 1
+    empty_status = crawlos._sys_db.get_workflow_status("")
+    assert empty_status is not None
+    assert empty_status["status"] == WorkflowStatusString.ERROR.value
 
 
 def test_recovery_workflow_step(crawlos: CRAWLOS) -> None:

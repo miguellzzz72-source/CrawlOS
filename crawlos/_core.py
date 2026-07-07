@@ -793,6 +793,20 @@ def execute_workflow_by_id(
     status = crawlos._sys_db.get_workflow_status(workflow_id)
     if not status:
         raise CRAWLOSRecoveryError(workflow_id, "Workflow status not found")
+    if not workflow_id.strip():
+        # Empty or whitespace workflow IDs are not allowed
+        recovery_error = CRAWLOSRecoveryError(
+            workflow_id, "Cannot recover a workflow with an empty or whitespace-only ID"
+        )
+        error_str = _serialize_exception_for_persistence(
+            recovery_error, status["serialization"], crawlos._serializer
+        )
+        crawlos._sys_db.update_workflow_outcome(
+            workflow_id,
+            WorkflowStatusString.ERROR.value,
+            error=error_str,
+        )
+        raise recovery_error
     try:
         inputs: WorkflowInputs = deserialize_args(
             status["inputs"], status["serialization"], crawlos._serializer
@@ -1241,20 +1255,11 @@ def workflow_wrapper(
         wfOutcome = Outcome[R].make(functools.partial(func, *args, **kwargs))
 
         workflow_id = None
+        # Holds the initialized status so the invoke step can be built once the workflow is cleared to execute.
+        init_status: dict[str, WorkflowStatusInternal] = {}
 
-        def init_wf() -> Callable[[Callable[[], R]], R]:
-
-            def recorded_result(
-                c_wfid: str, crawlos: "CRAWLOS"
-            ) -> Callable[[Callable[[], R]], R]:
-                def recorded_result_inner(func: Callable[[], R]) -> R:
-                    r: R = crawlos._sys_db.await_workflow_result(
-                        c_wfid, polling_interval=DEFAULT_POLLING_INTERVAL
-                    )
-                    return r
-
-                return recorded_result_inner
-
+        def check_and_init() -> Union[NoResult, R]:
+            """Initialize the workflow row, returning its recorded result to skip an already-completed workflow's body or NoResult to run it."""
             nonlocal workflow_id
             workflow_id = child_wfid
 
@@ -1265,12 +1270,17 @@ def workflow_wrapper(
                     get_crawlos_func_name(func),
                 )
                 if r and r["error"]:
-                    e: Exception = deserialize_exception(
+                    raise deserialize_exception(
                         r["error"], r["serialization"], crawlos._sys_db.serializer
                     )
-                    raise e
                 elif r and r["child_workflow_id"]:
-                    return recorded_result(r["child_workflow_id"], crawlos)
+                    return cast(
+                        R,
+                        crawlos._sys_db.await_workflow_result(
+                            r["child_workflow_id"],
+                            polling_interval=DEFAULT_POLLING_INTERVAL,
+                        ),
+                    )
 
             status, should_execute = _init_workflow(
                 crawlos,
@@ -1290,15 +1300,6 @@ def workflow_wrapper(
                 child_workflow_id=child_wfid,
             )
 
-            def get_recorded_result(_func: Callable[[], R]) -> R:
-                return cast(
-                    R,
-                    crawlos._sys_db.await_workflow_result(
-                        status["workflow_uuid"],
-                        polling_interval=DEFAULT_POLLING_INTERVAL,
-                    ),
-                )
-
             # TODO: maybe modify the parameters if they've been changed by `_init_workflow`
             crawlos.logger.debug(
                 f"Running workflow, id: {child_wfid}, name: {get_crawlos_func_name(func)}"
@@ -1313,12 +1314,22 @@ def workflow_wrapper(
                 )
 
             if should_execute:
-                return _get_wf_invoke_func(crawlos, status)
-            else:
-                crawlos.logger.debug(
-                    f"Workflow {status['workflow_uuid']} already run with status {status['status']}"
-                )
-                return get_recorded_result
+                init_status["status"] = status
+                return NoResult()
+            # Already completed: return the recorded result without re-running the body.
+            crawlos.logger.debug(
+                f"Workflow {status['workflow_uuid']} already run with status {status['status']}"
+            )
+            return cast(
+                R,
+                crawlos._sys_db.await_workflow_result(
+                    status["workflow_uuid"],
+                    polling_interval=DEFAULT_POLLING_INTERVAL,
+                ),
+            )
+
+        def get_wf_invoke() -> Callable[[Callable[[], R]], R]:
+            return _get_wf_invoke_func(crawlos, init_status["status"])
 
         def record_get_result(func: Callable[[], R]) -> R:
             """
@@ -1344,7 +1355,8 @@ def workflow_wrapper(
             return r
 
         outcome = (
-            wfOutcome.wrap(init_wf, crawlos=crawlos)
+            wfOutcome.wrap(get_wf_invoke, crawlos=crawlos)
+            .intercept(check_and_init, crawlos=crawlos)
             .also(CRAWLOSAssumeRole(rr))
             .also(EnterCRAWLOSWorkflow(attributes, newwfctx))
             .then(record_get_result, crawlos=crawlos)
