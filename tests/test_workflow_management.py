@@ -1,9 +1,11 @@
 import threading
 import time
 import uuid
+from typing import Any
 
 import pytest
 import sqlalchemy as sa
+from sqlalchemy import event as sa_event
 
 from crawlos import CRAWLOS, CRAWLOSClient, SetEnqueueOptions, SetWorkflowID, WorkflowHandle
 from crawlos._error import CRAWLOSAwaitedWorkflowCancelledError
@@ -1014,6 +1016,7 @@ def test_resume_and_fork_to_queue(crawlos: CRAWLOS) -> None:
 
 def test_garbage_collection(crawlos: CRAWLOS, skip_with_sqlite_imprecise_time: None) -> None:
     event = threading.Event()
+    started = threading.Event()
 
     @CRAWLOS.step()
     def step(x: int) -> int:
@@ -1033,6 +1036,7 @@ def test_garbage_collection(crawlos: CRAWLOS, skip_with_sqlite_imprecise_time: N
     @CRAWLOS.workflow()
     def blocked_workflow() -> str:
         txn(0)
+        started.set()
         event.wait()
         workflow_id = CRAWLOS.workflow_id
         assert workflow_id is not None
@@ -1041,11 +1045,15 @@ def test_garbage_collection(crawlos: CRAWLOS, skip_with_sqlite_imprecise_time: N
     num_workflows = 10
 
     handle = CRAWLOS.start_workflow(blocked_workflow)
+    # Wait for its txn output to commit so GC assertions can count on it
+    assert started.wait(timeout=30)
     for i in range(num_workflows):
         assert workflow(i) == i
 
-    # Garbage collect all but one workflow
-    garbage_collect(crawlos, cutoff_epoch_timestamp_ms=None, rows_threshold=1)
+    # Garbage collect all but one workflow, exercising the unbatched path
+    garbage_collect(
+        crawlos, cutoff_epoch_timestamp_ms=None, rows_threshold=1, batch_size=None
+    )
     # Verify two workflows remain: the newest and the blocked workflow
     workflows = CRAWLOS.list_workflows()
     assert len(workflows) == 2
@@ -1088,7 +1096,8 @@ def test_garbage_collection(crawlos: CRAWLOS, skip_with_sqlite_imprecise_time: N
     assert len(workflows) == 0
 
     # ENQUEUED and DELAYED workflows must not be garbage collected
-    CRAWLOS.register_queue("gc_test_queue")
+    # worker_concurrency=0 blocks dequeue so the workflow deterministically stays ENQUEUED
+    CRAWLOS.register_queue("gc_test_queue", worker_concurrency=0)
 
     @CRAWLOS.workflow()
     def gc_test_workflow() -> None:
@@ -1133,6 +1142,264 @@ def test_garbage_collection(crawlos: CRAWLOS, skip_with_sqlite_imprecise_time: N
     )
     workflows = CRAWLOS.list_workflows()
     assert len(workflows) == num_workflows
+
+
+# batch_size: 3 = short final batch, 5 = exact multiple, 20 = larger than all eligible rows
+@pytest.mark.parametrize("batch_size", [3, 5, 20])
+def test_garbage_collection_batched(
+    crawlos: CRAWLOS, skip_with_sqlite_imprecise_time: None, batch_size: int
+) -> None:
+    event = threading.Event()
+    started = threading.Event()
+
+    @CRAWLOS.transaction()
+    def txn(x: int) -> int:
+        CRAWLOS.sql_session.execute(sa.text("SELECT 1")).fetchall()
+        return x
+
+    @CRAWLOS.workflow()
+    def workflow(x: int) -> int:
+        txn(x)
+        return x
+
+    @CRAWLOS.workflow()
+    def blocked_workflow() -> str:
+        txn(0)
+        started.set()
+        event.wait()
+        workflow_id = CRAWLOS.workflow_id
+        assert workflow_id is not None
+        return workflow_id
+
+    num_workflows = 10
+
+    handle = CRAWLOS.start_workflow(blocked_workflow)
+    # Wait for its txn output to commit so GC assertions can count on it
+    assert started.wait(timeout=30)
+    for i in range(num_workflows):
+        assert workflow(i) == i
+        # Space out created_at so watermark batches split deterministically
+        time.sleep(0.005)
+
+    assert crawlos._app_db
+
+    # Count DELETE statements per table to verify del are batched
+    sys_delete_counts: list[int] = []
+    app_delete_counts: list[int] = []
+
+    def count_sys_deletes(
+        conn: Any,
+        cursor: Any,
+        statement: str,
+        parameters: Any,
+        context: Any,
+        executemany: bool,
+    ) -> None:
+        if statement.lstrip().upper().startswith("DELETE") and (
+            "workflow_status" in statement
+        ):
+            sys_delete_counts.append(1)
+
+    def count_app_deletes(
+        conn: Any,
+        cursor: Any,
+        statement: str,
+        parameters: Any,
+        context: Any,
+        executemany: bool,
+    ) -> None:
+        if statement.lstrip().upper().startswith("DELETE") and (
+            "transaction_outputs" in statement
+        ):
+            app_delete_counts.append(1)
+
+    sa_event.listen(crawlos._sys_db.engine, "before_cursor_execute", count_sys_deletes)
+    sa_event.listen(crawlos._app_db.engine, "before_cursor_execute", count_app_deletes)
+    try:
+        garbage_collect(
+            crawlos,
+            cutoff_epoch_timestamp_ms=int(time.time() * 1000),
+            rows_threshold=None,
+            batch_size=batch_size,
+        )
+    finally:
+        sa_event.remove(crawlos._sys_db.engine, "before_cursor_execute", count_sys_deletes)
+        sa_event.remove(crawlos._app_db.engine, "before_cursor_execute", count_app_deletes)
+
+    # Each loop runs num_workflows // batch_size full batches plus a final remainder delete
+    assert len(sys_delete_counts) == num_workflows // batch_size + 1
+    assert len(app_delete_counts) == num_workflows // batch_size + 1
+
+    workflows = CRAWLOS.list_workflows()
+    assert len(workflows) == 1
+    assert workflows[0].workflow_id == handle.workflow_id
+    with crawlos._app_db.engine.begin() as c:
+        rows = c.execute(
+            sa.select(ApplicationSchema.transaction_outputs.c.workflow_uuid)
+        ).all()
+        assert len(rows) == 1
+        assert rows[0][0] == handle.workflow_id
+
+    # worker_concurrency=0 blocks dequeue so the workflow deterministically stays ENQUEUED
+    CRAWLOS.register_queue("gc_batched_test_queue", worker_concurrency=0)
+
+    @CRAWLOS.workflow()
+    def gc_test_workflow() -> None:
+        pass
+
+    enqueued_handle = CRAWLOS.enqueue_workflow("gc_batched_test_queue", gc_test_workflow)
+    with SetEnqueueOptions(delay_seconds=60.0):
+        delayed_handle = CRAWLOS.enqueue_workflow(
+            "gc_batched_test_queue", gc_test_workflow
+        )
+
+    event.set()
+    assert handle.get_result() is not None
+    garbage_collect(
+        crawlos,
+        cutoff_epoch_timestamp_ms=int(time.time() * 1000),
+        rows_threshold=None,
+        batch_size=1,
+    )
+    wf_ids = {w.workflow_id for w in CRAWLOS.list_workflows()}
+    assert wf_ids == {enqueued_handle.workflow_id, delayed_handle.workflow_id}
+    with crawlos._app_db.engine.begin() as c:
+        rows = c.execute(
+            sa.select(ApplicationSchema.transaction_outputs.c.workflow_uuid)
+        ).all()
+        assert len(rows) == 0
+
+    CRAWLOS.cancel_workflow(enqueued_handle.workflow_id)
+    CRAWLOS.cancel_workflow(delayed_handle.workflow_id)
+
+    garbage_collect(
+        crawlos, cutoff_epoch_timestamp_ms=None, rows_threshold=1, batch_size=batch_size
+    )
+    garbage_collect(
+        crawlos, cutoff_epoch_timestamp_ms=None, rows_threshold=1, batch_size=batch_size
+    )
+
+
+def test_garbage_collection_batched_rows_threshold(
+    crawlos: CRAWLOS, skip_with_sqlite_imprecise_time: None
+) -> None:
+    @CRAWLOS.workflow()
+    def workflow(x: int) -> int:
+        return x
+
+    num_workflows = 10
+    rows_threshold = 4
+
+    workflow_ids: list[str] = []
+    for i in range(num_workflows):
+        handle = CRAWLOS.start_workflow(workflow, i)
+        assert handle.get_result() == i
+        workflow_ids.append(handle.workflow_id)
+        time.sleep(0.005)
+
+    garbage_collect(
+        crawlos,
+        cutoff_epoch_timestamp_ms=None,
+        rows_threshold=rows_threshold,
+        batch_size=3,
+    )
+
+    # exactly newest rows_threshold workflows survive
+    surviving_ids = {w.workflow_id for w in CRAWLOS.list_workflows()}
+    assert surviving_ids == set(workflow_ids[-rows_threshold:])
+
+
+def test_garbage_collection_batched_resumable(
+    crawlos: CRAWLOS, skip_with_sqlite_imprecise_time: None
+) -> None:
+    @CRAWLOS.workflow()
+    def workflow(x: int) -> int:
+        return x
+
+    num_workflows = 10
+    batch_size = 3
+
+    for i in range(num_workflows):
+        assert workflow(i) == i
+        # Space out created_at so the first batch deletes exactly batch_size rows
+        time.sleep(0.005)
+
+    # let 1st DELETE batch through, then fail the second
+    delete_count = 0
+
+    def fail_second_delete(
+        conn: Any,
+        cursor: Any,
+        statement: str,
+        parameters: Any,
+        context: Any,
+        executemany: bool,
+    ) -> None:
+        nonlocal delete_count
+        if statement.lstrip().upper().startswith("DELETE") and (
+            "workflow_status" in statement
+        ):
+            delete_count += 1
+            if delete_count > 1:
+                raise RuntimeError("injected garbage collection failure")
+
+    sa_event.listen(crawlos._sys_db.engine, "before_cursor_execute", fail_second_delete)
+    try:
+        with pytest.raises(Exception, match="injected garbage collection failure"):
+            crawlos._sys_db.garbage_collect(
+                cutoff_epoch_timestamp_ms=int(time.time() * 1000),
+                rows_threshold=None,
+                batch_size=batch_size,
+            )
+    finally:
+        sa_event.remove(
+            crawlos._sys_db.engine, "before_cursor_execute", fail_second_delete
+        )
+
+    # first batch committed before failure & wasn't rolled back
+    assert len(CRAWLOS.list_workflows()) == num_workflows - batch_size
+
+    # rerunning GC completes deletion
+    crawlos._sys_db.garbage_collect(
+        cutoff_epoch_timestamp_ms=int(time.time() * 1000),
+        rows_threshold=None,
+        batch_size=batch_size,
+    )
+    assert len(CRAWLOS.list_workflows()) == 0
+
+
+def test_garbage_collection_batch_size_validation(crawlos: CRAWLOS) -> None:
+    assert crawlos._app_db
+    for invalid_batch_size in (0, -1):
+        with pytest.raises(ValueError):
+            garbage_collect(
+                crawlos,
+                cutoff_epoch_timestamp_ms=1,
+                rows_threshold=None,
+                batch_size=invalid_batch_size,
+            )
+        with pytest.raises(ValueError):
+            crawlos._sys_db.garbage_collect(
+                cutoff_epoch_timestamp_ms=1,
+                rows_threshold=None,
+                batch_size=invalid_batch_size,
+            )
+        with pytest.raises(ValueError):
+            crawlos._app_db.garbage_collect(1, [], batch_size=invalid_batch_size)
+
+    @CRAWLOS.workflow()
+    def workflow(x: int) -> int:
+        return x
+
+    assert workflow(1) == 1
+    with pytest.raises(ValueError):
+        garbage_collect(
+            crawlos,
+            cutoff_epoch_timestamp_ms=int(time.time() * 1000),
+            rows_threshold=None,
+            batch_size=0,
+        )
+    assert len(CRAWLOS.list_workflows()) == 1
 
 
 def test_global_timeout(crawlos: CRAWLOS, skip_with_sqlite_imprecise_time: None) -> None:
