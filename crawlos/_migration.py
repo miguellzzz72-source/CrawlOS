@@ -882,6 +882,16 @@ ALTER TABLE "{schema}"."workflow_status" ADD COLUMN IF NOT EXISTS "is_debounced"
 """
 
 
+def get_crawlos_migration_fortythree(schema: str, use_listen_notify: bool) -> str:
+    # Drop the per-row streams NOTIFY trigger (migration 39): notifications are now coalesced and pushed by run_stream_notifier off the write path. Gated to match migration 39.
+    if not use_listen_notify:
+        return ""
+    return f"""
+DROP TRIGGER IF EXISTS crawlos_streams_trigger ON "{schema}".streams;
+DROP FUNCTION IF EXISTS "{schema}".streams_function();
+"""
+
+
 def get_crawlos_migrations(
     schema: str, use_listen_notify: bool, is_cockroach: bool = False
 ) -> list[str]:
@@ -928,6 +938,7 @@ def get_crawlos_migrations(
         get_crawlos_migration_forty(schema),
         get_crawlos_migration_fortyone(schema),
         get_crawlos_migration_fortytwo(schema),
+        get_crawlos_migration_fortythree(schema, use_listen_notify),
     ]
 
 
