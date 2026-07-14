@@ -475,10 +475,7 @@ def test_kafka_listen_queues_polls_db_backed_consumer_queue(
     lock = threading.Lock()
     seen: set[int] = set()
 
-    # Reference the database-backed queue by name; this reference is NOT added to the
-    # in-memory registry, so the poller can only reach it by resolving it from the DB.
-    consumer_queue = Queue(queue_name, database_backed_queue=True)
-
+    # The queue is named, and nothing adds it to the in-memory registry, so the poller can only reach it by resolving it from the DB.
     @CRAWLOS.kafka_consumer(
         {
             "bootstrap.servers": server,
@@ -486,7 +483,7 @@ def test_kafka_listen_queues_polls_db_backed_consumer_queue(
             "auto.offset.reset": "earliest",
         },
         [topic],
-        queue=consumer_queue,
+        queue_name=queue_name,
     )
     @CRAWLOS.workflow()
     def db_queue_workflow(msg: KafkaMessage) -> None:
@@ -1021,15 +1018,112 @@ def test_kafka_validation_errors(crawlos: CRAWLOS) -> None:
     with pytest.raises(CRAWLOSInitializationError, match="batch_size must be positive"):
         consumer(gid=f"v3-{suffix}", batch_size=0)
     with pytest.raises(CRAWLOSInitializationError, match="only supported with ordering"):
-        consumer(
-            gid=f"v4-{suffix}", ordering="partition", queue=Queue(f"vq-a-{suffix}")
-        )
-    with pytest.raises(
-        CRAWLOSInitializationError, match="must not be a partitioned queue"
-    ):
-        consumer(
-            gid=f"v5-{suffix}", queue=Queue(f"vq-b-{suffix}", partition_queue=True)
-        )
+        consumer(gid=f"v4-{suffix}", ordering="partition", queue_name=f"vq-a-{suffix}")
+
+
+def test_kafka_unknown_queue_name_is_allowed(crawlos: CRAWLOS, config: CRAWLOSConfig) -> None:
+    # A consumer may name a queue that does not exist yet: it can be registered after launch, so neither decorating nor launching may reject it. No broker needed — nothing here waits on a message.
+    CRAWLOS.destroy(destroy_registry=True)
+    CRAWLOS(config=config)
+
+    @CRAWLOS.kafka_consumer(
+        {
+            "bootstrap.servers": "localhost:9092",
+            "group.id": f"unknown-q-{random.randrange(1_000_000_000)}",
+        },
+        ["t"],
+        queue_name=f"never-registered-{random.randrange(1_000_000_000)}",
+    )
+    @CRAWLOS.workflow()
+    def unknown_queue_wf(msg: KafkaMessage) -> None:
+        pass
+
+    CRAWLOS.launch()
+
+
+def test_kafka_partitioned_queue_name_rejected_at_launch(
+    crawlos: CRAWLOS, config: CRAWLOSConfig
+) -> None:
+    # ordering="none" enqueues no partition key, which a partitioned queue never dequeues, so a partitioned custom queue must be rejected rather than leave its workflows ENQUEUED forever. The queue is named, so the check lands at launch, before the consumer thread starts — no broker needed.
+    from crawlos._error import CRAWLOSInitializationError
+
+    # Register on the launched fixture instance; the row survives destroy.
+    queue_name = f"crawlos-test-kafka-partq-{random.randrange(1_000_000_000)}"
+    CRAWLOS.register_queue(queue_name, partition_queue=True)
+
+    CRAWLOS.destroy(destroy_registry=True)
+    CRAWLOS(config=config)
+
+    @CRAWLOS.kafka_consumer(
+        {
+            "bootstrap.servers": "localhost:9092",
+            "group.id": f"partq-{random.randrange(1_000_000_000)}",
+        },
+        ["t"],
+        queue_name=queue_name,
+    )
+    @CRAWLOS.workflow()
+    def partitioned_queue_wf(msg: KafkaMessage) -> None:
+        pass
+
+    with pytest.raises(CRAWLOSInitializationError, match="is a partitioned queue"):
+        CRAWLOS.launch()
+
+
+def test_kafka_partitioned_in_memory_queue_rejected_at_launch(
+    crawlos: CRAWLOS, config: CRAWLOSConfig
+) -> None:
+    # Same rejection, but for an in-memory queue, which lives only in the registry and has no database row: this is the sole cover for resolving a named queue from queue_info_map rather than from the DB.
+    from crawlos._error import CRAWLOSInitializationError
+
+    CRAWLOS.destroy(destroy_registry=True)
+    CRAWLOS(config=config)
+
+    queue_name = f"crawlos-test-kafka-partq-inmem-{random.randrange(1_000_000_000)}"
+    Queue(queue_name, partition_queue=True)
+
+    @CRAWLOS.kafka_consumer(
+        {
+            "bootstrap.servers": "localhost:9092",
+            "group.id": f"partq-inmem-{random.randrange(1_000_000_000)}",
+        },
+        ["t"],
+        queue_name=queue_name,
+    )
+    @CRAWLOS.workflow()
+    def in_memory_partitioned_queue_wf(msg: KafkaMessage) -> None:
+        pass
+
+    with pytest.raises(CRAWLOSInitializationError, match="is a partitioned queue"):
+        CRAWLOS.launch()
+
+
+def test_kafka_partitioned_queue_name_rejected_when_launched(crawlos: CRAWLOS) -> None:
+    # Same check as above, but a consumer declared after launch can resolve its queue immediately, so the decorator itself must reject it.
+    from crawlos._error import CRAWLOSInitializationError
+
+    queue_name = f"crawlos-test-kafka-partq-live-{random.randrange(1_000_000_000)}"
+    CRAWLOS.register_queue(queue_name, partition_queue=True)
+
+    @CRAWLOS.workflow()
+    def live_partitioned_queue_wf(msg: KafkaMessage) -> None:
+        pass
+
+    with pytest.raises(CRAWLOSInitializationError, match="is a partitioned queue"):
+        CRAWLOS.kafka_consumer(
+            {
+                "bootstrap.servers": "localhost:9092",
+                "group.id": f"partq-live-{random.randrange(1_000_000_000)}",
+            },
+            ["t"],
+            queue_name=queue_name,
+        )(live_partitioned_queue_wf)
+
+    # The rejected consumer left no trace: no registration, no forced poll.
+    assert all(
+        reg.queue_name != queue_name for reg in crawlos._registry.kafka_registrations
+    )
+    assert queue_name not in crawlos._registry.poller_queue_names
 
 
 def test_kafka_config_coercion(crawlos: CRAWLOS, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1573,17 +1667,16 @@ def test_kafka_poison_message_dropped(
 
 
 # ---------------------------------------------------------------------------
-# Custom in-memory queue, end-to-end (requires a broker)
+# Custom queue, end-to-end (requires a broker)
 # ---------------------------------------------------------------------------
 
 
-def test_kafka_in_memory_custom_queue(crawlos: CRAWLOS) -> None:
-    # ordering="none" with a custom in-memory queue: messages run on that queue and
-    # its concurrency limit is honored.
+def test_kafka_custom_queue(crawlos: CRAWLOS) -> None:
+    # ordering="none" with a custom queue: messages run on that queue and its concurrency limit is honored.
     from confluent_kafka.admin import AdminClient, NewTopic
 
     server = "localhost:9092"
-    topic = f"crawlos-kafka-inmemq-{random.randrange(1_000_000_000)}"
+    topic = f"crawlos-kafka-customq-{random.randrange(1_000_000_000)}"
     admin = AdminClient({"bootstrap.servers": server})
     try:
         admin.create_topics([NewTopic(topic, num_partitions=1)])[topic].result()
@@ -1597,9 +1690,8 @@ def test_kafka_in_memory_custom_queue(crawlos: CRAWLOS) -> None:
     if producer.flush(10) > 0:
         pytest.skip("Kafka not available")
 
-    custom_queue = Queue(
-        f"kafka-inmem-q-{random.randrange(1_000_000_000)}", concurrency=1
-    )
+    queue_name = f"kafka-custom-q-{random.randrange(1_000_000_000)}"
+    CRAWLOS.register_queue(queue_name, concurrency=1)
     lock = threading.Lock()
     processed: set[int] = set()
     active = 0
@@ -1609,14 +1701,14 @@ def test_kafka_in_memory_custom_queue(crawlos: CRAWLOS) -> None:
     @CRAWLOS.kafka_consumer(
         {
             "bootstrap.servers": server,
-            "group.id": f"inmemq-grp-{random.randrange(1_000_000_000)}",
+            "group.id": f"customq-grp-{random.randrange(1_000_000_000)}",
             "auto.offset.reset": "earliest",
         },
         [topic],
-        queue=custom_queue,
+        queue_name=queue_name,
     )
     @CRAWLOS.workflow()
-    def inmemq_wf(msg: KafkaMessage) -> None:
+    def customq_wf(msg: KafkaMessage) -> None:
         nonlocal active, max_active
         with lock:
             active += 1
@@ -1630,7 +1722,7 @@ def test_kafka_in_memory_custom_queue(crawlos: CRAWLOS) -> None:
                 event.set()
 
     # The consumer's custom queue is force-polled even under a listen_queues filter.
-    assert custom_queue.name in crawlos._registry.poller_queue_names
+    assert queue_name in crawlos._registry.poller_queue_names
     assert event.wait(timeout=60)
     assert processed == set(range(num_messages))
     assert max_active == 1  # concurrency=1 honored
