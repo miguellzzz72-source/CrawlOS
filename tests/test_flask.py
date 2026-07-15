@@ -8,6 +8,7 @@ from flask import Flask, Response, jsonify
 
 from crawlos import CRAWLOS
 from crawlos._context import assert_current_crawlos_context
+from tests.conftest import set_workflow_status
 
 
 def test_flask_endpoint(
@@ -96,7 +97,7 @@ def test_endpoint_recovery(crawlos_flask: Tuple[CRAWLOS, Flask]) -> None:
     assert response.json.get("id2") != wfuuid
 
     # Change the workflow status to pending
-    crawlos._sys_db.update_workflow_outcome(wfuuid, "PENDING")
+    set_workflow_status(crawlos._sys_db, wfuuid, "PENDING")
 
     # Recovery should execute the workflow again but skip the transaction
     workflow_handles = CRAWLOS._recover_pending_workflows()

@@ -39,7 +39,7 @@ from crawlos._error import (
 )
 from crawlos._schemas.system_database import SystemSchema
 from crawlos._utils import GlobalParams
-from tests.conftest import retry_until_success, using_sqlite
+from tests.conftest import retry_until_success, set_workflow_status, using_sqlite
 
 
 def test_simple_workflow(crawlos: CRAWLOS) -> None:
@@ -636,7 +636,7 @@ def test_recovery_thread(config: CRAWLOSConfig) -> None:
         assert test_workflow(test_var) == test_var
 
     # Change the workflow status to pending
-    crawlos._sys_db.update_workflow_outcome(wfuuid, "PENDING")
+    set_workflow_status(crawlos._sys_db, wfuuid, "PENDING")
 
     CRAWLOS.destroy(destroy_registry=True)
     CRAWLOS(config=config)

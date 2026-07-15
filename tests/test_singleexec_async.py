@@ -9,13 +9,14 @@ from sqlalchemy.exc import OperationalError
 
 from crawlos import CRAWLOS, SetWorkflowID
 from crawlos._debug_trigger import DebugAction, DebugTriggers
+from tests.conftest import set_workflow_status
 
 if TYPE_CHECKING:
     from crawlos._crawlos import WorkflowHandle
 
 
 def reexecute_workflow_by_id(crawlos: CRAWLOS, wfid: str) -> "WorkflowHandle[Any]":
-    crawlos._sys_db.update_workflow_outcome(wfid, "PENDING")
+    set_workflow_status(crawlos._sys_db, wfid, "PENDING")
     return crawlos._execute_workflow_id(wfid)
 
 
@@ -73,9 +74,9 @@ async def test_simple_workflow(crawlos: CRAWLOS) -> None:
 
     # Test workflow recovery
     def recover_in_thread() -> None:
-        crawlos._sys_db.update_workflow_outcome(wfid, "PENDING")
+        set_workflow_status(crawlos._sys_db, wfid, "PENDING")
         wfh1r = crawlos._execute_workflow_id(wfid)
-        crawlos._sys_db.update_workflow_outcome(wfid, "PENDING")
+        set_workflow_status(crawlos._sys_db, wfid, "PENDING")
         wfh2r = crawlos._execute_workflow_id(wfid)
         wfh1r.get_result()
         wfh2r.get_result()

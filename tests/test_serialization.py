@@ -29,6 +29,7 @@ from crawlos._serialization import (
     deserialize_exception,
 )
 from crawlos._sys_db import WorkflowStatusString
+from tests.conftest import set_workflow_status
 
 
 class JsonSerializer(Serializer):
@@ -446,7 +447,7 @@ def test_portable_ser(crawlos: CRAWLOS, client: CRAWLOSClient) -> None:
     check_stream_ser(wfhd.workflow_id, "pstream", CRAWLOSPortableJSON.name())
 
     # Reexecute
-    crawlos._sys_db.update_workflow_outcome(wfhd.workflow_id, "PENDING")
+    set_workflow_status(crawlos._sys_db, wfhd.workflow_id, "PENDING")
     wfhrex = crawlos._execute_workflow_id(wfhd.workflow_id)
     assert wfhrex.get_result() == 's-1-k:v@"m"'
 

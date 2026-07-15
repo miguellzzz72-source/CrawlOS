@@ -13,7 +13,7 @@ from crawlos import CRAWLOS, CRAWLOSConfiguredInstance, Queue, SetWorkflowID
 # Private API used because this is a test
 from crawlos._context import CRAWLOSContextEnsure, assert_current_crawlos_context
 from crawlos._crawlos_config import CRAWLOSConfig
-from tests.conftest import queue_entries_are_cleaned_up
+from tests.conftest import queue_entries_are_cleaned_up, set_workflow_status
 
 
 def test_required_roles(crawlos: CRAWLOS) -> None:
@@ -637,7 +637,7 @@ def test_class_queue_recovery(crawlos: CRAWLOS) -> None:
 
     # Recover the workflow and all children
     for h in CRAWLOS.list_workflows(workflow_id_prefix=wfid):
-        crawlos._sys_db.update_workflow_outcome(h.workflow_id, "PENDING")
+        set_workflow_status(crawlos._sys_db, h.workflow_id, "PENDING")
     recovery_handles = CRAWLOS._recover_pending_workflows()
 
     # There should be one handle for the workflow and another for each queued step.
@@ -706,7 +706,7 @@ def test_class_static_queue_recovery(crawlos: CRAWLOS) -> None:
 
     # Recover the workflow, then resume it.
     for h in CRAWLOS.list_workflows(workflow_id_prefix=wfid):
-        crawlos._sys_db.update_workflow_outcome(h.workflow_id, "PENDING")
+        set_workflow_status(crawlos._sys_db, h.workflow_id, "PENDING")
     recovery_handles = CRAWLOS._recover_pending_workflows()
 
     # There should be one handle for the workflow and another for each queued step.
@@ -780,7 +780,7 @@ def test_class_classmethod_queue_recovery(crawlos: CRAWLOS) -> None:
     # Recover the workflow, then resume it.
     # There should be one handle for the workflow and another for each queued step.
     for h in CRAWLOS.list_workflows(workflow_id_prefix=wfid):
-        crawlos._sys_db.update_workflow_outcome(h.workflow_id, "PENDING")
+        set_workflow_status(crawlos._sys_db, h.workflow_id, "PENDING")
     recovery_handles = CRAWLOS._recover_pending_workflows()
     assert len(recovery_handles) == queued_steps + 1
 
@@ -939,7 +939,7 @@ def test_inst_recovery_missing_instance(
     assert handle.get_result() == 1
 
     # Mark the workflow pending so startup recovery will attempt to recover it.
-    crawlos._sys_db.update_workflow_outcome(wfid, "PENDING")
+    set_workflow_status(crawlos._sys_db, wfid, "PENDING")
 
     # Restart CRAWLOS, re-registering the class but NOT creating the instance.
     CRAWLOS.destroy(destroy_registry=True)

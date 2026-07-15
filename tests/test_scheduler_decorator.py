@@ -11,7 +11,7 @@ from crawlos import CRAWLOS
 from crawlos._error import CRAWLOSWorkflowFunctionNotFoundError
 from crawlos._registrations import get_crawlos_func_name
 
-from .conftest import retry_until_success
+from .conftest import retry_until_success, set_workflow_status
 
 
 def simulate_db_restart(engine: Engine, downtime: float) -> None:
@@ -291,7 +291,7 @@ def test_scheduler_oaoo(crawlos: CRAWLOS) -> None:
     # Wait for workflows to finish
     time.sleep(3)
 
-    crawlos._sys_db.update_workflow_outcome(workflow_id, "PENDING")
+    set_workflow_status(crawlos._sys_db, workflow_id, "PENDING")
 
     workflow_handles = CRAWLOS._recover_pending_workflows()
     assert len(workflow_handles) == 1
