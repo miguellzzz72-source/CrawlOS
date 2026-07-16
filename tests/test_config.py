@@ -654,20 +654,19 @@ def test_translate_crawlosconfig_full_input():
     assert "env" not in translated_config
 
 
-def test_translate_crawlosconfig_stream_notification_coalesce_sec():
+def test_translate_crawlosconfig_notification_coalesce_sec():
     # A valid value is threaded into runtimeConfig.
-    ok: CRAWLOSConfig = {"name": "test-app", "stream_notification_coalesce_sec": 0.001}
+    ok: CRAWLOSConfig = {"name": "test-app", "notification_coalesce_sec": 0.001}
     translated = translate_crawlos_config_to_config_file(ok)
-    assert translated["runtimeConfig"]["stream_notification_coalesce_sec"] == 0.001
+    assert translated["runtimeConfig"]["notification_coalesce_sec"] == 0.001
 
-    # Invalid values are rejected, including NaN/inf which slip past a bare < 0.001 check
-    # and would otherwise crash run_stream_notifier's time.sleep.
+    # Invalid values are rejected, including NaN/inf which would otherwise crash run_notifier's time.sleep.
     for bad in [0.0005, 0.0, -1.0, float("nan"), float("inf")]:
         with pytest.raises(CRAWLOSInitializationError) as exc_info:
             translate_crawlos_config_to_config_file(
-                {"name": "test-app", "stream_notification_coalesce_sec": bad}
+                {"name": "test-app", "notification_coalesce_sec": bad}
             )
-        assert "stream_notification_coalesce_sec" in str(exc_info.value)
+        assert "notification_coalesce_sec" in str(exc_info.value)
 
 
 def test_translate_crawlosconfig_minimal_input():
