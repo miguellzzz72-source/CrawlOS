@@ -610,6 +610,63 @@ def test_list_workflow_steps_limit(crawlos: CRAWLOS) -> None:
     assert steps[0]["function_name"] == step_c.__qualname__
 
 
+def test_list_workflow_steps_load_output(crawlos: CRAWLOS) -> None:
+
+    @CRAWLOS.step()
+    def step_a() -> str:
+        return "a"
+
+    @CRAWLOS.workflow()
+    def output_workflow() -> None:
+        step_a()
+
+    wfid = str(uuid.uuid4())
+    with SetWorkflowID(wfid):
+        output_workflow()
+
+    # By default outputs are loaded
+    steps = CRAWLOS.list_workflow_steps(wfid)
+    assert len(steps) == 1
+    assert steps[0]["output"] == "a"
+    assert steps[0]["error"] is None
+
+    # load_output=False skips deserializing outputs
+    steps = CRAWLOS.list_workflow_steps(wfid, load_output=False)
+    assert len(steps) == 1
+    assert steps[0]["function_name"] == step_a.__qualname__
+    assert steps[0]["output"] is None
+    assert steps[0]["error"] is None
+
+
+@pytest.mark.asyncio
+async def test_list_workflow_steps_load_output_async(crawlos: CRAWLOS) -> None:
+
+    @CRAWLOS.step()
+    async def step_a() -> str:
+        return "a"
+
+    @CRAWLOS.workflow()
+    async def output_workflow() -> None:
+        await step_a()
+
+    wfid = str(uuid.uuid4())
+    with SetWorkflowID(wfid):
+        await output_workflow()
+
+    # By default outputs are loaded
+    steps = await CRAWLOS.list_workflow_steps_async(wfid)
+    assert len(steps) == 1
+    assert steps[0]["output"] == "a"
+    assert steps[0]["error"] is None
+
+    # load_output=False skips deserializing outputs
+    steps = await CRAWLOS.list_workflow_steps_async(wfid, load_output=False)
+    assert len(steps) == 1
+    assert steps[0]["function_name"] == step_a.__qualname__
+    assert steps[0]["output"] is None
+    assert steps[0]["error"] is None
+
+
 def test_send_recv(crawlos: CRAWLOS) -> None:
 
     @CRAWLOS.workflow()
