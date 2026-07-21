@@ -8,7 +8,7 @@ import sqlalchemy as sa
 from sqlalchemy import event as sa_event
 
 from crawlos import CRAWLOS, CRAWLOSClient, SetEnqueueOptions, SetWorkflowID, WorkflowHandle
-from crawlos._error import CRAWLOSAwaitedWorkflowCancelledError
+from crawlos._error import CRAWLOSAwaitedWorkflowCancelledError, CRAWLOSNonExistentWorkflowError
 from crawlos._schemas.application_database import ApplicationSchema
 from crawlos._utils import INTERNAL_QUEUE_NAME, GlobalParams
 from crawlos._workflow_commands import garbage_collect, global_timeout
@@ -461,6 +461,53 @@ def test_bulk_resume(crawlos: CRAWLOS) -> None:
     assert steps_completed == 6
 
     assert queue_entries_are_cleaned_up(crawlos)
+
+
+def test_resume_nonexistent_workflow(crawlos: CRAWLOS, client: CRAWLOSClient) -> None:
+    @CRAWLOS.workflow()
+    def simple_workflow(x: int) -> int:
+        return x
+
+    missing_id = str(uuid.uuid4())
+
+    # Resuming a missing ID must fail, not return a handle whose get_result() polls forever
+    with pytest.raises(CRAWLOSNonExistentWorkflowError):
+        CRAWLOS.resume_workflow(missing_id)
+    with pytest.raises(CRAWLOSNonExistentWorkflowError):
+        client.resume_workflow(missing_id)
+
+    # Resuming a workflow that exists but already completed is still a legal no-op
+    wfid = str(uuid.uuid4())
+    with SetWorkflowID(wfid):
+        assert simple_workflow(5) == 5
+    assert CRAWLOS.resume_workflow(wfid).get_result() == 5
+
+    # A bulk resume containing a missing ID is all-or-nothing: nothing is re-enqueued
+    with pytest.raises(CRAWLOSNonExistentWorkflowError):
+        CRAWLOS.resume_workflows([wfid, missing_id])
+    status = CRAWLOS.get_workflow_status(wfid)
+    assert status is not None and status.status == "SUCCESS"
+
+    assert queue_entries_are_cleaned_up(crawlos)
+
+
+@pytest.mark.asyncio
+async def test_resume_nonexistent_workflow_async(crawlos: CRAWLOS) -> None:
+    missing_id = str(uuid.uuid4())
+
+    with pytest.raises(CRAWLOSNonExistentWorkflowError):
+        await CRAWLOS.resume_workflow_async(missing_id)
+    with pytest.raises(CRAWLOSNonExistentWorkflowError):
+        await CRAWLOS.resume_workflows_async([missing_id])
+
+
+def test_fork_nonexistent_workflow(crawlos: CRAWLOS, client: CRAWLOSClient) -> None:
+    missing_id = str(uuid.uuid4())
+
+    with pytest.raises(CRAWLOSNonExistentWorkflowError):
+        CRAWLOS.fork_workflow(missing_id, 1)
+    with pytest.raises(CRAWLOSNonExistentWorkflowError):
+        client.fork_workflow(missing_id, 1)
 
 
 def test_bulk_delete(crawlos: CRAWLOS) -> None:
