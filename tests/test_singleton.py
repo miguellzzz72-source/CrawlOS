@@ -3,15 +3,16 @@ import time
 import pytest
 
 # Public API
-from crawlos import CRAWLOS, SetWorkflowID, WorkflowHandle
+from crawlos import CRAWLOS, CRAWLOSConfig, SetWorkflowID, WorkflowHandle
 
 # Private API used because this is a test
 from crawlos._context import CRAWLOSContextEnsure, assert_current_crawlos_context
-from tests.conftest import default_config
 
 
 def test_crawlos_singleton(
-    cleanup_test_databases: None, skip_with_sqlite_imprecise_time: None
+    config: CRAWLOSConfig,
+    cleanup_test_databases: None,
+    skip_with_sqlite_imprecise_time: None,
 ) -> None:
     # Initialize singleton
     CRAWLOS.destroy()  # In case of other tests leaving it
@@ -25,7 +26,7 @@ def test_crawlos_singleton(
         CRAWLOSTestWrapperMethods,
     )
 
-    crawlos: CRAWLOS = CRAWLOS(config=default_config())
+    crawlos: CRAWLOS = CRAWLOS(config=config)
 
     from tests.more_classdefs import CRAWLOSWFEvents, wfFunc
 
@@ -135,7 +136,9 @@ def test_crawlos_singleton(
     CRAWLOS.destroy()
 
 
-def test_crawlos_singleton_negative(cleanup_test_databases: None) -> None:
+def test_crawlos_singleton_negative(
+    config: CRAWLOSConfig, cleanup_test_databases: None
+) -> None:
     # Initialize singleton
     CRAWLOS.destroy()  # In case of other tests leaving it
 
@@ -143,7 +146,7 @@ def test_crawlos_singleton_negative(cleanup_test_databases: None) -> None:
     #    then imports more
     from tests.classdefs import CRAWLOSTestClass
 
-    CRAWLOS(config=default_config())
+    CRAWLOS(config=config)
 
     # Something should have launched
     with pytest.raises(Exception) as exc_info:

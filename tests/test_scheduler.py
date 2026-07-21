@@ -12,7 +12,7 @@ from crawlos._error import CRAWLOSException
 from crawlos._serialization import CRAWLOSPortableJSONSerializer
 from crawlos._utils import INTERNAL_QUEUE_NAME
 
-from .conftest import default_config, retry_until_success
+from .conftest import retry_until_success
 
 
 def test_schedule_crud(crawlos: CRAWLOS) -> None:
