@@ -713,6 +713,129 @@ def test_kafka_config_not_mutated(crawlos: CRAWLOS) -> None:
     assert config == snapshot
 
 
+def test_kafka_queue_polling_interval(
+    config: CRAWLOSConfig, cleanup_test_databases: None
+) -> None:
+    # The internal Kafka queues take their polling interval from CRAWLOSConfig, whether a
+    # consumer is declared before CRAWLOS is constructed (queue created before the config is
+    # known, so launch applies it) or after (queue created with it).
+    from crawlos._kafka import KAFKA_ORDERED_QUEUE_NAME, KAFKA_QUEUE_NAME
+
+    CRAWLOS.destroy(destroy_registry=True)
+    config["kafka_queue_polling_interval_sec"] = 7.5
+    server = "localhost:9092"
+    suffix = random.randrange(1_000_000_000)
+
+    @CRAWLOS.kafka_consumer(
+        {
+            "bootstrap.servers": server,
+            "group.id": f"crawlos-kafka-interval-early-{suffix}",
+        },
+        [f"crawlos-kafka-interval-early-{suffix}"],
+        ordering="partition",
+    )
+    @CRAWLOS.workflow()
+    def early_consumer(msg: KafkaMessage) -> None:
+        pass
+
+    crawlos = CRAWLOS(config=config)
+    try:
+
+        @CRAWLOS.kafka_consumer(
+            {
+                "bootstrap.servers": server,
+                "group.id": f"crawlos-kafka-interval-late-{suffix}",
+            },
+            [f"crawlos-kafka-interval-late-{suffix}"],
+        )
+        @CRAWLOS.workflow()
+        def late_consumer(msg: KafkaMessage) -> None:
+            pass
+
+        queues = crawlos._registry.queue_info_map
+        # The late consumer's queue was created after the config was known.
+        assert queues[KAFKA_QUEUE_NAME].polling_interval_sec == 7.5
+        CRAWLOS.launch()
+        assert queues[KAFKA_ORDERED_QUEUE_NAME].polling_interval_sec == 7.5
+        assert queues[KAFKA_QUEUE_NAME].polling_interval_sec == 7.5
+    finally:
+        CRAWLOS.destroy(destroy_registry=True)
+
+
+def test_kafka_queue_polling_interval_default(
+    config: CRAWLOSConfig, cleanup_test_databases: None
+) -> None:
+    # Unconfigured, launch applies the Queue default. Registered pre-launch so
+    # configure_kafka_queues actually runs: it must resolve the unset config to the
+    # default rather than assigning None, which would break the queue worker's wait.
+    from crawlos._kafka import KAFKA_QUEUE_NAME
+
+    CRAWLOS.destroy(destroy_registry=True)
+    suffix = random.randrange(1_000_000_000)
+
+    @CRAWLOS.kafka_consumer(
+        {
+            "bootstrap.servers": "localhost:9092",
+            "group.id": f"crawlos-kafka-interval-unset-{suffix}",
+        },
+        [f"crawlos-kafka-interval-unset-{suffix}"],
+    )
+    @CRAWLOS.workflow()
+    def unset_consumer(msg: KafkaMessage) -> None:
+        pass
+
+    crawlos = CRAWLOS(config=config)
+    try:
+        queues = crawlos._registry.queue_info_map
+        assert queues[KAFKA_QUEUE_NAME].polling_interval_sec == 1.0
+        CRAWLOS.launch()
+        assert queues[KAFKA_QUEUE_NAME].polling_interval_sec == 1.0
+    finally:
+        CRAWLOS.destroy(destroy_registry=True)
+
+
+def test_kafka_queue_polling_interval_not_stale_across_reinit(
+    config: CRAWLOSConfig, cleanup_test_databases: None
+) -> None:
+    # destroy() without destroy_registry keeps the queue objects, so a second CRAWLOS
+    # that does not configure an interval must reset them to the default rather than
+    # inherit the previous run's value.
+    from crawlos._kafka import KAFKA_QUEUE_NAME
+
+    CRAWLOS.destroy(destroy_registry=True)
+    suffix = random.randrange(1_000_000_000)
+
+    @CRAWLOS.kafka_consumer(
+        {
+            "bootstrap.servers": "localhost:9092",
+            "group.id": f"crawlos-kafka-interval-stale-{suffix}",
+        },
+        [f"crawlos-kafka-interval-stale-{suffix}"],
+    )
+    @CRAWLOS.workflow()
+    def stale_consumer(msg: KafkaMessage) -> None:
+        pass
+
+    try:
+        config["kafka_queue_polling_interval_sec"] = 7.5
+        crawlos = CRAWLOS(config=config)
+        CRAWLOS.launch()
+        assert (
+            crawlos._registry.queue_info_map[KAFKA_QUEUE_NAME].polling_interval_sec == 7.5
+        )
+
+        # Keep the registry, so the same Queue object carries 7.5 into the next run.
+        CRAWLOS.destroy()
+        del config["kafka_queue_polling_interval_sec"]
+        crawlos = CRAWLOS(config=config)
+        CRAWLOS.launch()
+        assert (
+            crawlos._registry.queue_info_map[KAFKA_QUEUE_NAME].polling_interval_sec == 1.0
+        )
+    finally:
+        CRAWLOS.destroy(destroy_registry=True)
+
+
 def test_init_workflows_idempotent(crawlos: CRAWLOS) -> None:
     # Batch insert dedups on workflow ID, making Kafka redelivery a no-op.
     from crawlos._core import prepare_enqueued_workflow

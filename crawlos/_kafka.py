@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any, Callable, Coroutine, Literal, Optional, T
 
 from confluent_kafka import Consumer, KafkaError, KafkaException
 
-from ._queue import Queue
+from ._queue import DEFAULT_QUEUE_POLLING_INTERVAL_SEC, Queue
 
 if TYPE_CHECKING:
     from ._crawlos import CRAWLOS, CRAWLOSRegistry
@@ -56,8 +56,28 @@ def safe_group_name(method_name: str, topics: list[str]) -> str:
 def _get_or_create_queue(crawlosreg: "CRAWLOSRegistry", name: str, **kwargs: Any) -> Queue:
     queue = crawlosreg.queue_info_map.get(name)
     if queue is None:
+        # Only the internal Kafka queues are created here, so the configured interval always applies.
+        if crawlosreg.kafka_queue_polling_interval_sec is not None:
+            kwargs["polling_interval_sec"] = crawlosreg.kafka_queue_polling_interval_sec
         queue = Queue(name, **kwargs)
     return queue
+
+
+def configure_kafka_queues(crawlos: "CRAWLOS") -> None:
+    """Apply kafka_queue_polling_interval_sec to the internal Kafka queues at launch.
+
+    A consumer declared before CRAWLOS was constructed created its queue before the
+    configured interval was known, so set it here rather than only at creation.
+    """
+    interval = (
+        crawlos._registry.kafka_queue_polling_interval_sec
+        or DEFAULT_QUEUE_POLLING_INTERVAL_SEC
+    )
+    for name in (KAFKA_QUEUE_NAME, KAFKA_ORDERED_QUEUE_NAME):
+        queue = crawlos._registry.queue_info_map.get(name)
+        if queue is not None:
+            # Assign directly: these in-memory queues have no database row to update, and this runs before the queue thread starts, so no worker has read it yet.
+            queue._polling_interval_sec = interval
 
 
 def _validate_consumer_queue(crawlos: "CRAWLOS", func_name: str, queue_name: str) -> None:
