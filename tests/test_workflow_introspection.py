@@ -6,10 +6,16 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
+import sqlalchemy as sa
 
 # Public API
 from crawlos import CRAWLOS, Queue, SetWorkflowAttributes, SetWorkflowID, WorkflowStatusString
+from crawlos._error import CRAWLOSWorkflowConflictIDError
+from crawlos._schemas.system_database import SystemSchema
+from crawlos._sys_db import OperationResultInternal
 from crawlos._utils import GlobalParams
+
+from .conftest import retry_until_success, set_workflow_status
 
 
 def test_list_workflow(crawlos: CRAWLOS) -> None:
@@ -1392,6 +1398,449 @@ async def test_async_step_timing(crawlos: CRAWLOS) -> None:
             assert s["completed_at_epoch_ms"] - s["started_at_epoch_ms"] >= 100
 
 
+def _get_result_step(steps: list[Any]) -> Any:
+    matches = [s for s in steps if s["function_name"] == "CRAWLOS.getResult"]
+    assert len(matches) == 1, f"expected one getResult step, got {len(matches)}"
+    return matches[0]
+
+
+def _only_step(steps: list[Any], function_name: str) -> Any:
+    matches = [s for s in steps if s["function_name"] == function_name]
+    assert len(matches) == 1, f"expected one {function_name} step, got {len(matches)}"
+    return matches[0]
+
+
+def test_sleep_timing(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.workflow()
+    def workflow() -> None:
+        CRAWLOS.sleep(1.0)
+
+    handle = CRAWLOS.start_workflow(workflow)
+    handle.get_result()
+
+    step = _only_step(CRAWLOS.list_workflow_steps(handle.workflow_id), "CRAWLOS.sleep")
+    assert step["started_at_epoch_ms"] and step["completed_at_epoch_ms"]
+    assert step["completed_at_epoch_ms"] - step["started_at_epoch_ms"] >= 1000
+
+
+@pytest.mark.asyncio
+async def test_sleep_timing_async(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.workflow()
+    async def workflow() -> None:
+        await CRAWLOS.sleep_async(1.0)
+
+    handle = await CRAWLOS.start_workflow_async(workflow)
+    await handle.get_result()
+
+    steps = await CRAWLOS.list_workflow_steps_async(handle.workflow_id)
+    step = _only_step(steps, "CRAWLOS.sleep")
+    assert step["started_at_epoch_ms"] and step["completed_at_epoch_ms"]
+    assert step["completed_at_epoch_ms"] - step["started_at_epoch_ms"] >= 1000
+
+
+def test_recv_timeout_registration_is_instantaneous(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.workflow()
+    def receiver() -> Any:
+        return CRAWLOS.recv(timeout_seconds=60)
+
+    handle = CRAWLOS.start_workflow(receiver)
+
+    # Poll rather than sleep, so the floor is our wait and not workflow startup.
+    def registered() -> None:
+        assert any(
+            s["function_name"] == "CRAWLOS.sleep"
+            for s in CRAWLOS.list_workflow_steps(handle.workflow_id)
+        )
+
+    retry_until_success(registered)
+    waiting_since = time.time()
+    time.sleep(1.0)
+    CRAWLOS.send(handle.workflow_id, "msg")
+    assert handle.get_result() == "msg"
+    waited_ms = int((time.time() - waiting_since) * 1000)
+
+    steps = CRAWLOS.list_workflow_steps(handle.workflow_id)
+    # The registration is abandoned on delivery, so it cannot span the wait.
+    sleep_step = _only_step(steps, "CRAWLOS.sleep")
+    sleep_ms = sleep_step["completed_at_epoch_ms"] - sleep_step["started_at_epoch_ms"]
+    assert sleep_ms < waited_ms
+
+    recv_step = _only_step(steps, "CRAWLOS.recv")
+    assert recv_step["completed_at_epoch_ms"] - recv_step["started_at_epoch_ms"] >= 900
+
+
+def test_sleep_timing_unchanged_on_replay(crawlos: CRAWLOS) -> None:
+    runs: list[int] = []
+
+    @CRAWLOS.workflow()
+    def workflow() -> None:
+        runs.append(1)
+        CRAWLOS.sleep(1.0)
+
+    wfid = str(uuid.uuid4())
+    with SetWorkflowID(wfid):
+        workflow()
+    before = _only_step(CRAWLOS.list_workflow_steps(wfid), "CRAWLOS.sleep")
+
+    # Without the PENDING reset the body is short-circuited and never re-runs.
+    set_workflow_status(crawlos._sys_db, wfid, "PENDING")
+    crawlos._execute_workflow_id(wfid).get_result()
+    assert len(runs) == 2
+
+    after = _only_step(CRAWLOS.list_workflow_steps(wfid), "CRAWLOS.sleep")
+    assert after["started_at_epoch_ms"] == before["started_at_epoch_ms"]
+    assert after["completed_at_epoch_ms"] == before["completed_at_epoch_ms"]
+
+
+def test_get_result_timing_from_handle(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.workflow()
+    def child() -> str:
+        time.sleep(0.5)
+        return "c"
+
+    @CRAWLOS.workflow()
+    def parent() -> None:
+        handle = CRAWLOS.start_workflow(child)
+        handle.get_result()
+
+    handle = CRAWLOS.start_workflow(parent)
+    handle.get_result()
+
+    step = _get_result_step(CRAWLOS.list_workflow_steps(handle.workflow_id))
+    assert step["started_at_epoch_ms"] and step["completed_at_epoch_ms"]
+    assert step["completed_at_epoch_ms"] - step["started_at_epoch_ms"] >= 400
+
+
+def test_child_workflow_row_timing(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.workflow()
+    def child() -> str:
+        time.sleep(0.5)
+        return "c"
+
+    @CRAWLOS.workflow()
+    def parent() -> None:
+        CRAWLOS.start_workflow(child)
+
+    handle = CRAWLOS.start_workflow(parent)
+    handle.get_result()
+
+    steps = CRAWLOS.list_workflow_steps(handle.workflow_id)
+    rows = [s for s in steps if s["function_name"] == child.__qualname__]
+    assert len(rows) == 1
+    step = rows[0]
+    assert step["started_at_epoch_ms"] and step["completed_at_epoch_ms"]
+    assert step["completed_at_epoch_ms"] >= step["started_at_epoch_ms"]
+    # Bookkeeping: must not absorb the child's 500ms runtime.
+    assert step["completed_at_epoch_ms"] - step["started_at_epoch_ms"] < 400
+
+
+@pytest.mark.asyncio
+async def test_child_workflow_row_timing_async(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.workflow()
+    async def child() -> str:
+        await asyncio.sleep(0.5)
+        return "c"
+
+    @CRAWLOS.workflow()
+    async def parent() -> None:
+        await CRAWLOS.start_workflow_async(child)
+
+    handle = await CRAWLOS.start_workflow_async(parent)
+    await handle.get_result()
+
+    steps = await CRAWLOS.list_workflow_steps_async(handle.workflow_id)
+    rows = [s for s in steps if s["function_name"] == child.__qualname__]
+    assert len(rows) == 1
+    step = rows[0]
+    assert step["started_at_epoch_ms"] and step["completed_at_epoch_ms"]
+    assert step["completed_at_epoch_ms"] >= step["started_at_epoch_ms"]
+    assert step["completed_at_epoch_ms"] - step["started_at_epoch_ms"] < 400
+
+
+def test_get_result_timing_sync_child(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.workflow()
+    def child() -> str:
+        time.sleep(0.5)
+        return "c"
+
+    @CRAWLOS.workflow()
+    def parent() -> None:
+        child()
+
+    handle = CRAWLOS.start_workflow(parent)
+    handle.get_result()
+
+    step = _get_result_step(CRAWLOS.list_workflow_steps(handle.workflow_id))
+    assert step["started_at_epoch_ms"] and step["completed_at_epoch_ms"]
+    assert step["completed_at_epoch_ms"] - step["started_at_epoch_ms"] >= 400
+
+
+@pytest.mark.asyncio
+async def test_get_result_timing_async_handle(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.workflow()
+    async def child() -> str:
+        await asyncio.sleep(0.5)
+        return "c"
+
+    @CRAWLOS.workflow()
+    async def parent() -> None:
+        handle = await CRAWLOS.start_workflow_async(child)
+        await handle.get_result()
+
+    handle = await CRAWLOS.start_workflow_async(parent)
+    await handle.get_result()
+
+    steps = await CRAWLOS.list_workflow_steps_async(handle.workflow_id)
+    step = _get_result_step(steps)
+    assert step["started_at_epoch_ms"] and step["completed_at_epoch_ms"]
+    assert step["completed_at_epoch_ms"] - step["started_at_epoch_ms"] >= 400
+
+
+@pytest.mark.asyncio
+async def test_asyncio_wait_timing(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.workflow()
+    async def child() -> None:
+        await asyncio.sleep(0.5)
+
+    @CRAWLOS.workflow()
+    async def parent() -> None:
+        handle = await CRAWLOS.start_workflow_async(child)
+        await CRAWLOS.asyncio_wait([asyncio.ensure_future(handle.get_result())])
+
+    handle = await CRAWLOS.start_workflow_async(parent)
+    await handle.get_result()
+
+    steps = await CRAWLOS.list_workflow_steps_async(handle.workflow_id)
+    waits = [s for s in steps if s["function_name"] == "CRAWLOS.asyncio_wait"]
+    assert len(waits) == 1
+    step = waits[0]
+    assert step["started_at_epoch_ms"] and step["completed_at_epoch_ms"]
+    assert step["completed_at_epoch_ms"] - step["started_at_epoch_ms"] >= 400
+
+
+def test_transaction_timing(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.transaction()
+    def txn() -> None:
+        time.sleep(0.2)
+
+    @CRAWLOS.workflow()
+    def workflow() -> None:
+        txn()
+
+    handle = CRAWLOS.start_workflow(workflow)
+    handle.get_result()
+
+    steps = CRAWLOS.list_workflow_steps(handle.workflow_id)
+    assert len(steps) == 1
+    step = steps[0]
+    assert step["started_at_epoch_ms"] and step["completed_at_epoch_ms"]
+    assert step["completed_at_epoch_ms"] - step["started_at_epoch_ms"] >= 200
+
+
+def test_transaction_timing_includes_checkpoint_lookup(crawlos: CRAWLOS) -> None:
+    real_check = crawlos._sys_db.check_operation_execution
+
+    def slow_check(*args: Any, **kwargs: Any) -> Any:
+        time.sleep(0.5)
+        return real_check(*args, **kwargs)
+
+    @CRAWLOS.transaction()
+    def txn() -> None:
+        return
+
+    @CRAWLOS.workflow()
+    def workflow() -> None:
+        txn()
+
+    crawlos._sys_db.check_operation_execution = slow_check  # type: ignore[method-assign]
+    try:
+        handle = CRAWLOS.start_workflow(workflow)
+        handle.get_result()
+    finally:
+        crawlos._sys_db.check_operation_execution = real_check  # type: ignore[method-assign]
+
+    step = _only_step(CRAWLOS.list_workflow_steps(handle.workflow_id), txn.__qualname__)
+    assert step["completed_at_epoch_ms"] - step["started_at_epoch_ms"] >= 500
+
+
+@pytest.mark.asyncio
+async def test_get_result_timing_async_direct_child(crawlos: CRAWLOS) -> None:
+    """Pending.then invokes its callback only after awaiting the body."""
+
+    @CRAWLOS.workflow()
+    async def child() -> str:
+        await asyncio.sleep(1.0)
+        return "c"
+
+    @CRAWLOS.workflow()
+    async def parent() -> None:
+        await child()
+
+    handle = await CRAWLOS.start_workflow_async(parent)
+    await handle.get_result()
+
+    steps = await CRAWLOS.list_workflow_steps_async(handle.workflow_id)
+    step = _get_result_step(steps)
+    assert step["started_at_epoch_ms"] and step["completed_at_epoch_ms"]
+    assert step["completed_at_epoch_ms"] - step["started_at_epoch_ms"] >= 900
+
+
+def test_get_result_timing_enqueued_child(crawlos: CRAWLOS) -> None:
+    """Covers the polling handle, which only an enqueued child produces."""
+    queue = Queue("timing-queue")
+
+    @CRAWLOS.workflow()
+    def child() -> str:
+        time.sleep(1.0)
+        return "c"
+
+    @CRAWLOS.workflow()
+    def parent() -> None:
+        queue.enqueue(child).get_result()
+
+    handle = CRAWLOS.start_workflow(parent)
+    handle.get_result()
+
+    steps = CRAWLOS.list_workflow_steps(handle.workflow_id)
+    get_result = _get_result_step(steps)
+    assert (
+        get_result["completed_at_epoch_ms"] - get_result["started_at_epoch_ms"] >= 900
+    )
+
+    marker = _only_step(steps, child.__qualname__)
+    assert marker["started_at_epoch_ms"] and marker["completed_at_epoch_ms"]
+    assert marker["completed_at_epoch_ms"] - marker["started_at_epoch_ms"] < 900
+
+
+def test_get_result_timing_on_error(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.workflow()
+    def child() -> None:
+        time.sleep(1.0)
+        raise Exception("boom")
+
+    @CRAWLOS.workflow()
+    def parent() -> None:
+        CRAWLOS.start_workflow(child).get_result()
+
+    handle = CRAWLOS.start_workflow(parent)
+    with pytest.raises(Exception):
+        handle.get_result()
+
+    step = _get_result_step(CRAWLOS.list_workflow_steps(handle.workflow_id))
+    assert step["started_at_epoch_ms"] and step["completed_at_epoch_ms"]
+    assert step["completed_at_epoch_ms"] - step["started_at_epoch_ms"] >= 900
+
+
+def test_child_marker_timing_direct_call(crawlos: CRAWLOS) -> None:
+    """The direct-call path builds its own child_start_time."""
+
+    @CRAWLOS.workflow()
+    def child() -> str:
+        time.sleep(1.0)
+        return "c"
+
+    @CRAWLOS.workflow()
+    def parent() -> None:
+        child()
+
+    handle = CRAWLOS.start_workflow(parent)
+    handle.get_result()
+
+    marker = _only_step(
+        CRAWLOS.list_workflow_steps(handle.workflow_id), child.__qualname__
+    )
+    assert marker["started_at_epoch_ms"] and marker["completed_at_epoch_ms"]
+    assert marker["completed_at_epoch_ms"] - marker["started_at_epoch_ms"] < 900
+
+
+def test_get_event_timeout_registration_is_instantaneous(crawlos: CRAWLOS) -> None:
+    """get_event's internal sleep is the second deliberately-unprojected call site."""
+
+    @CRAWLOS.workflow()
+    def setter() -> None:
+        time.sleep(1.0)
+        CRAWLOS.set_event("k", "v")
+
+    @CRAWLOS.workflow()
+    def getter(target: str) -> Any:
+        return CRAWLOS.get_event(target, "k", timeout_seconds=60)
+
+    target = CRAWLOS.start_workflow(setter)
+    handle = CRAWLOS.start_workflow(getter, target.workflow_id)
+    assert handle.get_result() == "v"
+
+    steps = CRAWLOS.list_workflow_steps(handle.workflow_id)
+    sleep_step = _only_step(steps, "CRAWLOS.sleep")
+    assert sleep_step["completed_at_epoch_ms"] - sleep_step["started_at_epoch_ms"] < 900
+
+    get_event_step = _only_step(steps, "CRAWLOS.getEvent")
+    span = (
+        get_event_step["completed_at_epoch_ms"] - get_event_step["started_at_epoch_ms"]
+    )
+    assert span >= 900
+
+
+def _completed_workflow_id(crawlos: CRAWLOS) -> str:
+    @CRAWLOS.workflow()
+    def workflow() -> None:
+        return
+
+    handle = CRAWLOS.start_workflow(workflow)
+    handle.get_result()
+    return handle.workflow_id
+
+
+def test_step_conflict_over_child_workflow_row(crawlos: CRAWLOS) -> None:
+    workflow_id = _completed_workflow_id(crawlos)
+
+    crawlos._sys_db.record_child_workflow(
+        workflow_id,
+        str(uuid.uuid4()),
+        10,
+        "child.wf",
+        started_at_epoch_ms=int(time.time() * 1000),
+    )
+
+    result: OperationResultInternal = {
+        "workflow_uuid": workflow_id,
+        "function_id": 10,
+        "function_name": "a.step",
+        "output": "1",
+        "error": None,
+        "serialization": None,
+        "started_at_epoch_ms": int(time.time() * 1000),
+    }
+    with pytest.raises(CRAWLOSWorkflowConflictIDError):
+        crawlos._sys_db.record_operation_result(result)
+
+
+def test_step_conflict_over_row_without_completion(crawlos: CRAWLOS) -> None:
+    """No current write path leaves one NULL, so the row is built by hand."""
+    workflow_id = _completed_workflow_id(crawlos)
+
+    with crawlos._sys_db.engine.begin() as c:
+        c.execute(
+            sa.insert(SystemSchema.operation_outputs).values(
+                workflow_uuid=workflow_id,
+                function_id=11,
+                function_name="legacy.step",
+                child_workflow_id=str(uuid.uuid4()),
+            )
+        )
+
+    result: OperationResultInternal = {
+        "workflow_uuid": workflow_id,
+        "function_id": 11,
+        "function_name": "a.step",
+        "output": "1",
+        "error": None,
+        "serialization": None,
+        "started_at_epoch_ms": int(time.time() * 1000),
+    }
+    with pytest.raises(CRAWLOSWorkflowConflictIDError):
+        crawlos._sys_db.record_operation_result(result)
+
+
 def test_list_workflows_by_parent(crawlos: CRAWLOS) -> None:
     @CRAWLOS.workflow()
     def child_workflow(name: str) -> str:
@@ -2049,8 +2498,6 @@ def test_get_step_aggregates_completed_window_and_max(
 
     @CRAWLOS.workflow()
     def parent() -> None:
-        # child workflow markers and CRAWLOS.getResult are bookkeeping rows
-        # with NULL timestamps — they should drop out of max_duration_ms.
         child()
         quick_step()
         slow_step()
@@ -2059,10 +2506,6 @@ def test_get_step_aggregates_completed_window_and_max(
     parent()
     after_all = datetime.now().isoformat()
 
-    # completed_after/completed_before: window covers all step rows that have
-    # a completed_at_epoch_ms set. Bookkeeping rows (child-workflow markers,
-    # CRAWLOS.getResult) have NULL completed_at_epoch_ms, so they're filtered
-    # out by the WHERE clause itself — not by the MAX NULL-skipping.
     results = crawlos._sys_db.get_step_aggregates(
         group_by_function_name=True,
         completed_after=before_all,
@@ -2084,24 +2527,13 @@ def test_get_step_aggregates_completed_window_and_max(
     # slow_step sleeps 50ms — the recorded duration should reflect that.
     assert slow_row["max_duration_ms"] >= 40
 
-    # Bookkeeping rows are NOT present in the completed-window result.
-    assert child.__qualname__ not in by_fn
-    assert "CRAWLOS.getResult" not in by_fn
-
-    # Without the completed_at filter, bookkeeping rows show up with NULL
-    # max_duration_ms (their started/completed timestamps are NULL).
-    results = crawlos._sys_db.get_step_aggregates(
-        group_by_function_name=True,
-        select_count=True,
-        select_max_duration_ms=True,
-    )
-    by_fn = {r["group"]["function_name"]: r for r in results}
     child_wf_row = by_fn[child.__qualname__]
     assert child_wf_row["count"] == 1
-    assert child_wf_row["max_duration_ms"] is None
+    assert child_wf_row["max_duration_ms"] is not None
+
     get_result_row = by_fn["CRAWLOS.getResult"]
     assert get_result_row["count"] == 1
-    assert get_result_row["max_duration_ms"] is None
+    assert get_result_row["max_duration_ms"] is not None
 
     # completed_before before any work: matches nothing.
     results = crawlos._sys_db.get_step_aggregates(
