@@ -1,3 +1,8 @@
+"""
+DEPRECATED: The CRAWLOS admin server is deprecated and will be removed in a future version of CRAWLOS.
+It is disabled by default; set run_admin_server=True in your CRAWLOS config to re-enable it.
+"""
+
 from __future__ import annotations
 
 import json
@@ -36,6 +41,8 @@ _conductor_path = "/conductor"
 
 
 class AdminServer:
+    """DEPRECATED: this server will be removed in a future version of CRAWLOS."""
+
     def __init__(self, crawlos: CRAWLOS, port: int = 3001) -> None:
         self.port = port
         handler = partial(AdminRequestHandler, crawlos)
@@ -45,6 +52,12 @@ class AdminServer:
 
         crawlos_logger.debug("Starting CRAWLOS admin server on port %d", self.port)
         self.server_thread.start()
+
+        # Warn only once the server is actually up, and not in CRAWLOS Cloud, which runs it on the user's behalf.
+        if not GlobalParams.crawlos_cloud:
+            crawlos_logger.warning(
+                "The CRAWLOS admin server is deprecated and will be removed in a future version of CRAWLOS."
+            )
 
     def stop(self) -> None:
         crawlos_logger.debug("Stopping CRAWLOS admin server")

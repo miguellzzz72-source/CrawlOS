@@ -4,6 +4,7 @@ import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Dict
 
 import pytest
@@ -17,6 +18,15 @@ from crawlos._error import CRAWLOSAwaitedWorkflowCancelledError
 from crawlos._schemas.system_database import SystemSchema
 from crawlos._sys_db import WorkflowStatusString
 from crawlos._utils import INTERNAL_QUEUE_NAME, GlobalParams
+from tests.conftest import default_config
+
+
+@pytest.fixture()
+def config(sqlite_path: Path) -> CRAWLOSConfig:
+    # The admin server is deprecated and off by default, so these tests must opt in.
+    config = default_config(sqlite_path)
+    config["run_admin_server"] = True
+    return config
 
 
 def test_admin_endpoints(crawlos: CRAWLOS) -> None:
