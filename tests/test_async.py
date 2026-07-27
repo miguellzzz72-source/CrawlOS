@@ -1,9 +1,10 @@
 import asyncio
 import functools
+import gc
 import threading
 import time
 import uuid
-from typing import Any, List, Optional, cast
+from typing import Any, Dict, List, Optional, cast
 
 import pytest
 import sqlalchemy as sa
@@ -28,7 +29,7 @@ from crawlos._error import (
 )
 from crawlos._event_loop import BackgroundEventLoop
 from crawlos._schemas.system_database import SystemSchema
-from tests.conftest import retry_until_success_async
+from tests.conftest import retry_until_success, retry_until_success_async
 
 
 @pytest.mark.asyncio
@@ -1424,6 +1425,79 @@ async def test_async_child_id_survives_concurrent_context_clear(crawlos: CRAWLOS
         assert child_id
         status = crawlos._sys_db.get_workflow_status(child_id)
         assert status is not None
+
+
+def test_failed_dequeued_async_workflow_leaves_no_unretrieved_future(
+    crawlos: CRAWLOS,
+) -> None:
+    """Regression test for issue #796
+
+    The dequeue path discards the handle start_workflow_async returns, so nothing
+    ever awaits the asyncio.shield future wrapping the workflow task. If its
+    exception goes unretrieved, asyncio logs an ERROR of its own when the future is
+    collected, on top of the error CRAWLOS already logged: a false positive for the
+    ordinary outcome of a queued workflow failing.
+    """
+    CRAWLOS.register_queue("test_queue")
+    message = "workflow-796-boom"
+
+    @CRAWLOS.workflow()
+    async def failing_workflow() -> None:
+        await asyncio.sleep(0.1)
+        raise Exception(message)
+
+    loop = crawlos._background_event_loop.target_loop()
+    assert loop is not None
+    reported: List[Dict[str, Any]] = []
+
+    def handler(_loop: asyncio.AbstractEventLoop, context: Dict[str, Any]) -> None:
+        reported.append(context)
+
+    def unretrieved(needle: str) -> List[Dict[str, Any]]:
+        return [
+            c
+            for c in reported
+            if "never retrieved" in str(c.get("message"))
+            and needle in str(c.get("exception"))
+        ]
+
+    previous_handler = loop.get_exception_handler()
+    loop.set_exception_handler(handler)
+    try:
+        handle = cast(
+            WorkflowHandle[None], CRAWLOS.enqueue_workflow("test_queue", failing_workflow)
+        )
+        with pytest.raises(Exception, match=message):
+            handle.get_result()
+
+        # The error is recorded before the task finishes, so wait for it to be released
+        def workflow_task_released() -> None:
+            assert not crawlos._workflow_tasks
+
+        retry_until_success(workflow_task_released, interval=0.1, max_attempts=50)
+        for _ in range(3):
+            gc.collect()
+            time.sleep(0.1)
+
+        leaked = unretrieved(message)
+        assert leaked == [], f"asyncio reported an unretrieved future: {leaked}"
+
+        # Prove the check is not vacuous: the detector must catch a genuine leak
+        control = "workflow-796-control"
+
+        def leak_a_future() -> None:
+            future: asyncio.Future[None] = loop.create_future()
+            future.set_exception(Exception(control))
+
+        loop.call_soon_threadsafe(leak_a_future)
+
+        def control_detected() -> None:
+            gc.collect()
+            assert unretrieved(control)
+
+        retry_until_success(control_detected, interval=0.1, max_attempts=50)
+    finally:
+        loop.set_exception_handler(previous_handler)
 
 
 def test_record_child_workflow_rejects_empty_id(crawlos: CRAWLOS) -> None:
