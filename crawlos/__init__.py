@@ -3,6 +3,7 @@ from ._client import CRAWLOSClient, EnqueueOptions
 from ._context import (
     CRAWLOSContextEnsure,
     CRAWLOSContextSetAuth,
+    PropagateOtelContext,
     SetEnqueueOptions,
     SetWorkflowAttributes,
     SetWorkflowID,
@@ -51,6 +52,7 @@ __all__ = [
     "EnqueueOptions",
     "KafkaMessage",
     "PortableWorkflowError",
+    "PropagateOtelContext",
     "SetWorkflowAttributes",
     "SetWorkflowID",
     "SetWorkflowTimeout",
