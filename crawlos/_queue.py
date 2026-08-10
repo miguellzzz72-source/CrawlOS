@@ -77,6 +77,7 @@ class Queue:
         polling_interval_sec: float = DEFAULT_QUEUE_POLLING_INTERVAL_SEC,
         database_backed_queue: bool = False,
         client_system_database: Optional["SystemDatabase"] = None,
+        application_name: Optional[str] = None,
     ) -> None:
         Queue._validate_queue(
             concurrency=concurrency,
@@ -86,6 +87,8 @@ class Queue:
         )
         self.name = name
         self.database_backed_queue = database_backed_queue
+        # Owner from the queues table; None for in-memory and pre-upgrade queues.
+        self.application_name = application_name
         # When set, getters/setters use this SystemDatabase instead of the
         # CRAWLOS singleton's. This allows a CRAWLOSClient to manipulate queues
         # without depending on a launched CRAWLOS process.
@@ -168,6 +171,7 @@ class Queue:
         self._priority_enabled = latest._priority_enabled
         self._partition_queue = latest._partition_queue
         self._polling_interval_sec = latest._polling_interval_sec
+        self.application_name = latest.application_name
 
     async def _configure_thread_pool(self) -> None:
         """Route ``asyncio.to_thread`` through CRAWLOS's executor for CRAWLOS-bound
@@ -588,7 +592,9 @@ def queue_thread(stop_event: threading.Event, crawlos: "CRAWLOS") -> None:
                 if name in listening_set
             }
             try:
-                for queue in crawlos._sys_db.list_queues():
+                for queue in crawlos._sys_db.list_queues(
+                    application_name=crawlos._sys_db.app_name
+                ):
                     if queue.name in listening_set and queue.name not in current_queues:
                         current_queues[queue.name] = queue
             except Exception as e:
@@ -615,7 +621,9 @@ def queue_thread(stop_event: threading.Event, crawlos: "CRAWLOS") -> None:
             # Else, check all in-memory and database-backed queues
             current_queues = dict(crawlos._registry.queue_info_map)
             try:
-                for queue in crawlos._sys_db.list_queues():
+                for queue in crawlos._sys_db.list_queues(
+                    application_name=crawlos._sys_db.app_name
+                ):
                     if queue.name in crawlos._registry.queue_info_map:
                         crawlos.logger.warning(
                             f"Database-backed queue {queue.name} has the same "
@@ -702,7 +710,7 @@ def log_queues(crawlos: "CRAWLOS", listening_queues: Optional[list[str]]) -> Non
     """
     queues: dict[str, Queue] = dict(crawlos._registry.queue_info_map)
     try:
-        for q in crawlos._sys_db.list_queues():
+        for q in crawlos._sys_db.list_queues(application_name=crawlos._sys_db.app_name):
             queues.setdefault(q.name, q)
     except Exception as e:
         crawlos.logger.warning(f"Exception listing database-backed queues: {e}")

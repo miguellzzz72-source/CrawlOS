@@ -124,6 +124,8 @@ class PollingLimiter:
 class GlobalParams:
     app_version: str = os.environ.get("CRAWLOS__APPVERSION", "")
     executor_id: str = os.environ.get("CRAWLOS__VMID", "local")
+    # Set at launch from the configured application name; None outside an application.
+    app_name: Optional[str] = None
     crawlos_cloud: bool = os.environ.get("CRAWLOS__CLOUD") == "true"
     try:
         # Only works on Python >= 3.8

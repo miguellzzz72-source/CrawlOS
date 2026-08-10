@@ -1,10 +1,9 @@
-from datetime import datetime
 from typing import TYPE_CHECKING, Optional
 
 from crawlos._context import get_local_crawlos_context
 from crawlos._utils import generate_uuid
 
-from ._sys_db import SystemDatabase, WorkflowStatus, WorkflowStatusString
+from ._sys_db import SystemDatabase, WorkflowStatus
 
 if TYPE_CHECKING:
     from ._crawlos import CRAWLOS
@@ -99,13 +98,8 @@ def garbage_collect(
 
 
 def global_timeout(crawlos: "CRAWLOS", cutoff_epoch_timestamp_ms: int) -> None:
-    cutoff_iso = datetime.fromtimestamp(cutoff_epoch_timestamp_ms / 1000).isoformat()
-    for workflow in crawlos.list_workflows(
-        status=[
-            WorkflowStatusString.PENDING.value,
-            WorkflowStatusString.ENQUEUED.value,
-            WorkflowStatusString.DELAYED.value,
-        ],
-        end_time=cutoff_iso,
+    # IDs only, so a bulk timeout does not deserialize every row's inputs and outputs.
+    for workflow_id in crawlos._sys_db.list_timed_out_workflow_ids(
+        cutoff_epoch_timestamp_ms
     ):
-        crawlos.cancel_workflow(workflow.workflow_id)
+        crawlos.cancel_workflow(workflow_id)
