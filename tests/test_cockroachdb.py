@@ -149,3 +149,67 @@ def test_cockroachdb_fork() -> None:
         assert any(w.workflow_id == forked.workflow_id for w in not_forked_from_list)
     finally:
         CRAWLOS.destroy(destroy_registry=True)
+
+
+def test_cockroachdb_reset_truncate() -> None:
+    database_url = os.environ.get("CRAWLOS_COCKROACHDB_URL")
+    if database_url is None:
+        pytest.skip("No CockroachDB database URL provided")
+
+    db_name = "crawlos_test_truncate"
+    default_engine = create_engine(database_url, isolation_level="AUTOCOMMIT")
+    with default_engine.connect() as conn:
+        conn.execute(text(f"DROP DATABASE IF EXISTS {db_name} CASCADE"))
+        conn.execute(text(f"CREATE DATABASE {db_name}"))
+    default_engine.dispose()
+
+    parsed = urlparse(database_url)
+    test_url = urlunparse(parsed._replace(path=f"/{db_name}"))
+
+    @CRAWLOS.workflow()
+    def workflow() -> str:
+        assert CRAWLOS.workflow_id
+        CRAWLOS.set_event("key", "value")
+        return CRAWLOS.workflow_id
+
+    sys_db_engine = create_engine(test_url)
+    # A second engine for the post-truncation read: truncation evicts the pool above.
+    check_engine = create_engine(test_url)
+    config: CRAWLOSConfig = {
+        "name": "cockroachdb-truncate-test",
+        "system_database_url": test_url,
+        "use_listen_notify": False,
+        "system_database_engine": sys_db_engine,
+    }
+    try:
+        CRAWLOS(config=config)
+        CRAWLOS.launch()
+        workflow_id = workflow()
+        assert CRAWLOS.get_event(workflow_id, "key") == "value"
+        assert len(CRAWLOS.list_workflows()) == 1
+        CRAWLOS.destroy()
+
+        # Truncation must empty the tables using only SQL CockroachDB accepts.
+        CRAWLOS(config=config)
+        CRAWLOS.reset_system_database(truncate=True)
+
+        # The database survives, fully migrated, so the relaunch runs no migrations
+        with check_engine.connect() as conn:
+            assert (
+                conn.execute(
+                    text(f"SELECT count(*) FROM {db_name}.crawlos.workflow_status")
+                ).scalar()
+                == 0
+            )
+        CRAWLOS.launch()
+        assert CRAWLOS.list_workflows() == []
+        assert CRAWLOS.get_event(workflow_id, "key", timeout_seconds=0) is None
+    finally:
+        CRAWLOS.destroy(destroy_registry=True)
+        # CRAWLOS never disposes an engine it was handed, and no fixture knows this database.
+        sys_db_engine.dispose()
+        check_engine.dispose()
+        cleanup_engine = create_engine(database_url, isolation_level="AUTOCOMMIT")
+        with cleanup_engine.connect() as conn:
+            conn.execute(text(f"DROP DATABASE IF EXISTS {db_name} CASCADE"))
+        cleanup_engine.dispose()
