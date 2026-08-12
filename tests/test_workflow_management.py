@@ -1272,6 +1272,34 @@ def test_fork_version(
     assert queue_entries_are_cleaned_up(crawlos)
 
 
+def test_fork_timeout(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.workflow()
+    def blocking_workflow() -> None:
+        while True:
+            CRAWLOS.sleep(0.1)
+
+    workflow_id = str(uuid.uuid4())
+    with SetWorkflowID(workflow_id):
+        handle = CRAWLOS.start_workflow(blocking_workflow)
+    CRAWLOS.cancel_workflow(workflow_id)
+    with pytest.raises(CRAWLOSAwaitedWorkflowCancelledError):
+        handle.get_result()
+
+    # Forking with a short timeout should cancel the forked workflow too.
+    forked_handle = CRAWLOS.fork_workflow(workflow_id, 1, timeout_seconds=0.1)
+    assert forked_handle.get_status().workflow_timeout_ms == 100
+    with pytest.raises(CRAWLOSAwaitedWorkflowCancelledError):
+        forked_handle.get_result()
+    assert queue_entries_are_cleaned_up(crawlos)
+
+    # Forking without a timeout should leave it unset.
+    no_timeout_handle = CRAWLOS.fork_workflow(workflow_id, 1)
+    assert no_timeout_handle.get_status().workflow_timeout_ms is None
+    CRAWLOS.cancel_workflow(no_timeout_handle.workflow_id)
+    with pytest.raises(CRAWLOSAwaitedWorkflowCancelledError):
+        no_timeout_handle.get_result()
+
+
 def test_resume_and_fork_to_queue(crawlos: CRAWLOS) -> None:
     step_one_count = 0
     step_two_count = 0
