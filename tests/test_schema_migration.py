@@ -1,4 +1,5 @@
 import os
+import pathlib
 import shutil
 import subprocess
 import tempfile
@@ -1392,3 +1393,39 @@ def test_migrate_print_from_migration(
         connection.execute(
             sa.text(f"DROP DATABASE IF EXISTS {database_name} WITH (FORCE)")
         )
+
+
+def test_migrate_print_migrations_without_database_url(
+    tmp_path: pathlib.Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """--print-migrations never connects, so a missing database URL is not an
+    error: it only leaves the URL out of the header comment."""
+    print_crawlos_migrations(None, schema="crawlos", migration="all")
+    out = capsys.readouterr().out
+    assert out.startswith("-- CRAWLOS system database migrations\n")
+    assert 'CREATE SCHEMA IF NOT EXISTS "crawlos";' in out
+
+    # An empty directory has no crawlos-config.yaml, so the CLI resolves no URL
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CRAWLOS")}
+    result = subprocess.run(
+        ["crawlos", "migrate", "--print-migrations", "all"],
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        env=env,
+    )
+    assert result.returncode == 0
+    assert result.stderr == ""
+    assert result.stdout == out
+
+    # Actually running migrations still requires a URL
+    result = subprocess.run(
+        ["crawlos", "migrate"],
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        env=env,
+    )
+    assert result.returncode != 0
+    assert "Missing database URL" in result.stderr
