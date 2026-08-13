@@ -7,7 +7,16 @@ import sys
 import threading
 import time
 import traceback
-from typing import Any, Callable, Generator, Optional, Tuple, TypeVar, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Generator,
+    Optional,
+    Tuple,
+    TypeVar,
+    cast,
+)
 
 T = TypeVar("T")
 from pathlib import Path
@@ -26,9 +35,13 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from crawlos import CRAWLOS, CRAWLOSClient, CRAWLOSConfig, run_crawlos_database_migrations
+from crawlos._core import execute_dequeued_workflow
 from crawlos._schemas.system_database import SystemSchema
 from crawlos._sys_db import SystemDatabase
 from crawlos._sys_db_postgres import PostgresSystemDatabase
+
+if TYPE_CHECKING:
+    from crawlos._crawlos import WorkflowHandle
 
 
 @pytest.fixture(scope="session")
@@ -49,9 +62,14 @@ def skip_with_sqlite() -> None:
         pytest.skip("Skipping test when testing SQLite")
 
 
+def imprecise_timestamps() -> bool:
+    """Whether database-stamped timestamps have second, not millisecond, resolution."""
+    return using_sqlite() and sys.version_info < (3, 12)
+
+
 @pytest.fixture()
 def skip_with_sqlite_imprecise_time() -> None:
-    if using_sqlite() and sys.version_info < (3, 12):
+    if imprecise_timestamps():
         pytest.skip(
             "Skipping test when testing SQLite on Python version <3.12 as SQLite lacks ms-precision timestamps"
         )
@@ -376,6 +394,14 @@ def set_workflow_status(sys_db: SystemDatabase, workflow_id: str, status: str) -
             .values({"status": status})
             .where(SystemSchema.workflow_status.c.workflow_uuid == workflow_id)
         )
+
+
+def reexecute_workflow_by_id(crawlos: CRAWLOS, wfid: str) -> "WorkflowHandle[Any]":
+    """Dispatch a workflow off its persisted row, exactly as a queue claim does."""
+    set_workflow_status(crawlos._sys_db, wfid, "PENDING")
+    status = crawlos._sys_db.get_workflow_status(wfid)
+    assert status is not None
+    return execute_dequeued_workflow(crawlos, status)
 
 
 def queue_entries_are_cleaned_up(crawlos: CRAWLOS) -> bool:

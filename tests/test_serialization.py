@@ -448,8 +448,8 @@ def test_portable_ser(crawlos: CRAWLOS, client: CRAWLOSClient) -> None:
 
     # Reexecute
     set_workflow_status(crawlos._sys_db, wfhd.workflow_id, "PENDING")
-    wfhrex = crawlos._execute_workflow_id(wfhd.workflow_id)
-    assert wfhrex.get_result() == 's-1-k:v@"m"'
+    CRAWLOS._recover_pending_workflows()
+    assert CRAWLOS.retrieve_workflow(wfhd.workflow_id).get_result() == 's-1-k:v@"m"'
 
     # Errors
     with pytest.raises(Exception):

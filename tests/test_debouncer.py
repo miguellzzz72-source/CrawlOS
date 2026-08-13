@@ -74,7 +74,8 @@ def test_debouncer(crawlos: CRAWLOS) -> None:
 
     # Rerun the workflow, verify it looks up by name and still works
     set_workflow_status(crawlos._sys_db, wfid, "PENDING")
-    crawlos._execute_workflow_id(wfid).get_result()
+    CRAWLOS._recover_pending_workflows()
+    CRAWLOS.retrieve_workflow(wfid).get_result()
 
 
 def test_debouncer_timeout(crawlos: CRAWLOS) -> None:

@@ -2,22 +2,13 @@ import asyncio
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from time import sleep
-from typing import TYPE_CHECKING, Any
 
 import pytest
 from sqlalchemy.exc import OperationalError
 
 from crawlos import CRAWLOS, SetWorkflowID
 from crawlos._debug_trigger import DebugAction, DebugTriggers
-from tests.conftest import set_workflow_status
-
-if TYPE_CHECKING:
-    from crawlos._crawlos import WorkflowHandle
-
-
-def reexecute_workflow_by_id(crawlos: CRAWLOS, wfid: str) -> "WorkflowHandle[Any]":
-    set_workflow_status(crawlos._sys_db, wfid, "PENDING")
-    return crawlos._execute_workflow_id(wfid)
+from tests.conftest import reexecute_workflow_by_id, set_workflow_status
 
 
 @pytest.mark.asyncio
@@ -75,9 +66,11 @@ async def test_simple_workflow(crawlos: CRAWLOS) -> None:
     # Test workflow recovery
     def recover_in_thread() -> None:
         set_workflow_status(crawlos._sys_db, wfid, "PENDING")
-        wfh1r = crawlos._execute_workflow_id(wfid)
-        set_workflow_status(crawlos._sys_db, wfid, "PENDING")
-        wfh2r = crawlos._execute_workflow_id(wfid)
+        for handle in CRAWLOS._recover_pending_workflows():
+            handle.get_result()
+        # Two dequeue dispatches of one ID race: only the active-workflow guard stops a double run.
+        wfh1r = reexecute_workflow_by_id(crawlos, wfid)
+        wfh2r = reexecute_workflow_by_id(crawlos, wfid)
         wfh1r.get_result()
         wfh2r.get_result()
 

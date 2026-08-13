@@ -782,7 +782,8 @@ def test_stream_workflow_recovery(crawlos: CRAWLOS) -> None:
 
     # Reset call count and run the same workflow ID again (should replay)
     set_workflow_status(crawlos._sys_db, wfid, "PENDING")
-    crawlos._execute_workflow_id(wfid).get_result()
+    CRAWLOS._recover_pending_workflows()
+    CRAWLOS.retrieve_workflow(wfid).get_result()
 
     # The workflow should have been called again
     assert workflow_call_count == 2

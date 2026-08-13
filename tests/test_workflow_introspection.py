@@ -1484,7 +1484,8 @@ def test_sleep_timing_unchanged_on_replay(crawlos: CRAWLOS) -> None:
 
     # Without the PENDING reset the body is short-circuited and never re-runs.
     set_workflow_status(crawlos._sys_db, wfid, "PENDING")
-    crawlos._execute_workflow_id(wfid).get_result()
+    CRAWLOS._recover_pending_workflows()
+    CRAWLOS.retrieve_workflow(wfid).get_result()
     assert len(runs) == 2
 
     after = _only_step(CRAWLOS.list_workflow_steps(wfid), "CRAWLOS.sleep")
