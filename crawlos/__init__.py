@@ -3,6 +3,7 @@ from ._client import CRAWLOSClient, EnqueueOptions
 from ._context import (
     CRAWLOSContextEnsure,
     CRAWLOSContextSetAuth,
+    DuplicationPolicy,
     PropagateOtelContext,
     SetEnqueueOptions,
     SetWorkflowAttributes,
@@ -48,6 +49,7 @@ __all__ = [
     "CRAWLOSPortableJSONSerializer",
     "CRAWLOSContextEnsure",
     "CRAWLOSContextSetAuth",
+    "DuplicationPolicy",
     "ScheduleInput",
     "EnqueueOptions",
     "KafkaMessage",

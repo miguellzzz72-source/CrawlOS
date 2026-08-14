@@ -8,13 +8,14 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import click
 import pytest
 import sqlalchemy as sa
-from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError, OperationalError
 
 # Public API
 from crawlos import CRAWLOS, CRAWLOSConfig, run_crawlos_database_migrations
-from crawlos._migration import get_crawlos_migrations, should_migrate, sqlite_migrations
 
 # Private API because this is a unit test
+from crawlos._error import CRAWLOSInitializationError
+from crawlos._migration import get_crawlos_migrations, should_migrate, sqlite_migrations
 from crawlos._schemas.system_database import SystemSchema
 from crawlos._serialization import DefaultSerializer
 from crawlos._sys_db import SystemDatabase
@@ -1429,3 +1430,217 @@ def test_migrate_print_migrations_without_database_url(
     )
     assert result.returncode != 0
     assert "Missing database URL" in result.stderr
+
+
+def _create_unmigrated_database(db_engine: sa.Engine, database_name: str) -> str:
+    """An empty database with no CRAWLOS schema, and the URL to reach it."""
+    with db_engine.connect() as connection:
+        connection.execution_options(isolation_level="AUTOCOMMIT")
+        connection.execute(
+            sa.text(f"DROP DATABASE IF EXISTS {database_name} WITH (FORCE)")
+        )
+        connection.execute(sa.text(f"CREATE DATABASE {database_name}"))
+    return (
+        db_engine.url.set(database=database_name)
+        .set(drivername="postgresql+psycopg")
+        .render_as_string(hide_password=False)
+    )
+
+
+def _drop_database(db_engine: sa.Engine, database_name: str) -> None:
+    with db_engine.connect() as connection:
+        connection.execution_options(isolation_level="AUTOCOMMIT")
+        connection.execute(
+            sa.text(f"DROP DATABASE IF EXISTS {database_name} WITH (FORCE)")
+        )
+
+
+def _launch_expecting_failure(
+    config: CRAWLOSConfig, error: type[Exception] = CRAWLOSInitializationError
+) -> str:
+    """Launch CRAWLOS, returning the error it must raise."""
+    CRAWLOS.destroy(destroy_registry=True)
+    CRAWLOS(config=config)
+    try:
+        with pytest.raises(error) as exc_info:
+            CRAWLOS.launch()
+        return str(exc_info.value)
+    finally:
+        CRAWLOS.destroy(destroy_registry=True)
+
+
+def test_run_migrations_false_launches_migrated_database(
+    crawlos: CRAWLOS, config: CRAWLOSConfig
+) -> None:
+    """A system database the fixture already migrated launches with migrations off."""
+    CRAWLOS.destroy(destroy_registry=True)
+    CRAWLOS(config={**config, "run_migrations": False})
+
+    @CRAWLOS.workflow()
+    def workflow() -> str:
+        return "migrated"
+
+    CRAWLOS.launch()
+    assert workflow() == "migrated"
+
+
+def test_run_migrations_false_rejects_unmigrated_database(
+    crawlos: CRAWLOS, config: CRAWLOSConfig, db_engine: sa.Engine, skip_with_sqlite: None
+) -> None:
+    """A database with no CRAWLOS schema is at version 0, so launch must fail."""
+    database_name = "crawlostestpy_unmigrated_sys"
+    system_database_url = _create_unmigrated_database(db_engine, database_name)
+    try:
+        latest_version = len(get_crawlos_migrations("crawlos", True))
+        message = _launch_expecting_failure(
+            {
+                **config,
+                "system_database_url": system_database_url,
+                "run_migrations": False,
+            }
+        )
+        assert (
+            f"is at schema version 0, but this version of CRAWLOS requires {latest_version}"
+            in message
+        )
+
+        # Verifying must not have migrated it on the way past.
+        engine = sa.create_engine(system_database_url)
+        try:
+            with engine.connect() as connection:
+                assert (
+                    connection.execute(
+                        sa.text(
+                            "SELECT 1 FROM information_schema.schemata WHERE schema_name = 'crawlos'"
+                        )
+                    ).fetchone()
+                    is None
+                )
+        finally:
+            engine.dispose()
+    finally:
+        _drop_database(db_engine, database_name)
+
+
+def test_run_migrations_false_does_not_create_database(
+    crawlos: CRAWLOS, config: CRAWLOSConfig, db_engine: sa.Engine, skip_with_sqlite: None
+) -> None:
+    """A missing system database must fail launch rather than be created."""
+    database_name = "crawlostestpy_missing_sys"
+    _drop_database(db_engine, database_name)
+    system_database_url = (
+        db_engine.url.set(database=database_name)
+        .set(drivername="postgresql+psycopg")
+        .render_as_string(hide_password=False)
+    )
+    try:
+        # Verification does not relabel driver errors, so the missing database
+        # surfaces as the connection failure itself.
+        message = _launch_expecting_failure(
+            {
+                **config,
+                "system_database_url": system_database_url,
+                "run_migrations": False,
+            },
+            error=OperationalError,
+        )
+        assert f'database "{database_name}" does not exist' in message
+
+        with db_engine.connect() as connection:
+            assert (
+                connection.execute(
+                    sa.text("SELECT 1 FROM pg_database WHERE datname = :name"),
+                    {"name": database_name},
+                ).fetchone()
+                is None
+            )
+    finally:
+        _drop_database(db_engine, database_name)
+
+
+def test_run_migrations_false_version_comparison(
+    crawlos: CRAWLOS, config: CRAWLOSConfig, db_engine: sa.Engine, skip_with_sqlite: None
+) -> None:
+    """A database behind this build fails launch; one ahead of it is tolerated."""
+    database_name = "crawlostestpy_versioned_sys"
+    system_database_url = _create_unmigrated_database(db_engine, database_name)
+    disabled_config: CRAWLOSConfig = {
+        **config,
+        "system_database_url": system_database_url,
+        "run_migrations": False,
+    }
+    try:
+        run_crawlos_database_migrations(system_database_url)
+        latest_version = len(get_crawlos_migrations("crawlos", True))
+        engine = sa.create_engine(system_database_url)
+
+        def set_version(version: int) -> None:
+            with engine.begin() as connection:
+                connection.execute(
+                    sa.text('UPDATE "crawlos".crawlos_migrations SET version = :v'),
+                    {"v": version},
+                )
+
+        try:
+            set_version(latest_version - 1)
+            message = _launch_expecting_failure(disabled_config)
+            assert (
+                f"is at schema version {latest_version - 1}, but this version of CRAWLOS "
+                f"requires {latest_version}" in message
+            )
+
+            # A database ahead of this build belongs to a newer peer, which is tolerated.
+            set_version(latest_version + 1)
+            CRAWLOS.destroy(destroy_registry=True)
+            CRAWLOS(config=disabled_config)
+            CRAWLOS.launch()
+        finally:
+            engine.dispose()
+    finally:
+        CRAWLOS.destroy(destroy_registry=True)
+        _drop_database(db_engine, database_name)
+
+
+def test_sqlite_verify_migrations(tmp_path: pathlib.Path) -> None:
+    """SQLite verification reports a missing file, an unmigrated one, and a migrated one."""
+    missing_path = tmp_path / "missing.sqlite"
+    missing_db = SystemDatabase.create(
+        system_database_url=f"sqlite:///{missing_path}",
+        engine_kwargs={},
+        engine=None,
+        schema=None,
+        executor_id=None,
+        serializer=DefaultSerializer(),
+    )
+    try:
+        with pytest.raises(CRAWLOSInitializationError) as exc_info:
+            missing_db.verify_migrations()
+        assert "does not exist" in str(exc_info.value)
+        # Verifying must not have created the file.
+        assert not missing_path.exists()
+    finally:
+        missing_db.destroy()
+
+    empty_path = tmp_path / "empty.sqlite"
+    empty_path.touch()
+    sys_db = SystemDatabase.create(
+        system_database_url=f"sqlite:///{empty_path}",
+        engine_kwargs={},
+        engine=None,
+        schema=None,
+        executor_id=None,
+        serializer=DefaultSerializer(),
+    )
+    try:
+        with pytest.raises(CRAWLOSInitializationError) as exc_info:
+            sys_db.verify_migrations()
+        assert (
+            f"is at schema version 0, but this version of CRAWLOS requires "
+            f"{len(sqlite_migrations)}" in str(exc_info.value)
+        )
+
+        # Once migrated, verification passes.
+        sys_db.run_migrations()
+        sys_db.verify_migrations()
+    finally:
+        sys_db.destroy()
