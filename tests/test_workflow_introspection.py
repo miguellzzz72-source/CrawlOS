@@ -1762,12 +1762,18 @@ def test_get_event_timeout_registration_is_instantaneous(crawlos: CRAWLOS) -> No
         time.sleep(1.0)
         CRAWLOS.set_event("k", "v")
 
+    getter_started = threading.Event()
+
     @CRAWLOS.workflow()
     def getter(target: str) -> Any:
+        getter_started.set()
         return CRAWLOS.get_event(target, "k", timeout_seconds=60)
 
-    target = CRAWLOS.start_workflow(setter)
-    handle = CRAWLOS.start_workflow(getter, target.workflow_id)
+    target_id = str(uuid.uuid4())
+    handle = CRAWLOS.start_workflow(getter, target_id)
+    assert getter_started.wait(timeout=10)
+    with SetWorkflowID(target_id):
+        CRAWLOS.start_workflow(setter)
     assert handle.get_result() == "v"
 
     steps = CRAWLOS.list_workflow_steps(handle.workflow_id)
