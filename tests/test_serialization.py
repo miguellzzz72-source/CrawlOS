@@ -233,6 +233,18 @@ def test_portable_ser(crawlos: CRAWLOS, client: CRAWLOSClient) -> None:
             CRAWLOS.logger.info("defSerPortableCls was called...")
             return workflow_func(s, x, o, wfid)
 
+        @staticmethod
+        @CRAWLOS.workflow(
+            name="workflowPortableDirect",
+            serialization_type=WorkflowSerializationFormat.PORTABLE,
+        )
+        def defSerPortableDirect() -> str:
+            # Sends to itself so the message stays unconsumed and its format can be snooped.
+            CRAWLOS.set_event("defstat", {"status": "Happy"})
+            CRAWLOS.write_stream("defstream", {"stream": "OhYeah"})
+            CRAWLOS.send(CRAWLOS.workflow_id or "", {"message": "Hello!"}, "default")
+            return "direct"
+
         @classmethod
         @CRAWLOS.workflow(name="simpleRecv")
         def recv(cls, topic: str) -> Any:
@@ -410,6 +422,16 @@ def test_portable_ser(crawlos: CRAWLOS, client: CRAWLOSClient) -> None:
         check_stream_ser(wfhd.workflow_id, "defstream", CRAWLOSPortableJSON.name())
         check_stream_ser(wfhd.workflow_id, "nstream", CRAWLOSDefaultSerializer.name())
         check_stream_ser(wfhd.workflow_id, "pstream", CRAWLOSPortableJSON.name())
+
+    # Called directly rather than started or enqueued: the body must write in the declared format
+    # too, not just the workflow row. Only start_workflow and the dequeue path used to set it.
+    direct_id = str(uuid.uuid4())
+    with SetWorkflowID(direct_id):
+        assert WFTest.defSerPortableDirect() == "direct"
+    check_wf_ser(direct_id, CRAWLOSPortableJSON.name())
+    check_evt_ser(direct_id, "defstat", CRAWLOSPortableJSON.name())
+    check_stream_ser(direct_id, "defstream", CRAWLOSPortableJSON.name())
+    check_msg_ser(direct_id, "default", CRAWLOSPortableJSON.name())
 
     # Test copy+paste workflow
     # Export w/ children
