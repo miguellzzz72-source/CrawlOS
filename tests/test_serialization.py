@@ -19,6 +19,8 @@ from crawlos import (
     pydantic_args_validator,
 )
 from crawlos._client import CRAWLOSClient
+from crawlos._core import _serialize_exception_for_persistence
+from crawlos._error import CRAWLOSQueryTimeoutError
 from crawlos._schemas.system_database import SystemSchema
 from crawlos._serialization import (
     CRAWLOSDefaultSerializer,
@@ -570,6 +572,18 @@ def test_serialize_exception_for_persistence_broken_str() -> None:
     # And it round-trips to a readable, generic error naming the original class.
     restored = deserialize_exception(out, None, CRAWLOSDefaultSerializer)
     assert "_BrokenStrUnpicklable" in repr(restored)
+
+
+def test_query_timeout_error_round_trips() -> None:
+    """Regression: without __reduce__, pickle rebuilt this as cls(message) and the
+    {:g} format raised, leaving an error row get_result() could never deserialize."""
+    for timeout_seconds in (30.0, 0.5):
+        err = CRAWLOSQueryTimeoutError(timeout_seconds)
+        out = _serialize_exception_for_persistence(err, None, CRAWLOSDefaultSerializer)
+        restored = deserialize_exception(out, None, CRAWLOSDefaultSerializer)
+        assert isinstance(restored, CRAWLOSQueryTimeoutError)
+        assert restored.timeout_seconds == timeout_seconds
+        assert str(restored) == str(err)
 
 
 @pytest.mark.asyncio

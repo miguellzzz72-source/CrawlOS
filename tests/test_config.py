@@ -20,6 +20,8 @@ from crawlos._crawlos_config import (
     translate_crawlos_config_to_config_file,
 )
 from crawlos._error import CRAWLOSException, CRAWLOSInitializationError
+from crawlos._serialization import DefaultSerializer
+from crawlos._sys_db import SystemDatabase
 from crawlos._utils import GlobalParams
 
 mock_filename = "crawlos-config.yaml"
@@ -669,6 +671,39 @@ def test_translate_crawlosconfig_notification_coalesce_sec():
                 {"name": "test-app", "notification_coalesce_sec": bad}
             )
         assert "notification_coalesce_sec" in str(exc_info.value)
+
+
+def test_translate_crawlosconfig_observability_query_timeout_sec():
+    # A valid value is threaded into runtimeConfig, including a non-positive one, which disables the cap.
+    for ok_value in [5.0, 0]:
+        ok: CRAWLOSConfig = {
+            "name": "test-app",
+            "observability_query_timeout_sec": ok_value,
+        }
+        translated = translate_crawlos_config_to_config_file(ok)
+        assert (
+            translated["runtimeConfig"]["observability_query_timeout_sec"] == ok_value
+        )
+
+    # NaN/inf are rejected: the timeout becomes an integer number of milliseconds.
+    for bad in [float("nan"), float("inf")]:
+        with pytest.raises(CRAWLOSInitializationError) as exc_info:
+            translate_crawlos_config_to_config_file(
+                {"name": "test-app", "observability_query_timeout_sec": bad}
+            )
+        assert "observability_query_timeout_sec" in str(exc_info.value)
+
+        with pytest.raises(CRAWLOSInitializationError) as exc_info:
+            SystemDatabase.create(
+                system_database_url="sqlite:///crawlos.sqlite",
+                engine_kwargs={},
+                engine=None,
+                schema=None,
+                serializer=DefaultSerializer(),
+                executor_id=None,
+                observability_query_timeout_sec=bad,
+            )
+        assert "observability_query_timeout_sec" in str(exc_info.value)
 
 
 def test_translate_crawlosconfig_run_migrations():
