@@ -1912,11 +1912,13 @@ def test_double_decoration(crawlos: CRAWLOS) -> None:
 
 
 def test_duplicate_registration(
-    crawlos: CRAWLOS, caplog: pytest.LogCaptureFixture, config: CRAWLOSConfig
+    crawlos: CRAWLOS,
+    caplog: pytest.LogCaptureFixture,
+    config: CRAWLOSConfig,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    original_propagate = logging.getLogger("crawlos").propagate
     caplog.set_level(logging.WARNING, "crawlos")
-    logging.getLogger("crawlos").propagate = True
+    monkeypatch.setattr(logging.getLogger("crawlos"), "propagate", True)
 
     @CRAWLOS.transaction()
     def my_transaction() -> None:
@@ -1962,9 +1964,6 @@ def test_duplicate_registration(
     CRAWLOS.destroy()
     CRAWLOS(config=config)
     CRAWLOS.launch()
-
-    # Reset logging
-    logging.getLogger("crawlos").propagate = original_propagate
 
 
 def test_app_version(
