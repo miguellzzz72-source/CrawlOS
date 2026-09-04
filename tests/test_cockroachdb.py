@@ -1,13 +1,19 @@
+import io
+import logging
 import os
 from urllib.parse import urlparse, urlunparse
 
 import pytest
+import sqlalchemy as sa
 from sqlalchemy import create_engine, text
 
 from crawlos import CRAWLOS, CRAWLOSConfig
 from crawlos._error import CRAWLOSQueryTimeoutError
+from crawlos._logger import crawlos_logger
+from crawlos._schemas.system_database import SystemSchema
 from crawlos._serialization import DefaultSerializer
 from crawlos._sys_db import SystemDatabase
+from crawlos._workflow_commands import garbage_collect
 
 
 def test_cockroachdb() -> None:
@@ -255,3 +261,106 @@ def test_cockroachdb_observability_query_timeout() -> None:
             assert conn.execute(text("SELECT 1")).scalar() == 1
     finally:
         sys_db.destroy()
+
+
+def test_cockroachdb_retention() -> None:
+    """A full retention round runs on CockroachDB: it collects, drains the payload
+    tables, spares in-flight rows, and is never blocked by the advisory-lock stub."""
+    database_url = os.environ.get("CRAWLOS_COCKROACHDB_URL")
+    if database_url is None:
+        pytest.skip("No CockroachDB database URL provided")
+
+    db_name = "crawlos_test_retention"
+    default_engine = create_engine(database_url, isolation_level="AUTOCOMMIT")
+    with default_engine.connect() as conn:
+        conn.execute(text(f"DROP DATABASE IF EXISTS {db_name} CASCADE"))
+        conn.execute(text(f"CREATE DATABASE {db_name}"))
+    default_engine.dispose()
+
+    parsed = urlparse(database_url)
+    test_url = urlunparse(parsed._replace(path=f"/{db_name}"))
+
+    @CRAWLOS.workflow()
+    def workflow(x: int) -> int:
+        return x
+
+    sys_db_engine = create_engine(test_url)
+    config: CRAWLOSConfig = {
+        "name": "cockroachdb-retention-test",
+        "system_database_url": test_url,
+        "use_listen_notify": False,
+        "system_database_engine": sys_db_engine,
+    }
+    try:
+        crawlos = CRAWLOS(config=config)
+        CRAWLOS.launch()
+
+        # Enqueued first, so these are the oldest rows. worker_concurrency=0 keeps
+        # them ENQUEUED, so the status sweep cannot delete them: they are stragglers.
+        CRAWLOS.register_queue("crdb_retention_queue", worker_concurrency=0)
+        straggler_ids = [
+            CRAWLOS.enqueue_workflow("crdb_retention_queue", workflow, i).workflow_id
+            for i in range(2)
+        ]
+
+        rows_threshold = 3
+        completed_ids: list[str] = []
+        for i in range(8):
+            handle = CRAWLOS.start_workflow(workflow, i)
+            assert handle.get_result() == i
+            completed_ids.append(handle.workflow_id)
+
+        def payload_ids(table: sa.Table) -> set[str]:
+            # The CRAWLOS engine, which carries the schema translation these tables need
+            with crawlos._sys_db.engine.connect() as conn:
+                return {
+                    r[0] for r in conn.execute(sa.select(table.c.workflow_uuid)).all()
+                }
+
+        assert payload_ids(SystemSchema.workflow_input) == set(
+            straggler_ids + completed_ids
+        )
+
+        # crawlos_logger does not propagate, so collect its records directly
+        logged = io.StringIO()
+        handler = logging.StreamHandler(logged)
+        handler.setLevel(logging.WARNING)
+        crawlos_logger.addHandler(handler)
+        try:
+            # Inside a held lock: CockroachDB stubs advisory locks out, so a round
+            # must still run rather than skip itself into never collecting.
+            with crawlos._sys_db.retention_lock() as acquired:
+                assert acquired
+                garbage_collect(
+                    crawlos,
+                    cutoff_epoch_timestamp_ms=None,
+                    rows_threshold=rows_threshold,
+                    batch_size=2,
+                )
+        finally:
+            crawlos_logger.removeHandler(handler)
+
+        # The newest completed rows survive, as do the stragglers the sweep cannot touch
+        collected_ids = set(completed_ids[:-rows_threshold])
+        retained_ids = set(completed_ids[-rows_threshold:]) | set(straggler_ids)
+        assert {w.workflow_id for w in CRAWLOS.list_workflows()} == retained_ids
+
+        # Payloads follow their workflows: collected ones gone, in-flight ones spared
+        assert payload_ids(SystemSchema.workflow_input) == retained_ids
+        assert (
+            payload_ids(SystemSchema.workflow_output) & collected_ids == set()
+        ), "outputs of collected workflows survived the sweep"
+
+        # CockroachDB rejects VACUUM outright, so a round that tried would warn
+        # on every table, every time.
+        assert "vacuum" not in logged.getvalue().lower()
+
+        for workflow_id in straggler_ids:
+            CRAWLOS.cancel_workflow(workflow_id)
+    finally:
+        CRAWLOS.destroy(destroy_registry=True)
+        sys_db_engine.dispose()
+        cleanup_engine = create_engine(database_url, isolation_level="AUTOCOMMIT")
+        with cleanup_engine.connect() as conn:
+            conn.execute(text(f"DROP DATABASE IF EXISTS {db_name} CASCADE"))
+        cleanup_engine.dispose()
