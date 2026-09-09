@@ -2,7 +2,7 @@ import inspect
 from dataclasses import dataclass
 from enum import Enum
 from types import FunctionType
-from typing import Any, Callable, List, Literal, Optional, Tuple, Type, cast
+from typing import Any, Callable, List, Optional, Tuple, Type
 
 from crawlos._error import CRAWLOSWorkflowFunctionNotFoundError
 from crawlos._serialization import WorkflowSerializationFormat
@@ -20,19 +20,6 @@ def get_crawlos_func_name(f: Any) -> str:
 
 def set_crawlos_func_name(f: Any, name: str) -> None:
     setattr(f, "crawlos_function_name", name)
-
-
-TempWorkflowType = Literal["transaction", "step", None]
-
-
-def get_temp_workflow_type(f: Any) -> TempWorkflowType:
-    if hasattr(f, "crawlos_temp_workflow_type"):
-        return cast(TempWorkflowType, str(getattr(f, "crawlos_temp_workflow_type")))
-    return None
-
-
-def set_temp_workflow_type(f: Any, name: TempWorkflowType) -> None:
-    setattr(f, "crawlos_temp_workflow_type", name)
 
 
 @dataclass

@@ -60,7 +60,6 @@ def test_systemdb_migration_custom_schema(
     drop_test_databases: None,
 ) -> None:
     # Needs a dropped database: asserts the "crawlos" schema is absent, leaves its own.
-    config["application_database_url"] = None
     schema = "F8nny_sCHem@-n@m3"
     config["crawlos_system_schema"] = schema
     CRAWLOS.destroy(destroy_registry=True)
@@ -101,7 +100,6 @@ def test_systemdb_migration_schema_with_quote(
     """A double quote in a schema name is escaped, not left to close the identifier
     early and turn the rest of the name into SQL of its own (#819). The percent guards
     the other direction: it must reach the server intact, not doubled."""
-    config["application_database_url"] = None
     schema = 'we"ird%1'
     config["crawlos_system_schema"] = schema
     CRAWLOS.destroy(destroy_registry=True)
@@ -648,7 +646,7 @@ def test_sqlite_systemdb_migration() -> None:
     # Test resetting the system database
     assert os.path.exists(temp_db_path)
     CRAWLOS.destroy()
-    CRAWLOS(config={"name": "sqlite_test", "database_url": sqlite_url})
+    CRAWLOS(config={"name": "sqlite_test", "system_database_url": sqlite_url})
     CRAWLOS.reset_system_database()
     assert not os.path.exists(temp_db_path)
     CRAWLOS.destroy()
@@ -666,109 +664,77 @@ def test_migrate(db_engine: sa.Engine, skip_with_sqlite: None) -> None:
 
     # Test with different system schema names
     for schema in ["crawlos", "public", "F8nny_sCHem@-n@m3"]:
-        for use_app_db in [True, False]:
-            # Drop the CRAWLOS database if it exists. Create a test role with no permissions.
-            with db_engine.connect() as connection:
-                connection.execution_options(isolation_level="AUTOCOMMIT")
-                connection.execute(
-                    sa.text(f"DROP DATABASE IF EXISTS {database_name} WITH (FORCE)")
-                )
-                connection.execute(sa.text(f'DROP ROLE IF EXISTS "{role_name}"'))
-                connection.execute(
-                    sa.text(
-                        f"CREATE ROLE \"{role_name}\" WITH LOGIN PASSWORD '{role_password}'"
-                    )
-                )
-
-            # Using the admin role, create the CRAWLOS database and verify it exists.
-            # Set permissions for the test role.
-            if use_app_db:
-                subprocess.check_call(
-                    [
-                        "crawlos",
-                        "migrate",
-                        "-D",
-                        db_url_string,
-                        "-s",
-                        db_url_string,
-                        "-r",
-                        role_name,
-                        "--schema",
-                        schema,
-                    ]
-                )
-            else:
-                subprocess.check_call(
-                    [
-                        "crawlos",
-                        "migrate",
-                        "-s",
-                        db_url_string,
-                        "-r",
-                        role_name,
-                        "--schema",
-                        schema,
-                    ]
-                )
-            with db_engine.connect() as c:
-                c.execution_options(isolation_level="AUTOCOMMIT")
-                result = c.execute(
-                    sa.text(
-                        f"SELECT COUNT(*) FROM pg_database WHERE datname = '{database_name}'"
-                    )
-                ).scalar()
-                assert result == 1
-
-            # Initialize CRAWLOS with the test role. Verify various operations work.
-            test_db_url = (
-                db_url.set(username=role_name).set(password=role_password)
-            ).render_as_string(hide_password=False)
-            CRAWLOS.destroy(destroy_registry=True)
-            config: CRAWLOSConfig = {
-                "name": "test_migrate",
-                "database_url": test_db_url if use_app_db else None,
-                "system_database_url": test_db_url,
-                "crawlos_system_schema": schema,
-            }
-            crawlos = CRAWLOS(config=config)
-            if not use_app_db:
-                assert crawlos._app_db is None
-
-            @CRAWLOS.transaction()
-            def test_transaction() -> str:
-                rows = CRAWLOS.sql_session.execute(sa.text("SELECT 1")).fetchall()
-                return str(rows[0][0])
-
-            @CRAWLOS.step()
-            def test_step() -> str:
-                return "1"
-
-            @CRAWLOS.workflow()
-            def test_workflow() -> str:
-                if use_app_db:
-                    assert test_transaction() == "1"
-                else:
-                    assert test_step() == "1"
-                id = CRAWLOS.workflow_id
-                assert id
-                CRAWLOS.set_event(id, id)
-                return id
-
-            CRAWLOS.launch()
-
-            workflow_id = test_workflow()
-            assert workflow_id
-            assert CRAWLOS.get_event(workflow_id, workflow_id) == workflow_id
-
-            steps = CRAWLOS.list_workflow_steps(workflow_id)
-            assert len(steps) == 2
-            assert (
-                steps[0]["function_name"] == test_transaction.__qualname__
-                if use_app_db
-                else test_step.__qualname__
+        # Drop the CRAWLOS database if it exists. Create a test role with no permissions.
+        with db_engine.connect() as connection:
+            connection.execution_options(isolation_level="AUTOCOMMIT")
+            connection.execute(
+                sa.text(f"DROP DATABASE IF EXISTS {database_name} WITH (FORCE)")
             )
-            assert steps[1]["function_name"] == "CRAWLOS.setEvent"
-            CRAWLOS.destroy()
+            connection.execute(sa.text(f'DROP ROLE IF EXISTS "{role_name}"'))
+            connection.execute(
+                sa.text(
+                    f"CREATE ROLE \"{role_name}\" WITH LOGIN PASSWORD '{role_password}'"
+                )
+            )
+
+        # Using the admin role, create the CRAWLOS database and verify it exists.
+        # Set permissions for the test role.
+        subprocess.check_call(
+            [
+                "crawlos",
+                "migrate",
+                "-s",
+                db_url_string,
+                "-r",
+                role_name,
+                "--schema",
+                schema,
+            ]
+        )
+        with db_engine.connect() as c:
+            c.execution_options(isolation_level="AUTOCOMMIT")
+            result = c.execute(
+                sa.text(
+                    f"SELECT COUNT(*) FROM pg_database WHERE datname = '{database_name}'"
+                )
+            ).scalar()
+            assert result == 1
+
+        # Initialize CRAWLOS with the test role. Verify various operations work.
+        test_db_url = (
+            db_url.set(username=role_name).set(password=role_password)
+        ).render_as_string(hide_password=False)
+        CRAWLOS.destroy(destroy_registry=True)
+        config: CRAWLOSConfig = {
+            "name": "test_migrate",
+            "system_database_url": test_db_url,
+            "crawlos_system_schema": schema,
+        }
+        CRAWLOS(config=config)
+
+        @CRAWLOS.step()
+        def test_step() -> str:
+            return "1"
+
+        @CRAWLOS.workflow()
+        def test_workflow() -> str:
+            assert test_step() == "1"
+            id = CRAWLOS.workflow_id
+            assert id
+            CRAWLOS.set_event(id, id)
+            return id
+
+        CRAWLOS.launch()
+
+        workflow_id = test_workflow()
+        assert workflow_id
+        assert CRAWLOS.get_event(workflow_id, workflow_id) == workflow_id
+
+        steps = CRAWLOS.list_workflow_steps(workflow_id)
+        assert len(steps) == 2
+        assert steps[0]["function_name"] == test_step.__qualname__
+        assert steps[1]["function_name"] == "CRAWLOS.setEvent"
+        CRAWLOS.destroy()
 
 
 def test_programmatic_migration(db_engine: sa.Engine, skip_with_sqlite: None) -> None:
@@ -808,7 +774,6 @@ def test_programmatic_migration(db_engine: sa.Engine, skip_with_sqlite: None) ->
     )
     run_crawlos_database_migrations(
         migrate_url,
-        app_database_url=migrate_url,
         schema=schema,
         application_role=app_role,
     )
@@ -828,16 +793,10 @@ def test_programmatic_migration(db_engine: sa.Engine, skip_with_sqlite: None) ->
     CRAWLOS.destroy(destroy_registry=True)
     config: CRAWLOSConfig = {
         "name": "test_migrate",
-        "database_url": test_db_url,
         "system_database_url": test_db_url,
         "crawlos_system_schema": schema,
     }
     CRAWLOS(config=config)
-
-    @CRAWLOS.transaction()
-    def test_transaction() -> str:
-        rows = CRAWLOS.sql_session.execute(sa.text("SELECT 1")).fetchall()
-        return str(rows[0][0])
 
     @CRAWLOS.step()
     def test_step() -> str:
@@ -845,7 +804,6 @@ def test_programmatic_migration(db_engine: sa.Engine, skip_with_sqlite: None) ->
 
     @CRAWLOS.workflow()
     def test_workflow() -> str:
-        assert test_transaction() == "1"
         assert test_step() == "1"
         id = CRAWLOS.workflow_id
         assert id

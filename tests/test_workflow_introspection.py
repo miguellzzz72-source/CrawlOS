@@ -1208,77 +1208,6 @@ async def test_callchild_rerun_asyncio(crawlos: CRAWLOS) -> None:
     assert res1 == res2
 
 
-def test_list_transaction(crawlos: CRAWLOS) -> None:
-
-    @CRAWLOS.workflow()
-    def simple_workflow() -> None:
-        transactionOne()
-        stepTwo()
-        CRAWLOS.sleep(1)
-        return
-
-    @CRAWLOS.transaction()
-    def transactionOne() -> str:
-        return "a test transaction"
-
-    @CRAWLOS.step()
-    def stepTwo() -> None:
-        return
-
-    wfid = str(uuid.uuid4())
-    with SetWorkflowID(wfid):
-        simple_workflow()
-
-    wfsteps = CRAWLOS.list_workflow_steps(wfid)
-    assert len(wfsteps) == 3
-    assert wfsteps[0]["function_name"] == transactionOne.__qualname__
-    assert wfsteps[0]["output"] == "a test transaction"
-    assert wfsteps[0]["error"] == None
-    assert wfsteps[1]["function_name"] == stepTwo.__qualname__
-    assert wfsteps[2]["function_name"] == "CRAWLOS.sleep"
-
-
-def test_list_transaction_error(crawlos: CRAWLOS) -> None:
-
-    @CRAWLOS.workflow()
-    def simple_workflow() -> None:
-        transactionOne()
-        stepTwo()
-        try:
-            transactionErr()
-        except Exception as e:
-            print(f"Error: {e}")
-        CRAWLOS.sleep(1)
-        return
-
-    @CRAWLOS.transaction()
-    def transactionOne() -> str:
-        return "a test transaction"
-
-    @CRAWLOS.transaction()
-    def transactionErr() -> None:
-        raise Exception("a test transaction error")
-
-    @CRAWLOS.step()
-    def stepTwo() -> None:
-        return
-
-    wfid = str(uuid.uuid4())
-    with SetWorkflowID(wfid):
-        simple_workflow()
-
-    wfsteps = CRAWLOS.list_workflow_steps(wfid)
-    assert len(wfsteps) == 4
-    assert wfsteps[0]["function_name"] == transactionOne.__qualname__
-    assert wfsteps[0]["output"] == "a test transaction"
-    assert wfsteps[0]["error"] == None
-    assert wfsteps[1]["function_name"] == stepTwo.__qualname__
-    assert wfsteps[2]["function_name"] == transactionErr.__qualname__
-    assert wfsteps[2]["output"] == None
-    assert isinstance(wfsteps[2]["error"], Exception)
-    assert wfsteps[3]["function_name"] == "CRAWLOS.sleep"
-
-
 def test_list_workflows_as_step(crawlos: CRAWLOS) -> None:
     workflow_event = threading.Event()
     main_thread_event = threading.Event()
@@ -1328,12 +1257,6 @@ def test_call_as_step_within_step(crawlos: CRAWLOS) -> None:
         assert workflow_id is not None
         return getStatus(workflow_id)
 
-    @CRAWLOS.transaction()
-    def transactionStatus() -> None:
-        workflow_id = CRAWLOS.workflow_id
-        assert workflow_id is not None
-        CRAWLOS.get_workflow_status(workflow_id)
-
     wfid = str(uuid.uuid4())
     with SetWorkflowID(wfid):
         status = getStatusWorkflow()
@@ -1343,12 +1266,6 @@ def test_call_as_step_within_step(crawlos: CRAWLOS) -> None:
 
     assert len(steps) == 1
     assert steps[0]["function_name"] == getStatus.__qualname__
-
-    with pytest.raises(Exception) as exc_info:
-        transactionStatus()
-    assert "Invalid call to `CRAWLOS.getStatus` inside a transaction" in str(
-        exc_info.value
-    )
 
 
 def test_step_timing(crawlos: CRAWLOS) -> None:
@@ -1627,51 +1544,6 @@ async def test_asyncio_wait_timing(crawlos: CRAWLOS) -> None:
     step = waits[0]
     assert step["started_at_epoch_ms"] and step["completed_at_epoch_ms"]
     assert step["completed_at_epoch_ms"] - step["started_at_epoch_ms"] >= 400
-
-
-def test_transaction_timing(crawlos: CRAWLOS) -> None:
-    @CRAWLOS.transaction()
-    def txn() -> None:
-        time.sleep(0.2)
-
-    @CRAWLOS.workflow()
-    def workflow() -> None:
-        txn()
-
-    handle = CRAWLOS.start_workflow(workflow)
-    handle.get_result()
-
-    steps = CRAWLOS.list_workflow_steps(handle.workflow_id)
-    assert len(steps) == 1
-    step = steps[0]
-    assert step["started_at_epoch_ms"] and step["completed_at_epoch_ms"]
-    assert step["completed_at_epoch_ms"] - step["started_at_epoch_ms"] >= 200
-
-
-def test_transaction_timing_includes_checkpoint_lookup(crawlos: CRAWLOS) -> None:
-    real_check = crawlos._sys_db.check_operation_execution
-
-    def slow_check(*args: Any, **kwargs: Any) -> Any:
-        time.sleep(0.5)
-        return real_check(*args, **kwargs)
-
-    @CRAWLOS.transaction()
-    def txn() -> None:
-        return
-
-    @CRAWLOS.workflow()
-    def workflow() -> None:
-        txn()
-
-    crawlos._sys_db.check_operation_execution = slow_check  # type: ignore[method-assign]
-    try:
-        handle = CRAWLOS.start_workflow(workflow)
-        handle.get_result()
-    finally:
-        crawlos._sys_db.check_operation_execution = real_check  # type: ignore[method-assign]
-
-    step = _only_step(CRAWLOS.list_workflow_steps(handle.workflow_id), txn.__qualname__)
-    assert step["completed_at_epoch_ms"] - step["started_at_epoch_ms"] >= 500
 
 
 @pytest.mark.asyncio

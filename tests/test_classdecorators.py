@@ -202,7 +202,7 @@ def test_required_roles_class(crawlos: CRAWLOS) -> None:
 def test_simple_workflow_static(crawlos: CRAWLOS) -> None:
     @CRAWLOS.crawlos_class()
     class CRAWLOSTestClassStatic:
-        txn_counter: int = 0
+        other_step_counter: int = 0
         wf_counter: int = 0
         step_counter: int = 0
 
@@ -210,18 +210,17 @@ def test_simple_workflow_static(crawlos: CRAWLOS) -> None:
         @CRAWLOS.workflow()
         def test_workflow(var: str, var2: str) -> str:
             CRAWLOSTestClassStatic.wf_counter += 1
-            res = CRAWLOSTestClassStatic.test_transaction(var2)
+            res = CRAWLOSTestClassStatic.test_other_step(var2)
             res2 = CRAWLOSTestClassStatic.test_step(var)
             CRAWLOS.logger.info("I'm test_workflow")
             return res + res2
 
         @staticmethod
-        @CRAWLOS.transaction()
-        def test_transaction(var2: str) -> str:
-            rows = CRAWLOS.sql_session.execute(sa.text("SELECT 1")).fetchall()
-            CRAWLOSTestClassStatic.txn_counter += 1
-            CRAWLOS.logger.info("I'm test_transaction")
-            return var2 + str(rows[0][0])
+        @CRAWLOS.step()
+        def test_other_step(var2: str) -> str:
+            CRAWLOSTestClassStatic.other_step_counter += 1
+            CRAWLOS.logger.info("I'm test_other_step")
+            return var2 + "1"
 
         @staticmethod
         @CRAWLOS.step()
@@ -233,7 +232,7 @@ def test_simple_workflow_static(crawlos: CRAWLOS) -> None:
     assert CRAWLOSTestClassStatic.test_workflow("bob", "bob") == "bob1bob"
     wfh = crawlos.start_workflow(CRAWLOSTestClassStatic.test_workflow, "bob", "bob")
     assert wfh.get_result() == "bob1bob"
-    assert CRAWLOSTestClassStatic.txn_counter == 2
+    assert CRAWLOSTestClassStatic.other_step_counter == 2
     assert CRAWLOSTestClassStatic.wf_counter == 2
     assert CRAWLOSTestClassStatic.step_counter == 2
 
@@ -241,7 +240,7 @@ def test_simple_workflow_static(crawlos: CRAWLOS) -> None:
 def test_simple_workflow_class(crawlos: CRAWLOS) -> None:
     @CRAWLOS.crawlos_class()
     class CRAWLOSTestClassClass:
-        txn_counter: int = 0
+        other_step_counter: int = 0
         wf_counter: int = 0
         step_counter: int = 0
 
@@ -249,18 +248,17 @@ def test_simple_workflow_class(crawlos: CRAWLOS) -> None:
         @CRAWLOS.workflow()
         def test_workflow(cls, var: str, var2: str) -> str:
             CRAWLOSTestClassClass.wf_counter += 1
-            res = CRAWLOSTestClassClass.test_transaction(var2)
+            res = CRAWLOSTestClassClass.test_other_step(var2)
             res2 = CRAWLOSTestClassClass.test_step(var)
             CRAWLOS.logger.info("I'm test_workflow")
             return res + res2
 
         @classmethod
-        @CRAWLOS.transaction()
-        def test_transaction(cls, var2: str) -> str:
-            rows = CRAWLOS.sql_session.execute(sa.text("SELECT 1")).fetchall()
-            CRAWLOSTestClassClass.txn_counter += 1
-            CRAWLOS.logger.info("I'm test_transaction")
-            return var2 + str(rows[0][0])
+        @CRAWLOS.step()
+        def test_other_step(cls, var2: str) -> str:
+            CRAWLOSTestClassClass.other_step_counter += 1
+            CRAWLOS.logger.info("I'm test_other_step")
+            return var2 + "1"
 
         @classmethod
         @CRAWLOS.step()
@@ -272,7 +270,7 @@ def test_simple_workflow_class(crawlos: CRAWLOS) -> None:
     assert CRAWLOSTestClassClass.test_workflow("bob", "bob") == "bob1bob"
     wfh = crawlos.start_workflow(CRAWLOSTestClassClass.test_workflow, "bob", "bob")
     assert wfh.get_result() == "bob1bob"
-    assert CRAWLOSTestClassClass.txn_counter == 2
+    assert CRAWLOSTestClassClass.other_step_counter == 2
     assert CRAWLOSTestClassClass.wf_counter == 2
     assert CRAWLOSTestClassClass.step_counter == 2
 
@@ -294,24 +292,23 @@ def test_simple_workflow_inst(crawlos: CRAWLOS) -> None:
     class CRAWLOSTestClassInst(CRAWLOSConfiguredInstance):
         def __init__(self) -> None:
             super().__init__("bob")
-            self.txn_counter: int = 0
+            self.other_step_counter: int = 0
             self.wf_counter: int = 0
             self.step_counter: int = 0
 
         @CRAWLOS.workflow()
         def test_workflow(self, var: str, var2: str) -> str:
             self.wf_counter += 1
-            res = self.test_transaction(var2)
+            res = self.test_other_step(var2)
             res2 = self.test_step(var)
             CRAWLOS.logger.info("I'm test_workflow")
             return res + res2
 
-        @CRAWLOS.transaction()
-        def test_transaction(self, var2: str) -> str:
-            rows = CRAWLOS.sql_session.execute(sa.text("SELECT 1")).fetchall()
-            self.txn_counter += 1
-            CRAWLOS.logger.info("I'm test_transaction")
-            return var2 + str(rows[0][0])
+        @CRAWLOS.step()
+        def test_other_step(self, var2: str) -> str:
+            self.other_step_counter += 1
+            CRAWLOS.logger.info("I'm test_other_step")
+            return var2 + "1"
 
         @CRAWLOS.step()
         def test_step(self, var: str) -> str:
@@ -333,7 +330,7 @@ def test_simple_workflow_inst(crawlos: CRAWLOS) -> None:
     assert stat.class_name and "CRAWLOSTestClassInst" in stat.class_name
 
     assert wfh.get_result() == "bob1bob"
-    assert inst.txn_counter == 2
+    assert inst.other_step_counter == 2
     assert inst.wf_counter == 2
     assert inst.step_counter == 2
 
@@ -342,7 +339,7 @@ def test_forgotten_decorator(crawlos: CRAWLOS) -> None:
     class CRAWLOSTestRegErr(CRAWLOSConfiguredInstance):
         def __init__(self) -> None:
             super().__init__("bob")
-            self.txn_counter: int = 0
+            self.other_step_counter: int = 0
             self.wf_counter: int = 0
             self.step_counter: int = 0
 
@@ -822,7 +819,7 @@ def test_class_classmethod_queue_recovery(crawlos: CRAWLOS) -> None:
     assert queue_entries_are_cleaned_up(crawlos)
 
 
-def test_inst_txn(crawlos: CRAWLOS) -> None:
+def test_inst_step_method(crawlos: CRAWLOS) -> None:
     wfid = str(uuid.uuid4())
 
     @CRAWLOS.crawlos_class()
@@ -832,8 +829,8 @@ def test_inst_txn(crawlos: CRAWLOS) -> None:
             self.multiply: Callable[[int], int] = lambda x: x * multiplier
             super().__init__("test_class")
 
-        @CRAWLOS.transaction()
-        def transaction(self, x: int) -> int:
+        @CRAWLOS.step()
+        def step(self, x: int) -> int:
             return self.multiply(x)
 
     input = 2
@@ -841,12 +838,12 @@ def test_inst_txn(crawlos: CRAWLOS) -> None:
     inst = TestClass(multiplier)
 
     with SetWorkflowID(wfid):
-        assert inst.transaction(input) == input * multiplier
+        assert CRAWLOS.start_workflow(inst.step, input).get_result() == input * multiplier
     status = CRAWLOS.retrieve_workflow(wfid).get_status()
     assert status.class_name and "TestClass" in status.class_name
     assert status.config_name == "test_class"
 
-    handle = CRAWLOS.start_workflow(inst.transaction, input)
+    handle = CRAWLOS.start_workflow(inst.step, input)
     assert handle.get_result() == input * multiplier
     status = handle.get_status()
     assert status.class_name and "TestClass" in status.class_name

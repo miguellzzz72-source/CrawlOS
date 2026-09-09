@@ -21,6 +21,15 @@ crawlos migrate
 crawlos start
 ```
 
+This app uses two databases: `CRAWLOS_DATABASE_URL` holds its own `crawlos_hello` table,
+and `CRAWLOS_SYSTEM_DATABASE_URL` holds CRAWLOS's workflow state. Both have local defaults,
+so you do not need to set either to run the app above. To point them elsewhere:
+
+```shell
+export CRAWLOS_DATABASE_URL=postgresql+psycopg://user:password@host:5432/mydb
+export CRAWLOS_SYSTEM_DATABASE_URL=postgresql+psycopg://user:password@host:5432/mydb_crawlos_sys
+```
+
 Visit [`http://localhost:8000`](http://localhost:8000) to see your app!
 
 ### Deploying to the Cloud

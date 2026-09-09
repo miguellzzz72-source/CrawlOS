@@ -874,27 +874,6 @@ def test_queue_step(crawlos: CRAWLOS) -> None:
     assert step_counter == 1
 
 
-def test_queue_transaction(crawlos: CRAWLOS) -> None:
-    step_counter: int = 0
-    wfid = str(uuid.uuid4())
-
-    @CRAWLOS.transaction()
-    def test_transaction(var: str) -> str:
-        assert CRAWLOS.workflow_id == wfid
-        nonlocal step_counter
-        step_counter += 1
-        return var + "1"
-
-    CRAWLOS.register_queue("test_queue")
-
-    with SetWorkflowID(wfid):
-        handle = CRAWLOS.enqueue_workflow("test_queue", test_transaction, "abc")
-    assert handle.get_result() == "abc1"
-    with SetWorkflowID(wfid):
-        assert test_transaction("abc") == "abc1"
-    assert step_counter == 1
-
-
 def test_limiter(crawlos: CRAWLOS) -> None:
 
     @CRAWLOS.workflow()
@@ -1196,7 +1175,6 @@ def run_crawlos_test_in_process(
     crawlos_config: CRAWLOSConfig = {
         "name": "test-app",
         "system_database_url": config["system_database_url"],
-        "application_database_url": config["application_database_url"],
         "admin_port": 8001 + i,
     }
     crawlos = CRAWLOS(config=crawlos_config)

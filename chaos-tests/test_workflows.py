@@ -1,8 +1,6 @@
 import uuid
 from typing import Any
 
-import sqlalchemy as sa
-
 from crawlos import CRAWLOS, Queue, SetWorkflowID
 
 
@@ -16,16 +14,15 @@ def test_workflow(crawlos: CRAWLOS) -> None:
     def step_two(x: int) -> int:
         return x + 2
 
-    @CRAWLOS.transaction()
-    def txn_one(x: int) -> int:
-        CRAWLOS.sql_session.execute(sa.text("SELECT 1")).fetchall()
+    @CRAWLOS.step()
+    def step_three(x: int) -> int:
         return x + 3
 
     @CRAWLOS.workflow()
     def workflow(x: int) -> int:
         x = step_one(x)
         x = step_two(x)
-        x = txn_one(x)
+        x = step_three(x)
         return x
 
     num_workflows = 5000
@@ -84,16 +81,15 @@ def test_queues(crawlos: CRAWLOS) -> None:
     def step_two(x: int) -> int:
         return x + 2
 
-    @CRAWLOS.transaction()
-    def txn_one(x: int) -> int:
-        CRAWLOS.sql_session.execute(sa.text("SELECT 1")).fetchall()
+    @CRAWLOS.step()
+    def step_three(x: int) -> int:
         return x + 3
 
     @CRAWLOS.workflow()
     def workflow(x: int) -> int:
         x = queue.enqueue(step_one, x).get_result()
         x = queue.enqueue(step_two, x).get_result()
-        x = queue.enqueue(txn_one, x).get_result()
+        x = queue.enqueue(step_three, x).get_result()
         return x
 
     num_workflows = 30

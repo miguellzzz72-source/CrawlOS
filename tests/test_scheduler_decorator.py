@@ -152,37 +152,6 @@ def test_async_scheduled_workflow(crawlos: CRAWLOS) -> None:
     retry_until_success(check_fired)
 
 
-def test_appdb_downtime(crawlos: CRAWLOS, skip_with_sqlite: None) -> None:
-    wf_counter: int = 0
-
-    @CRAWLOS.transaction()
-    def test_transaction(var2: str) -> str:
-        rows = CRAWLOS.sql_session.execute(text("SELECT 1")).fetchall()
-        return "ran"
-
-    @CRAWLOS.scheduled("* * * * * *")
-    @CRAWLOS.workflow()
-    def test_workflow(scheduled: datetime, actual: datetime) -> None:
-        nonlocal wf_counter
-        test_transaction("x")
-        wf_counter += 1
-
-    def check_fired_before() -> None:
-        assert wf_counter >= 1
-
-    retry_until_success(check_fired_before)
-
-    assert crawlos._app_db
-    simulate_db_restart(crawlos._app_db.engine, 2)
-
-    count_before_restart = wf_counter
-
-    def check_fired_after_restart() -> None:
-        assert wf_counter > count_before_restart
-
-    retry_until_success(check_fired_after_restart)
-
-
 def test_sysdb_downtime(crawlos: CRAWLOS, skip_with_sqlite: None) -> None:
     wf_counter: int = 0
 
@@ -205,21 +174,6 @@ def test_sysdb_downtime(crawlos: CRAWLOS, skip_with_sqlite: None) -> None:
         assert wf_counter > count_before_restart
 
     retry_until_success(check_fired_after_restart)
-
-
-def test_scheduled_transaction(crawlos: CRAWLOS) -> None:
-    txn_counter: int = 0
-
-    @CRAWLOS.scheduled("* * * * * *")
-    @CRAWLOS.transaction()
-    def test_transaction(scheduled: datetime, actual: datetime) -> None:
-        nonlocal txn_counter
-        txn_counter += 1
-
-    def check_fired() -> None:
-        assert txn_counter >= 2
-
-    retry_until_success(check_fired)
 
 
 def test_scheduled_step(crawlos: CRAWLOS) -> None:
@@ -255,13 +209,13 @@ def test_scheduled_workflow_exception(crawlos: CRAWLOS) -> None:
 
 def test_scheduler_oaoo(crawlos: CRAWLOS) -> None:
     wf_counter: int = 0
-    txn_counter: int = 0
+    other_step_counter: int = 0
     workflow_id: str = ""
 
     @CRAWLOS.scheduled("* * * * * *")
     @CRAWLOS.workflow()
     def test_workflow(scheduled: datetime, actual: datetime) -> None:
-        test_transaction()
+        test_other_step()
         nonlocal wf_counter
         wf_counter += 1
         nonlocal workflow_id
@@ -269,20 +223,20 @@ def test_scheduler_oaoo(crawlos: CRAWLOS) -> None:
         assert wf_id is not None
         workflow_id = wf_id
 
-    @CRAWLOS.transaction()
-    def test_transaction() -> None:
-        nonlocal txn_counter
-        txn_counter += 1
+    @CRAWLOS.step()
+    def test_other_step() -> None:
+        nonlocal other_step_counter
+        other_step_counter += 1
 
     def check_fired() -> None:
         assert wf_counter >= 1
 
     retry_until_success(check_fired)
 
-    def check_txn_matches_wf() -> None:
-        assert txn_counter == wf_counter
+    def check_step_matches_wf() -> None:
+        assert other_step_counter == wf_counter
 
-    retry_until_success(check_txn_matches_wf)
+    retry_until_success(check_step_matches_wf)
 
     # Stop the scheduled workflow
     for evt in crawlos.poller_stop_events:
@@ -298,7 +252,7 @@ def test_scheduler_oaoo(crawlos: CRAWLOS) -> None:
     assert workflow_handles[0].get_result() == None
 
     def check_recovery_oaoo() -> None:
-        assert wf_counter == txn_counter + 1
+        assert wf_counter == other_step_counter + 1
 
     retry_until_success(check_recovery_oaoo)
 

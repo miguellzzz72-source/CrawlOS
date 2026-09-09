@@ -144,8 +144,8 @@ def test_client_no_migrate(
 
     # The client should not be able to connect to the system database
     with pytest.raises(Exception) as exc_info:
-        assert config["application_database_url"]
-        client = CRAWLOSClient(config["application_database_url"])
+        assert config["system_database_url"]
+        client = CRAWLOSClient(system_database_url=config["system_database_url"])
         client.list_workflows()
     assert f'database "crawlostestpy_crawlos_sys" does not exist' in str(exc_info.value)
 
@@ -1541,7 +1541,9 @@ def test_enqueue_with_priority(crawlos: CRAWLOS, client: CRAWLOSClient) -> None:
 
 def test_client_bad_url() -> None:
     with pytest.raises(DBAPIError) as exc_info:
-        CRAWLOSClient("postgresql://postgres:fakepassword@localhost:5433/fake_database")
+        CRAWLOSClient(
+            system_database_url="postgresql://postgres:fakepassword@localhost:5433/fake_database"
+        )
 
 
 def test_client_auth(crawlos: CRAWLOS, client: CRAWLOSClient) -> None:

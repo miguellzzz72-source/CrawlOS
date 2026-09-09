@@ -52,8 +52,8 @@ def blocked_workflow() -> None:
         CRAWLOS.sleep(0.1)
 
 
-@CRAWLOS.transaction()
-def test_txn(x: int) -> int:
+@CRAWLOS.step()
+def test_other_step(x: int) -> int:
     return x
 
 
@@ -64,4 +64,4 @@ def test_step(x: int) -> int:
 
 @CRAWLOS.workflow()
 def fork_test(x: int) -> int:
-    return test_txn(x) + test_step(x)
+    return test_other_step(x) + test_step(x)

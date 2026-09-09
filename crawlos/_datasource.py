@@ -27,7 +27,6 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.orm import Session, sessionmaker
 
-from crawlos._app_db import RecordedResult
 from crawlos._context import CRAWLOSContextEnsure, get_local_crawlos_context
 from crawlos._crawlos import IsolationLevel
 from crawlos._error import CRAWLOSException, CRAWLOSWorkflowConflictIDError
@@ -55,6 +54,12 @@ _DUPLICATE_CHECKPOINT_POLL_SECONDS = 0.01
 
 P = ParamSpec("P")
 R = TypeVar("R")
+
+
+class RecordedResult(TypedDict):
+    output: Optional[str]  # determined by `serialization`
+    error: Optional[str]  # determined by `serialization`
+    serialization: Optional[str]
 
 
 class _StepAlreadyRecorded(Exception):

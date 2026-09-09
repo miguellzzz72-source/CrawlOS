@@ -21,7 +21,6 @@ from crawlos import (
 )
 from crawlos._context import assert_current_crawlos_context, get_local_crawlos_context
 from crawlos._crawlos import WorkflowHandle
-from crawlos._crawlos_config import ConfigFile
 from crawlos._error import (
     CRAWLOSAwaitedWorkflowCancelledError,
     CRAWLOSException,
@@ -34,7 +33,7 @@ from tests.conftest import retry_until_success, retry_until_success_async
 
 @pytest.mark.asyncio
 async def test_async_workflow(crawlos: CRAWLOS) -> None:
-    txn_counter: int = 0
+    other_step_counter: int = 0
     wf_counter: int = 0
     step_counter: int = 0
 
@@ -42,7 +41,7 @@ async def test_async_workflow(crawlos: CRAWLOS) -> None:
     async def test_workflow(var1: str, var2: str) -> str:
         nonlocal wf_counter
         wf_counter += 1
-        res1 = await asyncio.to_thread(test_transaction, var1)
+        res1 = await asyncio.to_thread(test_other_step, var1)
         res2 = await test_step(var2)
         CRAWLOS.logger.info("I'm test_workflow")
         return res1 + res2
@@ -54,36 +53,35 @@ async def test_async_workflow(crawlos: CRAWLOS) -> None:
         CRAWLOS.logger.info("I'm test_step")
         return var + f"step{step_counter}"
 
-    @CRAWLOS.transaction(isolation_level="SERIALIZABLE")
-    def test_transaction(var: str) -> str:
-        rows = (CRAWLOS.sql_session.execute(sa.text("SELECT 1"))).fetchall()
-        nonlocal txn_counter
-        txn_counter += 1
-        CRAWLOS.logger.info("I'm test_transaction")
-        return var + f"txn{txn_counter}{rows[0][0]}"
+    @CRAWLOS.step()
+    def test_other_step(var: str) -> str:
+        nonlocal other_step_counter
+        other_step_counter += 1
+        CRAWLOS.logger.info("I'm test_other_step")
+        return var + f"other{other_step_counter}1"
 
     wfuuid = f"test_async_workflow-{time.time_ns()}"
     with SetWorkflowID(wfuuid):
         result = await test_workflow("alice", "bob")
-        assert result == "alicetxn11bobstep1"
+        assert result == "aliceother11bobstep1"
 
     with SetWorkflowID(wfuuid):
         result = await test_workflow("alice", "bob")
-        assert result == "alicetxn11bobstep1"
+        assert result == "aliceother11bobstep1"
 
     assert wf_counter == 1  # Completed replay does not re-run the body (#762)
     assert step_counter == 1
-    assert txn_counter == 1
+    assert other_step_counter == 1
 
     # Test CRAWLOS.start_workflow_async
     handle = await CRAWLOS.start_workflow_async(test_workflow, "alice", "bob")
-    assert (await handle.get_result()) == "alicetxn21bobstep2"
+    assert (await handle.get_result()) == "aliceother21bobstep2"
 
     # Test CRAWLOS.start_workflow. Not recommended for async workflows,
     # but needed for backwards compatibility.
     def fn() -> None:
         sync_handle = CRAWLOS.start_workflow(test_workflow, "alice", "bob")
-        assert sync_handle.get_result() == "alicetxn31bobstep3"  # type: ignore
+        assert sync_handle.get_result() == "aliceother31bobstep3"  # type: ignore
 
     await asyncio.to_thread(fn)
 
@@ -94,7 +92,7 @@ async def test_async_workflow(crawlos: CRAWLOS) -> None:
 
 @pytest.mark.asyncio
 async def test_async_step(crawlos: CRAWLOS) -> None:
-    txn_counter: int = 0
+    other_step_counter: int = 0
     wf_counter: int = 0
     step_counter: int = 0
 
@@ -102,7 +100,7 @@ async def test_async_step(crawlos: CRAWLOS) -> None:
     async def test_workflow(var1: str, var2: str) -> str:
         nonlocal wf_counter
         wf_counter += 1
-        res1 = await asyncio.to_thread(test_transaction, var1)
+        res1 = await asyncio.to_thread(test_other_step, var1)
         res2 = await test_step(var2)
         CRAWLOS.logger.info("I'm test_workflow")
         return res1 + res2
@@ -115,26 +113,25 @@ async def test_async_step(crawlos: CRAWLOS) -> None:
         CRAWLOS.logger.info("I'm test_step")
         return var + f"step{step_counter}"
 
-    @CRAWLOS.transaction(isolation_level="SERIALIZABLE")
-    def test_transaction(var: str) -> str:
-        rows = (CRAWLOS.sql_session.execute(sa.text("SELECT 1"))).fetchall()
-        nonlocal txn_counter
-        txn_counter += 1
-        CRAWLOS.logger.info("I'm test_transaction")
-        return var + f"txn{txn_counter}{rows[0][0]}"
+    @CRAWLOS.step()
+    def test_other_step(var: str) -> str:
+        nonlocal other_step_counter
+        other_step_counter += 1
+        CRAWLOS.logger.info("I'm test_other_step")
+        return var + f"other{other_step_counter}1"
 
     wfuuid = f"test_async_step-{time.time_ns()}"
     with SetWorkflowID(wfuuid):
         result = await test_workflow("alice", "bob")
-        assert result == "alicetxn11bobstep1"
+        assert result == "aliceother11bobstep1"
 
     with SetWorkflowID(wfuuid):
         result = await test_workflow("alice", "bob")
-        assert result == "alicetxn11bobstep1"
+        assert result == "aliceother11bobstep1"
 
     assert wf_counter == 1  # Completed replay does not re-run the body (#762)
     assert step_counter == 1
-    assert txn_counter == 1
+    assert other_step_counter == 1
 
 
 @pytest.mark.asyncio
@@ -563,19 +560,6 @@ async def test_sleep(crawlos: CRAWLOS) -> None:
         assert (await test_sleep_workflow(1.5)) == sleep_uuid
     # Completed replay returns the recorded result without re-running the sleep.
     assert sleep_counter == 1
-
-
-def test_async_tx_raises(config: ConfigFile) -> None:
-
-    with pytest.raises(CRAWLOSException) as exc_info:
-
-        @CRAWLOS.transaction()
-        async def test_async_tx() -> None:
-            pass
-
-    assert "is a coroutine function" in str(exc_info.value)
-    # destroy call needed to avoid "functions were registered but CRAWLOS() was not called" warning
-    CRAWLOS.destroy(destroy_registry=True)
 
 
 @pytest.mark.asyncio
