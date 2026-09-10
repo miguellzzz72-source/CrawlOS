@@ -10,7 +10,7 @@ import pytest
 import sqlalchemy as sa
 
 import crawlos._conductor.protocol as p
-from crawlos import CRAWLOS, CRAWLOSClient, Queue, WorkflowHandle
+from crawlos import CRAWLOS, CRAWLOSClient, CRAWLOSConfig, Queue, WorkflowHandle
 from crawlos._error import CRAWLOSException
 from crawlos._queue import _INTERNAL_QUEUE_CONSTRUCTION
 from crawlos._schemas.system_database import SystemSchema
@@ -167,12 +167,21 @@ def test_runtime_stamps_everything_it_writes(crawlos: CRAWLOS) -> None:
     ] == [APP_NAME]
 
 
-def test_destroy_clears_the_application_identity(crawlos: CRAWLOS) -> None:
-    """Identity is set at launch, so a relaunch under another name must not
-    inherit this one from the process."""
+def test_relaunch_replaces_the_application_identity(
+    crawlos: CRAWLOS, config: CRAWLOSConfig
+) -> None:
+    """Identity is set at launch, so a relaunch under another name replaces this
+    one. Destroy leaves it alone: resetting it there raced checkpoints still in
+    flight, which then stamped workflows with an identity no executor recovers."""
     assert GlobalParams.app_name == APP_NAME
-    CRAWLOS.destroy()
-    assert GlobalParams.app_name is None
+    CRAWLOS.destroy(destroy_registry=True)
+    assert GlobalParams.app_name == APP_NAME
+    config["name"] = OTHER_APP
+    CRAWLOS(config=config)
+    # Construction leaves the name alone; launch is the only writer.
+    assert GlobalParams.app_name == APP_NAME
+    CRAWLOS.launch()
+    assert GlobalParams.app_name == OTHER_APP
 
 
 def test_explicit_application_name_wins(crawlos: CRAWLOS, client: CRAWLOSClient) -> None:
