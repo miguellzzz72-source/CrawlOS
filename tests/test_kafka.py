@@ -1442,7 +1442,7 @@ def test_kafka_partitioned_queue_name_rejected_at_launch(
 
     # Register on the launched fixture instance; the row survives destroy.
     queue_name = f"crawlos-test-kafka-partq-{random.randrange(1_000_000_000)}"
-    CRAWLOS.register_queue(queue_name, partition_queue=True)
+    CRAWLOS.register_queue(queue_name, partition_concurrency=1)
 
     CRAWLOS.destroy(destroy_registry=True)
     CRAWLOS(config=config)
@@ -1468,7 +1468,7 @@ def test_kafka_partitioned_queue_name_rejected_when_launched(crawlos: CRAWLOS) -
     from crawlos._error import CRAWLOSInitializationError
 
     queue_name = f"crawlos-test-kafka-partq-live-{random.randrange(1_000_000_000)}"
-    CRAWLOS.register_queue(queue_name, partition_queue=True)
+    CRAWLOS.register_queue(queue_name, partition_concurrency=1)
 
     @CRAWLOS.workflow()
     def live_partitioned_queue_wf(msg: KafkaMessage) -> None:

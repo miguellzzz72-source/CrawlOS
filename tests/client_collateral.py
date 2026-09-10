@@ -16,7 +16,7 @@ class Person(TypedDict):
 # the database-backed queues on the second pass.
 if _crawlos_global_instance is not None and _crawlos_global_instance._launched:
     CRAWLOS.register_queue("test_queue")
-    CRAWLOS.register_queue("inorder_queue", concurrency=1, priority_enabled=True)
+    CRAWLOS.register_queue("inorder_queue", concurrency=1)
 inorder_results: List[str] = []
 
 
