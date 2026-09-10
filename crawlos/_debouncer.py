@@ -272,7 +272,7 @@ class Debouncer(Generic[P, R]):
         # Resolve the queue the debounced workflow will run on.
         queue_name = self.options["queue_name"]
         if queue_name:
-            queue: Optional[Queue] = crawlos._registry.queue_info_map.get(queue_name)
+            queue: Optional[Queue] = crawlos._registry.internal_queue_map.get(queue_name)
             if queue is None:
                 queue = CRAWLOS.retrieve_queue(queue_name)
             if queue is None:

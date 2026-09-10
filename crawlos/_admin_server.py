@@ -103,15 +103,13 @@ class AdminRequestHandler(BaseHTTPRequestHandler):
             self.wfile.write(json.dumps({"status": True}).encode("utf-8"))
         elif self.path == _workflow_queues_metadata_path:
             queue_metadata_array = []
-            from ._crawlos import _get_or_create_crawlos_registry
-
-            registry = _get_or_create_crawlos_registry()
-            queues = dict(registry.queue_info_map)
+            # Seeded with the internal queues, which this process polls but which have no row.
+            queues = dict(self.crawlos._registry.internal_queue_map)
             try:
                 for q in self.crawlos._sys_db.list_queues():
                     queues.setdefault(q.name, q)
             except Exception as e:
-                crawlos_logger.warning(f"Exception listing database-backed queues: {e}")
+                crawlos_logger.warning(f"Exception listing queues: {e}")
             for queue in queues.values():
                 queue_metadata = {
                     "name": queue.name,

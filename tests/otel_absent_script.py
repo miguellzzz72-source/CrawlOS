@@ -30,7 +30,7 @@ def main() -> None:
     # Imported here, not at module scope: the blocker must be in place first.
     import sqlalchemy as sa
 
-    from crawlos import CRAWLOS, CRAWLOSConfig, Queue, SetWorkflowAttributes
+    from crawlos import CRAWLOS, CRAWLOSConfig, SetWorkflowAttributes
     from crawlos._schemas.system_database import SystemSchema
 
     config: CRAWLOSConfig = {
@@ -51,7 +51,7 @@ def main() -> None:
         return a_step()
 
     CRAWLOS.launch()
-    queue = Queue("otel_absent_queue")
+    queue = CRAWLOS.register_queue("otel_absent_queue")
 
     # The executor path: start_workflow captures the caller's otel context.
     assert CRAWLOS.start_workflow(a_workflow).get_result() == "stepped"

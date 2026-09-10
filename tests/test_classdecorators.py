@@ -12,7 +12,7 @@ import pytest
 import sqlalchemy as sa
 
 # Public API
-from crawlos import CRAWLOS, CRAWLOSConfiguredInstance, Queue, SetWorkflowID
+from crawlos import CRAWLOS, CRAWLOSConfiguredInstance, SetWorkflowID
 
 # Private API used because this is a test
 from crawlos._context import CRAWLOSContextEnsure, assert_current_crawlos_context

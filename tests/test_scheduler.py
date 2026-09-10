@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from crawlos import CRAWLOS, CRAWLOSClient, CRAWLOSConfig, CRAWLOSConfiguredInstance, Queue
+from crawlos import CRAWLOS, CRAWLOSClient, CRAWLOSConfig, CRAWLOSConfiguredInstance
 from crawlos._error import CRAWLOSException
 from crawlos._serialization import CRAWLOSPortableJSONSerializer
 from crawlos._utils import INTERNAL_QUEUE_NAME

@@ -10,7 +10,7 @@ from sqlalchemy import event as sa_event
 from sqlalchemy.exc import IntegrityError
 
 # Public API
-from crawlos import CRAWLOS, CRAWLOSConfig, Queue, SetWorkflowID
+from crawlos import CRAWLOS, CRAWLOSConfig, SetWorkflowID
 from crawlos._client import CRAWLOSClient
 from crawlos._error import (
     CRAWLOSAwaitedWorkflowCancelledError,
@@ -1411,7 +1411,7 @@ def test_workflow_read_stream_checkpointing(crawlos: CRAWLOS) -> None:
     # portable workflow reads a value with no portable form just as any other workflow does.
     portable_reader_id = str(uuid.uuid4())
     with SetWorkflowID(portable_reader_id):
-        handle = Queue("portable_reader_queue").enqueue(
+        handle = CRAWLOS.register_queue("portable_reader_queue").enqueue(
             portable_reader_workflow, writer_id
         )
     assert handle.get_result() == len(test_values)

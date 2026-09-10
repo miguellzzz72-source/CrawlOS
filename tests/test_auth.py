@@ -12,7 +12,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 # Public API
-from crawlos import CRAWLOS, CRAWLOSContextSetAuth, Queue
+from crawlos import CRAWLOS, CRAWLOSContextSetAuth
 from crawlos._error import CRAWLOSInitializationError, CRAWLOSNotAuthorizedError
 from crawlos._sys_db import WorkflowStatusString
 from tests.conftest import TestOtelType, retry_until_success, set_workflow_status
@@ -222,7 +222,7 @@ def test_roles_denied_start_workflow(crawlos: CRAWLOS) -> None:
 def test_roles_denied_queue(crawlos: CRAWLOS) -> None:
     # The dequeue path must also finalize a role-denied workflow as ERROR rather
     # than leaving it PENDING to be redequeued forever (issue #743).
-    queue = Queue("test_roles_denied_queue")
+    queue = CRAWLOS.register_queue("test_roles_denied_queue")
 
     @CRAWLOS.required_roles(["admin"])
     @CRAWLOS.workflow()
@@ -245,7 +245,7 @@ def test_roles_denied_queue_no_auth_context(crawlos: CRAWLOS) -> None:
     # enqueue that never set authenticated_roles) must finalize as ERROR rather
     # than stay PENDING (issue #743). Exercises the other raise branch in
     # check_required_roles (no authentication information).
-    queue = Queue("test_roles_denied_queue_no_auth_context")
+    queue = CRAWLOS.register_queue("test_roles_denied_queue_no_auth_context")
 
     @CRAWLOS.required_roles(["admin"])
     @CRAWLOS.workflow()
@@ -304,7 +304,7 @@ def test_roles_denied_queue_recovery(crawlos: CRAWLOS) -> None:
     # returns the row to the queue instead of running it directly. The queue must
     # then re-dispatch it and the dequeue path must finalize it as ERROR, rather
     # than bouncing it back to PENDING and redequeueing it forever.
-    queue = Queue("test_roles_denied_queue_recovery")
+    queue = CRAWLOS.register_queue("test_roles_denied_queue_recovery")
 
     @CRAWLOS.required_roles(["admin"])
     @CRAWLOS.workflow()

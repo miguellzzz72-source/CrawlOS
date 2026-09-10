@@ -13,7 +13,6 @@ import sqlalchemy as sa
 from crawlos import (
     CRAWLOS,
     CRAWLOSConfig,
-    Queue,
     SendMessage,
     SetWorkflowID,
     SetWorkflowTimeout,

@@ -425,6 +425,7 @@ class CRAWLOSClient:
             "CRAWLOSClient.register_queue", "CRAWLOSClient.register_queue_async"
         )
         Queue._validate_queue(
+            name=name,
             concurrency=concurrency,
             worker_concurrency=worker_concurrency,
             global_concurrency=global_concurrency,
@@ -513,7 +514,7 @@ class CRAWLOSClient:
         )
 
     def retrieve_queue(self, name: str) -> Optional[Queue]:
-        """Retrieve a database-backed queue by name from the client."""
+        """Retrieve a queue by name from the client."""
         _warn_sync_db_call_in_async_context(
             "CRAWLOSClient.retrieve_queue", "CRAWLOSClient.retrieve_queue_async"
         )
@@ -524,7 +525,7 @@ class CRAWLOSClient:
         return await asyncio.to_thread(self.retrieve_queue, name)
 
     def delete_queue(self, name: str) -> None:
-        """Delete a database-backed queue. Pending workflows on it are unrecoverable."""
+        """Delete a queue. Pending workflows on it are unrecoverable."""
         _warn_sync_db_call_in_async_context(
             "CRAWLOSClient.delete_queue", "CRAWLOSClient.delete_queue_async"
         )
@@ -537,7 +538,7 @@ class CRAWLOSClient:
     def list_queues(
         self, *, application_name: Optional[Union[str, List[str]]] = None
     ) -> List[Queue]:
-        """List all database-backed queues registered in the system database.
+        """List all queues registered in the system database.
 
         :param application_name: List only queues owned by these applications.
             By default, only list this application's queues.

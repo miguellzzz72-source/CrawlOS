@@ -54,13 +54,11 @@ def safe_group_name(method_name: str, topics: list[str]) -> str:
 
 
 def _get_or_create_queue(crawlosreg: "CRAWLOSRegistry", name: str, **kwargs: Any) -> Queue:
-    queue = crawlosreg.queue_info_map.get(name)
-    if queue is None:
+    if name not in crawlosreg.internal_queue_map:
         # Only the internal Kafka queues are created here, so the configured interval always applies.
         if crawlosreg.kafka_queue_polling_interval_sec is not None:
             kwargs["polling_interval_sec"] = crawlosreg.kafka_queue_polling_interval_sec
-        queue = Queue(name, **kwargs)
-    return queue
+    return crawlosreg._register_internal_queue(name, **kwargs)
 
 
 def configure_kafka_queues(crawlos: "CRAWLOS") -> None:
@@ -74,7 +72,7 @@ def configure_kafka_queues(crawlos: "CRAWLOS") -> None:
         or DEFAULT_QUEUE_POLLING_INTERVAL_SEC
     )
     for name in (KAFKA_QUEUE_NAME, KAFKA_ORDERED_QUEUE_NAME):
-        queue = crawlos._registry.queue_info_map.get(name)
+        queue = crawlos._registry.internal_queue_map.get(name)
         if queue is not None:
             # Assign directly: these in-memory queues have no database row to update, and this runs before the queue thread starts, so no worker has read it yet.
             queue._polling_interval_sec = interval
@@ -82,7 +80,7 @@ def configure_kafka_queues(crawlos: "CRAWLOS") -> None:
 
 def _validate_consumer_queue(crawlos: "CRAWLOS", func_name: str, queue_name: str) -> None:
     """Raise if a consumer's custom queue is partitioned: ordering="none" enqueues no partition key, which a partitioned queue never dequeues, so its workflows would sit ENQUEUED forever."""
-    queue = crawlos._registry.queue_info_map.get(queue_name)
+    queue = crawlos._registry.internal_queue_map.get(queue_name)
     if queue is None:
         try:
             queue = crawlos._sys_db.get_queue(queue_name)
@@ -462,9 +460,6 @@ def kafka_consumer(
                 KAFKA_ORDERED_QUEUE_NAME,
                 partition_concurrency=1,
             ).name
-
-        # This process runs the poller and enqueues onto the consumer's queue, so it must poll it even under a listen_queues filter.
-        crawlosreg.poller_queue_names.add(consumer_queue_name)
 
         stop_event = threading.Event()
         crawlosreg.register_poller(

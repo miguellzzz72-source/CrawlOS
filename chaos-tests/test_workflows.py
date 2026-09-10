@@ -1,7 +1,7 @@
 import uuid
 from typing import Any
 
-from crawlos import CRAWLOS, Queue, SetWorkflowID
+from crawlos import CRAWLOS, SetWorkflowID
 
 
 def test_workflow(crawlos: CRAWLOS) -> None:
@@ -71,7 +71,7 @@ def test_events(crawlos: CRAWLOS) -> None:
 
 def test_queues(crawlos: CRAWLOS) -> None:
 
-    queue = Queue("test_queue")
+    queue = CRAWLOS.register_queue("test_queue")
 
     @CRAWLOS.step()
     def step_one(x: int) -> int:

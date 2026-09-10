@@ -10,7 +10,6 @@ from crawlos import (
     CRAWLOSClient,
     Debouncer,
     EnqueueOptions,
-    Queue,
     SetWorkflowAttributes,
     SetWorkflowID,
     WorkflowHandle,
@@ -67,7 +66,7 @@ def test_attributes_start_workflow(crawlos: CRAWLOS) -> None:
 
 
 def test_attributes_enqueue(crawlos: CRAWLOS) -> None:
-    queue = Queue("test_attributes_queue")
+    queue = CRAWLOS.register_queue("test_attributes_queue")
 
     @CRAWLOS.workflow()
     def queued_workflow(x: int) -> int:
@@ -147,7 +146,7 @@ def test_attributes_list_queued(crawlos: CRAWLOS, skip_with_sqlite: None) -> Non
     start_event = threading.Event()
     blocking_event = threading.Event()
 
-    queue = Queue("attr_filter_queue")
+    queue = CRAWLOS.register_queue("attr_filter_queue")
 
     @CRAWLOS.workflow()
     def blocking_workflow() -> None:
@@ -171,7 +170,7 @@ async def test_attributes_list_async(crawlos: CRAWLOS, skip_with_sqlite: None) -
     start_event = threading.Event()
     blocking_event = threading.Event()
 
-    queue = Queue("attr_filter_queue_async")
+    queue = await CRAWLOS.register_queue_async("attr_filter_queue_async")
 
     @CRAWLOS.workflow()
     def blocking_workflow() -> None:

@@ -4,7 +4,7 @@ from typing import List
 
 import pytest
 
-from crawlos import CRAWLOS, Queue, SetWorkflowID
+from crawlos import CRAWLOS, SetWorkflowID
 from crawlos._error import CRAWLOSAwaitedWorkflowCancelledError, CRAWLOSException
 from crawlos._sys_db import StepInfo, WorkflowStatus
 from crawlos._utils import INTERNAL_QUEUE_NAME
