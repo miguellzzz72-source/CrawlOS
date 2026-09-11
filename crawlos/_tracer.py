@@ -26,9 +26,7 @@ OtelAttributeFormat = Literal["legacy", "semconv"]
 
 
 # Legacy CRAWLOS attribute name -> OpenTelemetry semconv-style equivalent.
-# Keys MUST match the field names in `TracedAttributes` in `_context.py`,
-# plus the few attributes set ad-hoc (`responseCode`,
-# `authenticatedUser*`).
+# Keys MUST match the field names in `TracedAttributes` in `_context.py`.
 _LEGACY_TO_SEMCONV: dict[str, str] = {
     "operationUUID": "crawlos.operation.workflow_id",
     "operationType": "crawlos.operation.type",
@@ -39,11 +37,6 @@ _LEGACY_TO_SEMCONV: dict[str, str] = {
     "authenticatedUser": "crawlos.user.name",
     "authenticatedUserRoles": "crawlos.user.roles",
     "authenticatedUserAssumedRole": "crawlos.user.assumed_role",
-    "requestID": "crawlos.request.id",
-    "requestIP": "crawlos.request.ip",
-    "requestURL": "crawlos.request.url",
-    "requestMethod": "crawlos.request.method",
-    "responseCode": "crawlos.response.status_code",
 }
 
 

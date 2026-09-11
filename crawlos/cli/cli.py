@@ -185,7 +185,7 @@ def init(
     config: bool,
 ) -> None:
     try:
-        git_templates = ["crawlos-toolbox", "crawlos-app-starter", "crawlos-cron-starter"]
+        git_templates = ["crawlos-toolbox", "crawlos-app-starter"]
         templates_dir = get_templates_directory()
 
         project_name, template = _resolve_project_name_and_template(

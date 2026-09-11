@@ -30,7 +30,7 @@ def test_crawlos_singleton(
 
     from tests.more_classdefs import CRAWLOSWFEvents, wfFunc
 
-    CRAWLOS.launch()  # Usually framework (fastapi) does this via lifecycle event
+    CRAWLOS.launch()
 
     # Basics
     with SetWorkflowID("wfid"):

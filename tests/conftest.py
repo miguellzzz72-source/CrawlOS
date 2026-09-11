@@ -24,8 +24,6 @@ from urllib.parse import quote
 
 import pytest
 import sqlalchemy as sa
-from fastapi import FastAPI
-from flask import Flask
 from opentelemetry import trace
 from opentelemetry._logs import set_logger_provider
 from opentelemetry.sdk import trace as tracesdk
@@ -329,41 +327,6 @@ def client(config: CRAWLOSConfig, crawlos: CRAWLOS) -> Generator[CRAWLOSClient, 
     client = CRAWLOSClient(system_database_url=config["system_database_url"])
     yield client
     client.destroy()
-
-
-@pytest.fixture()
-def crawlos_fastapi(  # type: ignore
-    config: CRAWLOSConfig, cleanup_test_databases: None, setup_in_memory_otlp_collector
-) -> Generator[Tuple[CRAWLOS, FastAPI], Any, None]:
-    exporter, log_processor, log_exporter = setup_in_memory_otlp_collector
-    config["enable_otlp"] = True
-    CRAWLOS.destroy(destroy_registry=True)
-    app = FastAPI()
-    crawlos = CRAWLOS(fastapi=app, config=config)
-
-    # This is for test convenience.
-    #    Usually fastapi itself does launch, but we are not completing the fastapi lifecycle
-    CRAWLOS.launch()
-
-    yield crawlos, app
-    CRAWLOS.destroy(destroy_registry=True)
-
-
-@pytest.fixture()
-def crawlos_flask(
-    config: CRAWLOSConfig, cleanup_test_databases: None
-) -> Generator[Tuple[CRAWLOS, Flask], Any, None]:
-    CRAWLOS.destroy(destroy_registry=True)
-    app = Flask(__name__)
-
-    crawlos = CRAWLOS(flask=app, config=config)
-
-    # This is for test convenience.
-    #    Usually fastapi itself does launch, but we are not completing the fastapi lifecycle
-    CRAWLOS.launch()
-
-    yield crawlos, app
-    CRAWLOS.destroy(destroy_registry=True)
 
 
 # Type for mypy

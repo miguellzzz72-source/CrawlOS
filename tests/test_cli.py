@@ -3,7 +3,7 @@ from crawlos.cli.cli import _resolve_project_name_and_template
 
 
 def test_resolve_project_name_and_template() -> None:
-    git_templates = ["crawlos-toolbox", "crawlos-app-starter", "crawlos-cron-starter"]
+    git_templates = ["crawlos-toolbox", "crawlos-app-starter"]
     templates_dir = get_templates_directory()
 
     # crawlos init my-app -t crawlos-toolbox

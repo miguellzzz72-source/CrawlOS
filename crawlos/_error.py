@@ -17,7 +17,6 @@ class CRAWLOSException(Exception):
     def __init__(self, message: str, crawlos_error_code: Optional[int] = None):
         self.message = message
         self.crawlos_error_code = crawlos_error_code
-        self.status_code: Optional[int] = None
         super().__init__(self.message)
 
     def __str__(self) -> str:
@@ -40,7 +39,6 @@ class CRAWLOSBaseException(BaseException):
     def __init__(self, message: str, crawlos_error_code: Optional[int] = None):
         self.message = message
         self.crawlos_error_code = crawlos_error_code
-        self.status_code: Optional[int] = None
         super().__init__(self.message)
 
     def __str__(self) -> str:
@@ -68,7 +66,6 @@ class CRAWLOSErrorCode(Enum):
     StreamTimeout = 16
     StreamNondeterminism = 17
     StepTimeout = 18
-    ConflictingRegistrationError = 25
     QueryTimeout = 26
 
 
@@ -206,7 +203,6 @@ class CRAWLOSNotAuthorizedError(CRAWLOSException):
             msg,
             crawlos_error_code=CRAWLOSErrorCode.NotAuthorized.value,
         )
-        self.status_code = 403
 
     def __reduce__(self) -> Any:
         # Tell pickle how to reconstruct this object
@@ -246,16 +242,6 @@ class CRAWLOSStepTimeoutError(CRAWLOSException):
     def __reduce__(self) -> Any:
         # Tell pickle how to reconstruct this object
         return (self.__class__, (self.step_name, self.timeout_seconds))
-
-
-class CRAWLOSConflictingRegistrationError(CRAWLOSException):
-    """Exception raised when conflicting decorators are applied to the same function."""
-
-    def __init__(self, name: str) -> None:
-        super().__init__(
-            f"Operation (Name: {name}) is already registered with a conflicting function type",
-            crawlos_error_code=CRAWLOSErrorCode.ConflictingRegistrationError.value,
-        )
 
 
 class CRAWLOSUnexpectedStepError(CRAWLOSException):

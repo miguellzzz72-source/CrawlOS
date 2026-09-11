@@ -7,6 +7,9 @@
 # First, let's do imports, create a FastAPI app, and initialize CRAWLOS.
 
 import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 import uvicorn
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
@@ -17,12 +20,23 @@ from .schema import crawlos_hello
 
 database_url = os.environ.get("CRAWLOS_DATABASE_URL", "postgresql+psycopg://postgres:crawlos@localhost:5432/${default_db_name}?connect_timeout=5")
 
-app = FastAPI()
+
+# Launch CRAWLOS from a FastAPI lifecycle manager
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    CRAWLOS.launch()
+    try:
+        yield
+    finally:
+        CRAWLOS.destroy()
+
+
+app = FastAPI(lifespan=lifespan)
 crawlos_config: CRAWLOSConfig = {
     "name": "${project_name}",
     "system_database_url": os.environ.get("CRAWLOS_SYSTEM_DATABASE_URL"),
 }
-CRAWLOS(fastapi=app, config=crawlos_config)
+CRAWLOS(config=crawlos_config)
 db = SQLAlchemyDatasource.create(database_url)
 
 # Next, let's write a function that greets visitors.
@@ -80,8 +94,7 @@ def readme() -> HTMLResponse:
     return HTMLResponse(readme)
 
 
-# Finally, we'll launch CRAWLOS then start the FastAPI server.
+# Finally, we'll start the FastAPI server. The lifespan above launches CRAWLOS.
 
 if __name__ == "__main__":
-    CRAWLOS.launch()
     uvicorn.run(app, host="0.0.0.0", port=8000)

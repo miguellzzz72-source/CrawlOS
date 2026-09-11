@@ -7,7 +7,7 @@ they're emitted under the OTel-style `crawlos.*` namespace.
 
 import uuid
 
-from crawlos import CRAWLOS, CRAWLOSConfig
+from crawlos import CRAWLOS, CRAWLOSConfig, CRAWLOSContextSetAuth
 from crawlos._context import SetWorkflowID
 from crawlos._tracer import _LEGACY_TO_SEMCONV, CRAWLOSTracer
 from tests.conftest import TestOtelType
@@ -53,13 +53,15 @@ def test_legacy_attributes_default_emitted_on_span(
         pass
 
     exporter.clear()
-    w()
+    with CRAWLOSContextSetAuth("user1", ["user"]):
+        w()
 
     spans = exporter.get_finished_spans()
     assert spans, "expected at least one span"
     attrs = spans[-1].attributes or {}
     assert "applicationVersion" in attrs
     assert "executorID" in attrs
+    assert attrs["authenticatedUser"] == "user1"
     assert "crawlos.application.version" not in attrs
     assert "crawlos.executor.id" not in attrs
     CRAWLOS.destroy(destroy_registry=True)
@@ -84,7 +86,7 @@ def test_semconv_attributes_emitted_on_span(
 
     exporter.clear()
     wfid = str(uuid.uuid4())
-    with SetWorkflowID(wfid):
+    with SetWorkflowID(wfid), CRAWLOSContextSetAuth("user1", ["user"]):
         w()
 
     spans = exporter.get_finished_spans()
@@ -94,7 +96,9 @@ def test_semconv_attributes_emitted_on_span(
     assert attrs["crawlos.operation.workflow_id"] == wfid
     assert "crawlos.application.version" in attrs
     assert "crawlos.executor.id" in attrs
+    assert attrs["crawlos.user.name"] == "user1"
     # Legacy names must not also appear when semconv is selected.
     assert "applicationVersion" not in attrs
     assert "executorID" not in attrs
+    assert "authenticatedUser" not in attrs
     CRAWLOS.destroy(destroy_registry=True)
