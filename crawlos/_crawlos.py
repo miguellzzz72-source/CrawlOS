@@ -125,7 +125,6 @@ if TYPE_CHECKING:
 
 from typing import ParamSpec
 
-from ._admin_server import AdminServer
 from ._context import (
     CRAWLOSContext,
     EnterCRAWLOSStepCtx,
@@ -283,7 +282,7 @@ class CRAWLOSRegistry:
         if self.crawlos and self.crawlos._launched:
             # Run on a tracked daemon thread (like the pre-launch pollers), not the
             # executor, so destroy() joins it and the consumer doesn't leak between runs.
-            self.crawlos.poller_stop_events.append(evt)
+            self.crawlos.background_thread_stop_events.append(evt)
             poller_thread = threading.Thread(
                 target=func, args=args, kwargs=kwargs, daemon=True
             )
@@ -446,11 +445,8 @@ class CRAWLOS:
         self._registry: CRAWLOSRegistry = _get_or_create_crawlos_registry()
         self._registry.crawlos = self
         self._listening_queues: Optional[List[str]] = None
-        self._admin_server_field: Optional[AdminServer] = None
-        # Stop internal background threads (queue thread, timeout threads, etc.)
+        # Stop background threads (queue thread, pollers like the scheduler and Kafka, etc.)
         self.background_thread_stop_events: List[threading.Event] = []
-        # Stop pollers (event receivers) that can create new workflows (scheduler, Kafka)
-        self.poller_stop_events: List[threading.Event] = []
         self._executor_field: Optional[ThreadPoolExecutor] = None
         self._background_threads: List[threading.Thread] = []
         self._timeout_tasks: set[asyncio.Task[None]] = set()
@@ -534,13 +530,6 @@ class CRAWLOS:
         if self._sys_db_field is None:
             raise CRAWLOSException("System database accessed before CRAWLOS was launched")
         rv: SystemDatabase = self._sys_db_field
-        return rv
-
-    @property
-    def _admin_server(self) -> AdminServer:
-        if self._admin_server_field is None:
-            raise CRAWLOSException("Admin server accessed before CRAWLOS was launched")
-        rv: AdminServer = self._admin_server_field
         return rv
 
     @classmethod
@@ -638,19 +627,6 @@ class CRAWLOS:
                 validate_kafka_consumers(self)
                 configure_kafka_queues(self)
 
-            admin_port = self._config.get("runtimeConfig", {}).get("admin_port")
-            if admin_port is None:
-                admin_port = 3001
-            run_admin_server = self._config.get("runtimeConfig", {}).get(
-                "run_admin_server"
-            )
-            if run_admin_server:
-                try:
-                    crawlos_logger.debug("Starting admin server")
-                    self._admin_server_field = AdminServer(crawlos=self, port=admin_port)
-                except Exception as e:
-                    crawlos_logger.warning(f"Failed to start admin server: {e}")
-
             # Recover local workflows if not using a recovery service
             if not self.conductor_key and not GlobalParams.crawlos_cloud:
                 crawlos_logger.debug("Retrieving local pending workflows for recovery")
@@ -738,7 +714,7 @@ class CRAWLOS:
             # Grab any pollers that were deferred and start them
             crawlos_logger.debug("Starting event receivers")
             for evt, func, args, kwargs in self._registry.pollers:
-                self.poller_stop_events.append(evt)
+                self.background_thread_stop_events.append(evt)
                 poller_thread = threading.Thread(
                     target=func, args=args, kwargs=kwargs, daemon=True
                 )
@@ -754,7 +730,7 @@ class CRAWLOS:
                 or 30.0
             )
             scheduler_evt = threading.Event()
-            self.poller_stop_events.append(scheduler_evt)
+            self.background_thread_stop_events.append(scheduler_evt)
             scheduler_thread = threading.Thread(
                 target=dynamic_scheduler_loop,
                 args=(scheduler_evt, scheduler_polling_interval_sec),
@@ -846,8 +822,6 @@ class CRAWLOS:
 
     def _destroy(self, *, workflow_completion_timeout_sec: int) -> None:
         self._initialized = False
-        for event in self.poller_stop_events:
-            event.set()
         for event in self.background_thread_stop_events:
             event.set()
         if workflow_completion_timeout_sec > 0:
@@ -902,9 +876,6 @@ class CRAWLOS:
                 except RuntimeError as e:
                     crawlos_logger.warning(f"Exception cancelling timeout tasks: {e}")
         self._background_event_loop.stop()
-        if self._admin_server_field is not None:
-            self._admin_server_field.stop()
-            self._admin_server_field = None
         if self._executor_field is not None:
             self._executor_field.shutdown(wait=False, cancel_futures=True)
             self._executor_field = None

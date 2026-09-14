@@ -1108,7 +1108,6 @@ def run_crawlos_test_in_process(
     crawlos_config: CRAWLOSConfig = {
         "name": "test-app",
         "system_database_url": config["system_database_url"],
-        "admin_port": 8001 + i,
     }
     crawlos = CRAWLOS(config=crawlos_config)
     CRAWLOS.launch()
