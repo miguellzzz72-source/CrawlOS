@@ -1646,15 +1646,15 @@ def test_nonserializable_values(crawlos: CRAWLOS) -> None:
 
     @CRAWLOS.step()
     def test_ns_other_step(var2: str) -> str:
-        return invalid_return  #  type: ignore
+        return invalid_return  # type: ignore
 
     @CRAWLOS.step()
     def test_ns_step(var: str) -> str:
-        return invalid_return  #  type: ignore
+        return invalid_return  # type: ignore
 
     @CRAWLOS.workflow()
     def test_ns_wf(var: str) -> str:
-        return invalid_return  #  type: ignore
+        return invalid_return  # type: ignore
 
     @CRAWLOS.step()
     def test_reg_other_step(var2: str) -> str:
@@ -2071,6 +2071,16 @@ def test_app_version(
 
     del os.environ["CRAWLOS__APPVERSION"]
 
+    # An exported but empty CRAWLOS__VMID is an unset one: the executor ID is "local"
+    os.environ["CRAWLOS__VMID"] = ""
+    CRAWLOS.destroy(destroy_registry=True)
+    assert GlobalParams.executor_id == "local"
+    CRAWLOS(config=config)
+    CRAWLOS.launch()
+    assert CRAWLOS.executor_id == "local"
+    created_versions.append(CRAWLOS.application_version)
+    del os.environ["CRAWLOS__VMID"]
+
     # Verify that version and executor ID can be overriden with a config parameter
     version_four = str(uuid.uuid4())
     executor_id = str(uuid.uuid4())
@@ -2244,6 +2254,27 @@ def test_recovery_appversion(config: CRAWLOSConfig) -> None:
 
     # Clean up the environment variable
     del os.environ["CRAWLOS__VMID"]
+
+
+def test_conductor_key_keeps_cloud_executor_id(
+    config: CRAWLOSConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CRAWLOS__VMID", "cloud-vm")
+
+    # Off CRAWLOS Cloud, Conductor assigns its own executor ID
+    CRAWLOS.destroy(destroy_registry=True)
+    CRAWLOS(config=config, conductor_key="test-key", conductor_url="ws://127.0.0.1:1")
+    CRAWLOS.launch()
+    assert CRAWLOS.executor_id != "cloud-vm"
+    uuid.UUID(CRAWLOS.executor_id)
+
+    # On CRAWLOS Cloud the platform names the process, and a key passed in code is not used
+    monkeypatch.setattr(GlobalParams, "crawlos_cloud", True)
+    CRAWLOS.destroy(destroy_registry=True)
+    CRAWLOS(config=config, conductor_key="test-key", conductor_url="ws://127.0.0.1:1")
+    CRAWLOS.launch()
+    assert CRAWLOS.executor_id == "cloud-vm"
+    CRAWLOS.destroy(destroy_registry=True)
 
 
 def test_workflow_timeout(crawlos: CRAWLOS) -> None:

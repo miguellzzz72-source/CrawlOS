@@ -481,7 +481,7 @@ class CRAWLOS:
 
         # Reset global configuration. If reconfigured, it is set at launch.
         GlobalParams.app_version = os.environ.get("CRAWLOS__APPVERSION", "")
-        GlobalParams.executor_id = os.environ.get("CRAWLOS__VMID", "local")
+        GlobalParams.executor_id = os.environ.get("CRAWLOS__VMID") or "local"
         # In CRAWLOS Cloud, instead use the values supplied through environment variables.
         if not os.environ.get("CRAWLOS__CLOUD") == "true":
             if self.enable_patching:
@@ -551,7 +551,7 @@ class CRAWLOS:
                 GlobalParams.app_version = self._registry.compute_app_version(
                     GlobalParams.app_name
                 )
-            if self.conductor_key is not None:
+            if self.conductor_key is not None and not GlobalParams.crawlos_cloud:
                 GlobalParams.executor_id = generate_uuid()
             crawlos_logger.info(f"Executor ID: {GlobalParams.executor_id}")
             crawlos_logger.info(f"Application version: {GlobalParams.app_version}")
