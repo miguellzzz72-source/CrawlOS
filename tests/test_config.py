@@ -82,10 +82,6 @@ def test_load_valid_config_file(mocker):
             start:
                 - "python3 main.py"
         system_database_url: "postgres://user:crawlos@localhost:5432/dbname_crawlos_sys?connect_timeout=10&sslmode=require&sslrootcert=ca.pem"
-        telemetry:
-            OTLPExporter:
-                logsEndpoint: 'fooLogs'
-                tracesEndpoint: 'fooTraces'
     """
     mocker.patch(
         "builtins.open", side_effect=generate_mock_open(mock_filename, mock_config)
@@ -97,9 +93,6 @@ def test_load_valid_config_file(mocker):
         configFile["system_database_url"]
         == f"postgres://user:crawlos@localhost:5432/dbname_crawlos_sys?connect_timeout=10&sslmode=require&sslrootcert=ca.pem"
     )
-
-    assert configFile["telemetry"]["OTLPExporter"]["logsEndpoint"] == ["fooLogs"]
-    assert configFile["telemetry"]["OTLPExporter"]["tracesEndpoint"] == ["fooTraces"]
 
 
 def test_load_config_with_unset_database_url_env_var(mocker):
@@ -114,6 +107,24 @@ def test_load_config_with_unset_database_url_env_var(mocker):
 
     configFile = load_config(mock_filename)
     assert configFile["name"] == "some-app"
+
+
+def test_load_config_substitutes_env_vars(mocker, monkeypatch):
+    monkeypatch.setenv("TEST_DB_PASSWORD", "secret")
+    mock_config = """
+    name: "some-app"
+    system_database_url: postgres://postgres:${TEST_DB_PASSWORD}@localhost:5432/some_app_crawlos_sys
+    """
+
+    mocker.patch(
+        "builtins.open", side_effect=generate_mock_open(mock_filename, mock_config)
+    )
+
+    configFile = load_config(mock_filename)
+    assert (
+        configFile["system_database_url"]
+        == "postgres://postgres:secret@localhost:5432/some_app_crawlos_sys"
+    )
 
 
 def test_load_config_file_open_error(mocker):
@@ -179,9 +190,6 @@ def test_process_config_full():
                 "tracesEndpoint": ["thetracesendpoint"],
             },
         },
-        "env": {
-            "FOO": "BAR",
-        },
     }
 
     configFile = process_config(data=config)
@@ -208,7 +216,6 @@ def test_process_config_full():
     assert configFile["telemetry"]["OTLPExporter"]["tracesEndpoint"] == [
         "thetracesendpoint"
     ]
-    assert configFile["env"]["FOO"] == "BAR"
 
 
 def test_process_config_system_database():
@@ -550,7 +557,6 @@ def test_translate_crawlosconfig_full_input():
     assert translated_config["run_migrations"] == True
     assert "start" not in translated_config["runtimeConfig"]
     assert "setup" not in translated_config["runtimeConfig"]
-    assert "env" not in translated_config
 
 
 def test_translate_crawlosconfig_notification_coalesce_sec():
@@ -635,7 +641,6 @@ def test_translate_crawlosconfig_minimal_input():
     assert translated_config["name"] == "test-app"
     assert translated_config["telemetry"]["logs"]["logLevel"] == "INFO"
     assert "database" not in translated_config
-    assert "env" not in translated_config
 
 
 def test_translate_crawlosconfig_just_sys_db_pool_size():
@@ -646,7 +651,6 @@ def test_translate_crawlosconfig_just_sys_db_pool_size():
     translated_config = translate_crawlos_config_to_config_file(config)
 
     assert translated_config["database"]["sys_db_pool_size"] == 27
-    assert "env" not in translated_config
 
 
 def test_translate_crawlosconfig_sys_db_polling_concurrency():
@@ -680,7 +684,6 @@ def test_translate_crawlosconfig_just_db_engine_kwargs():
 
     assert translated_config["database"]["db_engine_kwargs"] == {"key": "value"}
     assert "sys_db_pool_size" not in translated_config["database"]
-    assert "env" not in translated_config
 
 
 def test_translate_empty_otlp_traces_endpoints():
@@ -731,9 +734,9 @@ def test_translate_rejects_removed_application_database_url(key):
 @pytest.mark.parametrize(
     "value", ['"postgres://user:pw@localhost:5432/shop"', "", None]
 )
-def test_load_config_drops_removed_application_database_url(mocker, key, value):
+def test_load_config_ignores_removed_application_database_url(mocker, key, value):
     """CRAWLOS Cloud rewrites crawlos-config.yaml to add a database URL, so rejecting the key
-    there would fail every cloud deploy, not just stale ones. It is dropped instead."""
+    there would fail every cloud deploy, not just stale ones. It is ignored instead."""
     rendered = "" if value is None else f" {value}"
     mock_config = f"""
     name: "some-app"
@@ -746,34 +749,11 @@ def test_load_config_drops_removed_application_database_url(mocker, key, value):
 
     config = load_config(mock_filename)
 
-    assert key not in config
     assert config["name"] == "some-app"
     assert (
         process_config(data=config)["system_database_url"]
         == "postgres://user:pw@localhost:5432/shop_crawlos_sys"
     )
-
-
-@pytest.mark.parametrize("key", ["database_url", "application_database_url"])
-def test_overwrite_config_ignores_removed_keys(mocker, key):
-    """The cloud path reaches the same drop through load_config, so a rewritten file
-    still resolves to the system database URL the environment supplies."""
-    mock_config = f"""
-    name: "stock-prices"
-    {key}: "postgres://user:pw@localhost:5432/shop"
-    """
-    mocker.patch(
-        "builtins.open", side_effect=generate_mock_open("crawlos-config.yaml", mock_config)
-    )
-    exported_sys_db_url = "postgres://crawlosadmin:pwd@hostname:1234/appdbname_crawlos_sys"
-    os.environ["CRAWLOS_SYSTEM_DATABASE_URL"] = exported_sys_db_url
-    try:
-        config = overwrite_config({"name": "test-app"})
-    finally:
-        del os.environ["CRAWLOS_SYSTEM_DATABASE_URL"]
-
-    assert config["system_database_url"] == exported_sys_db_url
-    assert key not in config
 
 
 @pytest.mark.parametrize("key", ["database_url", "application_database_url"])
@@ -793,28 +773,23 @@ def test_removed_application_database_url_ignored_when_empty(key, value):
 ####################
 
 
-def test_overwrite_config(mocker):
-    # Setup a typical crawlos-config.yaml file
-    mock_config = """
-    name: "stock-prices"
-    language: "python"
-    database:
-        migrate:
-            - alembic upgrade head
-    telemetry:
-        logs:
-            logLevel: INFO
-        OTLPExporter:
-            logsEndpoint: thelogsendpoint
-            tracesEndpoint:  thetracesendpoint
-    runtimeConfig:
-        start:
-            - "a start command"
-    """
+CLOUD_SYS_DB_URL = "postgres://crawlosadmin:pwd@hostname:1234/appdbname_crawlos_sys?connect_timeout=10000&sslmode=require&sslrootcert=cert.pem"
+
+
+@pytest.fixture()
+def cloud_env(mocker, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The variables CRAWLOS Cloud exports; the config file must never be read.
+    monkeypatch.setenv("CRAWLOS_APP_NAME", "stock-prices")
+    monkeypatch.setenv("CRAWLOS_SYSTEM_DATABASE_URL", CLOUD_SYS_DB_URL)
+    monkeypatch.setenv("CRAWLOS__OTLP_TRACES_ENDPOINT", "thetracesendpoint")
+    monkeypatch.setenv("CRAWLOS__OTLP_LOGS_ENDPOINT", "thelogsendpoint")
     mocker.patch(
-        "builtins.open", side_effect=generate_mock_open("crawlos-config.yaml", mock_config)
+        "crawlos._crawlos_config.load_config",
+        side_effect=AssertionError("overwrite_config must not read crawlos-config.yaml"),
     )
 
+
+def test_overwrite_config(cloud_env: None) -> None:
     provided_config: ConfigFile = {
         "name": "test-app",
         "database": {},
@@ -827,17 +802,12 @@ def test_overwrite_config(mocker):
                 "logLevel": "DEBUG",
             },
         },
-        "env": {
-            "FOO": "BAR",
-        },
     }
-    exported_sys_db_url = "postgres://crawlosadmin:pwd@hostname:1234/appdbname_crawlos_sys?connect_timeout=10000&sslmode=require&sslrootcert=cert.pem"
-    os.environ["CRAWLOS_SYSTEM_DATABASE_URL"] = exported_sys_db_url
 
     config = overwrite_config(provided_config)
 
     assert config["name"] == "stock-prices"
-    assert config["system_database_url"] == exported_sys_db_url
+    assert config["system_database_url"] == CLOUD_SYS_DB_URL
     assert "sys_db_pool_size" not in config["database"]
     assert config["telemetry"]["logs"]["logLevel"] == "DEBUG"
     assert config["telemetry"]["OTLPExporter"]["tracesEndpoint"] == [
@@ -849,226 +819,105 @@ def test_overwrite_config(mocker):
         "thelogsendpoint",
     ]
     assert config["telemetry"]["disable_otlp"] == False
-    assert "env" not in config
-
-    del os.environ["CRAWLOS_SYSTEM_DATABASE_URL"]
 
 
-def test_overwrite_config_minimal(mocker):
-    mock_config = """
-    name: "stock-prices"
-    language: "python"
-    database:
-        migrate:
-            - alembic upgrade head
-    telemetry:
-        OTLPExporter:
-            logsEndpoint: thelogsendpoint
-            tracesEndpoint:  thetracesendpoint
-    runtimeConfig:
-        start:
-            - "a start command"
-        setup:
-            - "echo 'hello'"
-    """
-    mocker.patch(
-        "builtins.open", side_effect=generate_mock_open("crawlos-config.yaml", mock_config)
-    )
-
+def test_overwrite_config_minimal(cloud_env: None) -> None:
     provided_config: ConfigFile = {
         "name": "test-app",
         "crawlos_system_schema": "foobar",
     }
 
-    exported_sys_db_url = "postgres://crawlosadmin:pwd@hostname:1234/appdbname_crawlos_sys?connect_timeout=10000&sslmode=require&sslrootcert=cert.pem"
-    os.environ["CRAWLOS_SYSTEM_DATABASE_URL"] = exported_sys_db_url
-
     config = overwrite_config(provided_config)
 
     assert config["name"] == "stock-prices"
-    assert config["system_database_url"] == exported_sys_db_url
+    assert config["system_database_url"] == CLOUD_SYS_DB_URL
     assert config["crawlos_system_schema"] == "crawlos"
     assert config["telemetry"]["OTLPExporter"]["tracesEndpoint"] == [
         "thetracesendpoint"
     ]
     assert config["telemetry"]["OTLPExporter"]["logsEndpoint"] == ["thelogsendpoint"]
     assert "runtimeConfig" not in config
-    assert "env" not in config
-
-    del os.environ["CRAWLOS_SYSTEM_DATABASE_URL"]
 
 
-def test_overwrite_config_has_telemetry(mocker):
-    mock_config = """
-    name: "stock-prices"
-    language: "python"
-    database:
-        migrate:
-            - alembic upgrade head
-    telemetry:
-        OTLPExporter:
-            logsEndpoint: thelogsendpoint
-            tracesEndpoint:  thetracesendpoint
-    runtimeConfig:
-        start:
-            - "a start command"
-        setup:
-            - "echo 'hello'"
-    """
-    mocker.patch(
-        "builtins.open", side_effect=generate_mock_open("crawlos-config.yaml", mock_config)
-    )
-
+def test_overwrite_config_has_telemetry(cloud_env: None) -> None:
     provided_config: ConfigFile = {
         "name": "test-app",
         "telemetry": {"logs": {"logLevel": "DEBUG"}},
     }
 
-    exported_sys_db_url = "postgres://crawlosadmin:pwd@hostname:1234/appdbname_crawlos_sys?connect_timeout=10000&sslmode=require&sslrootcert=cert.pem"
-    os.environ["CRAWLOS_SYSTEM_DATABASE_URL"] = exported_sys_db_url
-
     config = overwrite_config(provided_config)
 
     assert config["name"] == "stock-prices"
-    assert config["system_database_url"] == exported_sys_db_url
     assert config["telemetry"]["OTLPExporter"]["tracesEndpoint"] == [
         "thetracesendpoint"
     ]
     assert config["telemetry"]["OTLPExporter"]["logsEndpoint"] == ["thelogsendpoint"]
     assert config["telemetry"]["logs"]["logLevel"] == "DEBUG"
-    assert "runtimeConfig" not in config
-    assert "env" not in config
-
-    del os.environ["CRAWLOS_SYSTEM_DATABASE_URL"]
 
 
 # Not expected in practice, but exercise the code path
-def test_overwrite_config_no_telemetry_in_file(mocker):
-    mock_config = """
-    name: "stock-prices"
-    language: "python"
-    """
-    mocker.patch(
-        "builtins.open", side_effect=generate_mock_open("crawlos-config.yaml", mock_config)
+def test_overwrite_config_no_otlp_env(
+    cloud_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CRAWLOS__OTLP_TRACES_ENDPOINT")
+    monkeypatch.delenv("CRAWLOS__OTLP_LOGS_ENDPOINT")
+
+    # Telemetry from provided_config is preserved, with no endpoints added
+    config = overwrite_config(
+        {"name": "test-app", "telemetry": {"logs": {"logLevel": "DEBUG"}}}
     )
-
-    provided_config: ConfigFile = {
-        "name": "test-app",
-        "telemetry": {"logs": {"logLevel": "DEBUG"}},
-    }
-
-    exported_sys_db_url = "postgres://crawlosadmin:pwd@hostname:1234/appdbname_crawlos_sys?connect_timeout=10000&sslmode=require&sslrootcert=cert.pem"
-    os.environ["CRAWLOS_SYSTEM_DATABASE_URL"] = exported_sys_db_url
-
-    config = overwrite_config(provided_config)
-    # Test that telemetry from provided_config is preserved
-    assert config["system_database_url"] == exported_sys_db_url
     assert config["telemetry"]["logs"]["logLevel"] == "DEBUG"
     assert config["telemetry"]["OTLPExporter"] == {
         "tracesEndpoint": [],
         "logsEndpoint": [],
     }
 
-    del os.environ["CRAWLOS_SYSTEM_DATABASE_URL"]
-
-
-# Not expected in practice, but exercise the code path
-def test_overwrite_config_no_otlp_in_file(mocker):
-    mock_config = """
-    name: "stock-prices"
-    language: "python"
-    telemetry:
-        logs:
-            logLevel: INFO
-    """
-    mocker.patch(
-        "builtins.open", side_effect=generate_mock_open("crawlos-config.yaml", mock_config)
+    config = overwrite_config(
+        {
+            "name": "test-app",
+            "telemetry": {
+                "OTLPExporter": {
+                    "tracesEndpoint": ["original-trace"],
+                    "logsEndpoint": ["original-log"],
+                }
+            },
+        }
     )
-
-    provided_config: ConfigFile = {
-        "name": "test-app",
-        "telemetry": {
-            "OTLPExporter": {
-                "tracesEndpoint": ["original-trace"],
-                "logsEndpoint": ["original-log"],
-            }
-        },
-    }
-
-    exported_sys_db_url = "postgres://crawlosadmin:pwd@hostname:1234/appdbname_crawlos_sys?connect_timeout=10000&sslmode=require&sslrootcert=cert.pem"
-    os.environ["CRAWLOS_SYSTEM_DATABASE_URL"] = exported_sys_db_url
-
-    config = overwrite_config(provided_config)
-    assert config["system_database_url"] == exported_sys_db_url
-    # Test that OTLPExporter from provided_config is preserved
     assert config["telemetry"]["OTLPExporter"]["tracesEndpoint"] == ["original-trace"]
     assert config["telemetry"]["OTLPExporter"]["logsEndpoint"] == ["original-log"]
-    assert "logs" not in config["telemetry"]
-
-    del os.environ["CRAWLOS_SYSTEM_DATABASE_URL"]
 
 
-def test_overwrite_config_with_provided_system_database_url(mocker):
-    mock_config = """
-    name: "stock-prices"
-    language: "python"
-    database:
-        migrate:
-            - alembic upgrade head
-    telemetry:
-        OTLPExporter:
-            logsEndpoint: thelogsendpoint
-            tracesEndpoint:  thetracesendpoint
-    runtimeConfig:
-        start:
-            - "a start command"
-        setup:
-            - "echo 'hello'"
-    """
-    mocker.patch(
-        "builtins.open", side_effect=generate_mock_open("crawlos-config.yaml", mock_config)
-    )
-
+def test_overwrite_config_with_provided_system_database_url(cloud_env: None) -> None:
     provided_config: ConfigFile = {
         "name": "test-app",
         "system_database_url": "ignored",
     }
 
-    exported_sys_db_url = "postgres://crawlosadmin:pwd@hostname:1234/appdbname_crawlos_sys?connect_timeout=10000&sslmode=require&sslrootcert=cert.pem"
-    os.environ["CRAWLOS_SYSTEM_DATABASE_URL"] = exported_sys_db_url
-
     config = overwrite_config(provided_config)
 
     assert config["name"] == "stock-prices"
-    assert config["system_database_url"] == exported_sys_db_url
-    assert config["telemetry"]["OTLPExporter"]["tracesEndpoint"] == [
-        "thetracesendpoint"
-    ]
-    assert config["telemetry"]["OTLPExporter"]["logsEndpoint"] == ["thelogsendpoint"]
-    assert "runtimeConfig" not in config
-    assert "env" not in config
-
-    del os.environ["CRAWLOS_SYSTEM_DATABASE_URL"]
+    assert config["system_database_url"] == CLOUD_SYS_DB_URL
 
 
-def test_overwrite_config_missing_crawlos_system_database_url(mocker):
-    mock_config = """
-    name: "stock-prices"
-    """
-
-    mocker.patch(
-        "builtins.open", side_effect=generate_mock_open("crawlos-config.yaml", mock_config)
-    )
-
-    provided_config: ConfigFile = {
-        "name": "test-app",
-    }
+def test_overwrite_config_missing_crawlos_system_database_url(
+    cloud_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CRAWLOS_SYSTEM_DATABASE_URL")
     with pytest.raises(CRAWLOSInitializationError) as exc_info:
-        overwrite_config(provided_config)
+        overwrite_config({"name": "test-app"})
     assert (
         "CRAWLOS_SYSTEM_DATABASE_URL environment variable is not set. This is required to connect to the database."
         in str(exc_info.value)
     )
+
+
+def test_overwrite_config_missing_crawlos_app_name(
+    cloud_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CRAWLOS_APP_NAME")
+    with pytest.raises(CRAWLOSInitializationError) as exc_info:
+        overwrite_config({"name": "test-app"})
+    assert "CRAWLOS_APP_NAME environment variable is not set" in str(exc_info.value)
 
 
 ####################

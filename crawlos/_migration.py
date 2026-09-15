@@ -163,10 +163,7 @@ def get_sqlite_migration_versions(engine: sa.Engine) -> tuple[int, int]:
 
 
 def ensure_crawlos_schema(engine: sa.Engine, schema: str) -> None:
-    """
-    True if using CRAWLOS migrations (CRAWLOS schema and migrations table already exist or were created)
-    False if using Alembic migrations (CRAWLOS schema exists, but crawlos_migrations table doesn't)
-    """
+    """Create the CRAWLOS schema and its crawlos_migrations table if they don't exist."""
     quoted_schema = quote_identifier(schema)
     with engine.begin() as conn:
         # Check if crawlos schema exists

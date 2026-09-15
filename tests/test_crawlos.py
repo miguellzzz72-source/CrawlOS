@@ -2270,6 +2270,11 @@ def test_conductor_key_keeps_cloud_executor_id(
 
     # On CRAWLOS Cloud the platform names the process, and a key passed in code is not used
     monkeypatch.setattr(GlobalParams, "crawlos_cloud", True)
+    # CRAWLOS Cloud always provides these; cloud mode takes the name and system database from them
+    monkeypatch.setenv("CRAWLOS_APP_NAME", config["name"])
+    sys_db_url = config["system_database_url"]
+    assert sys_db_url is not None
+    monkeypatch.setenv("CRAWLOS_SYSTEM_DATABASE_URL", sys_db_url)
     CRAWLOS.destroy(destroy_registry=True)
     CRAWLOS(config=config, conductor_key="test-key", conductor_url="ws://127.0.0.1:1")
     CRAWLOS.launch()

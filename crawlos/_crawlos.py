@@ -23,7 +23,6 @@ from typing import (
     Generator,
     Generic,
     List,
-    Literal,
     Optional,
     Protocol,
     Sequence,
@@ -166,12 +165,6 @@ P = ParamSpec("P")  # A generic type for workflow parameters
 R = TypeVar("R", covariant=True)  # A generic type for workflow return values
 
 T = TypeVar("T")
-
-IsolationLevel = Literal[
-    "SERIALIZABLE",
-    "REPEATABLE READ",
-    "READ COMMITTED",
-]
 
 _crawlos_global_instance: Optional[CRAWLOS] = None
 _crawlos_global_registry: Optional[CRAWLOSRegistry] = None
@@ -483,7 +476,7 @@ class CRAWLOS:
         GlobalParams.app_version = os.environ.get("CRAWLOS__APPVERSION", "")
         GlobalParams.executor_id = os.environ.get("CRAWLOS__VMID") or "local"
         # In CRAWLOS Cloud, instead use the values supplied through environment variables.
-        if not os.environ.get("CRAWLOS__CLOUD") == "true":
+        if not GlobalParams.crawlos_cloud:
             if self.enable_patching:
                 GlobalParams.app_version = "PATCHING_ENABLED"
             if (
@@ -498,7 +491,7 @@ class CRAWLOS:
 
         # Translate user provided config to an internal format
         unvalidated_config = translate_crawlos_config_to_config_file(config)
-        if os.environ.get("CRAWLOS__CLOUD") == "true":
+        if GlobalParams.crawlos_cloud:
             unvalidated_config = overwrite_config(unvalidated_config)
 
         if unvalidated_config is not None:
@@ -741,7 +734,7 @@ class CRAWLOS:
 
             crawlos_logger.info("CRAWLOS launched!")
 
-            if self.conductor_key is None and os.environ.get("CRAWLOS__CLOUD") != "true":
+            if self.conductor_key is None and not GlobalParams.crawlos_cloud:
                 # Hint the user to open the URL to register and set up Conductor
                 app_name = self._config["name"]
                 conductor_registration_url = (
@@ -891,10 +884,6 @@ class CRAWLOS:
         if self._sys_db_field is not None:
             self._sys_db_field.destroy()
             self._sys_db_field = None
-
-    @classmethod
-    def register_instance(cls, inst: object) -> None:
-        return _get_or_create_crawlos_registry().register_instance(inst)
 
     @classmethod
     def register_queue(
@@ -1219,7 +1208,6 @@ class CRAWLOS:
         cls,
         config: dict[str, Any],
         topics: list[str],
-        in_order: bool = False,
         *,
         ordering: Optional[KafkaOrdering] = None,
         batch_size: int = 250,
@@ -1230,7 +1218,6 @@ class CRAWLOS:
         Args:
             config: confluent-kafka consumer configuration.
             topics: Topics (or ^-prefixed regexes) to subscribe to.
-            in_order: Deprecated alias for ordering="topic".
             ordering: "none" (default) processes messages in parallel;
                 "partition" processes them serially per topic partition
                 (Kafka's delivery-order guarantee) and in parallel across
@@ -1253,7 +1240,6 @@ class CRAWLOS:
                 _get_or_create_crawlos_registry(),
                 config,
                 topics,
-                in_order,
                 ordering=ordering,
                 batch_size=batch_size,
                 queue_name=queue_name,
@@ -3828,4 +3814,4 @@ class CRAWLOSConfiguredInstance:
 
     def __init__(self, config_name: str) -> None:
         self.config_name = config_name
-        CRAWLOS.register_instance(self)
+        _get_or_create_crawlos_registry().register_instance(self)

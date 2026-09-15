@@ -8,7 +8,6 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from crawlos._datasource import AsyncSQLAlchemyDatasource, SQLAlchemyDatasource
 
-from ._logger import crawlos_logger
 from ._utils import quote_identifier
 
 
