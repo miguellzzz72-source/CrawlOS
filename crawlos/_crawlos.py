@@ -471,6 +471,9 @@ class CRAWLOS:
                 raise CRAWLOSException(
                     f"conductor_executor_metadata must be JSON-serializable: {e}"
                 )
+        self._conductor_metadata_only_mode = (
+            config.get("conductor_metadata_only_mode") == True
+        )
 
         # Reset global configuration. If reconfigured, it is set at launch.
         GlobalParams.app_version = os.environ.get("CRAWLOS__APPVERSION", "")
