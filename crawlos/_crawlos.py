@@ -1869,6 +1869,7 @@ class CRAWLOS:
                         "error": None,
                         "serialization": serialization,
                         "started_at_epoch_ms": start_time,
+                        "child_workflow_id": None,
                     },
                 )
                 return done, pending
