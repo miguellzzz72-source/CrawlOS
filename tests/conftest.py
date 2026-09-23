@@ -35,7 +35,13 @@ from opentelemetry.sdk._logs.export import (
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-from crawlos import CRAWLOS, CRAWLOSClient, CRAWLOSConfig, run_crawlos_database_migrations
+from crawlos import (
+    CRAWLOS,
+    CRAWLOSClient,
+    CRAWLOSConfig,
+    _workflow_commands,
+    run_crawlos_database_migrations,
+)
 from crawlos._core import execute_dequeued_workflow
 from crawlos._schemas.system_database import SystemSchema
 from crawlos._sys_db import SystemDatabase
@@ -182,6 +188,16 @@ def reset_global_params() -> None:
     GlobalParams.app_version = os.environ.get("CRAWLOS__APPVERSION", "")
     GlobalParams.executor_id = os.environ.get("CRAWLOS__VMID") or "local"
     GlobalParams.app_name = None
+
+
+@pytest.fixture(autouse=True, scope="session")
+def fast_timeout_sweep() -> Generator[None, Any, None]:
+    """Sweep for timed-out workflows every 100ms: the product's 1s poll would
+    dominate every test that waits for a timeout."""
+    original = _workflow_commands._SWEEP_POLLING_INTERVAL_SEC
+    _workflow_commands._SWEEP_POLLING_INTERVAL_SEC = 0.1
+    yield
+    _workflow_commands._SWEEP_POLLING_INTERVAL_SEC = original
 
 
 @pytest.fixture(autouse=True)
