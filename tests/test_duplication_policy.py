@@ -27,7 +27,7 @@ from crawlos._error import (
     CRAWLOSErrorCode,
     CRAWLOSException,
     CRAWLOSQueueDeduplicatedError,
-    CRAWLOSWorkflowConflictIDError,
+    CRAWLOSStepNondeterminismError,
     CRAWLOSWorkflowIDInUseError,
     is_workflow_id_in_use_error,
 )
@@ -930,7 +930,7 @@ def test_init_child_workflow_is_atomic(crawlos: CRAWLOS) -> None:
         child_status["workflow_uuid"] = workflow_id
         crawlos._sys_db.init_child_workflow(
             child_status,
-            owner_xid=str(uuid.uuid4()),
+            creator_xid=str(uuid.uuid4()),
             parent_workflow_id=parent_id,
             parent_function_id=1,
             function_name=child_status["name"],
@@ -941,7 +941,7 @@ def test_init_child_workflow_is_atomic(crawlos: CRAWLOS) -> None:
     init_child(child_id)
     # A different child at the same step conflicts, and its status row rolls back with the step.
     other_id = f"reuse-atomic-other-{uuid.uuid4()}"
-    with pytest.raises(CRAWLOSWorkflowConflictIDError):
+    with pytest.raises(CRAWLOSStepNondeterminismError):
         init_child(other_id)
     assert CRAWLOS.get_workflow_status(other_id) is None
 

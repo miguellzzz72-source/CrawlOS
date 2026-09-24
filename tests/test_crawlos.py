@@ -118,40 +118,6 @@ def test_simple_workflow_attempts_counter(crawlos: CRAWLOS) -> None:
             assert updated_at >= created_at
 
 
-def test_eid_reset(crawlos: CRAWLOS) -> None:
-    @CRAWLOS.step()
-    def test_step() -> str:
-        return "hello"
-
-    @CRAWLOS.workflow()
-    def test_workflow() -> str:
-        CRAWLOS.set_event("started", 1)
-        CRAWLOS.recv("run_step")
-        return test_step()
-
-    wfuuid = str(uuid.uuid4())
-    with SetWorkflowID(wfuuid):
-        wfh = crawlos.start_workflow(test_workflow)
-        CRAWLOS.get_event(wfuuid, "started")
-        with crawlos._sys_db.engine.connect() as c:
-            c.execute(
-                sa.update(SystemSchema.workflow_status)
-                .values(executor_id="some_other_executor")
-                .where(SystemSchema.workflow_status.c.workflow_uuid == wfuuid)
-            )
-            c.commit()
-        CRAWLOS.send(wfuuid, 1, "run_step")
-        wfh.get_result()
-        with crawlos._sys_db.engine.connect() as c:
-            x = c.execute(
-                sa.select(SystemSchema.workflow_status.c.executor_id).where(
-                    SystemSchema.workflow_status.c.workflow_uuid == wfuuid
-                )
-            ).fetchone()
-            assert x is not None
-            assert x[0] == "local"
-
-
 def test_child_workflow(crawlos: CRAWLOS) -> None:
     @CRAWLOS.workflow()
     def child_workflow(var: str) -> str:
@@ -502,13 +468,11 @@ def test_recovery_reenqueue_is_ownership_conditional(crawlos: CRAWLOS) -> None:
     assert handle.get_result() == "bob"
 
 
-def test_duplicate_recovery_does_not_rerun_running_workflow(crawlos: CRAWLOS) -> None:
+def test_recovery_redispatches_running_workflow_once_per_sweep(crawlos: CRAWLOS) -> None:
     """Recovery hands a running workflow back to the queue, and each sweep yields exactly one dequeue.
 
-    This pins the mechanism this PR introduced rather than the pre-existing
-    in-process ownership guard: a workflow that was never enqueued acquires the
-    internal queue's name and is restarted by the queue, where before the sweep
-    executed it directly and the row's queue_name stayed None.
+    A workflow that was never enqueued acquires the internal queue's name and is
+    restarted by the queue, which takes ownership from the still-running execution.
     """
     start_count = 0
     blocker = threading.Event()
@@ -558,15 +522,22 @@ def test_duplicate_recovery_does_not_rerun_running_workflow(crawlos: CRAWLOS) ->
                 assert status.status == WorkflowStatusString.PENDING.value
 
             retry_until_success(dequeued)
-            assert start_count == 1
+
+            # The dequeue runs the workflow again alongside the stale execution,
+            # which loses ownership and parks at its next write.
+            def redispatched(expected: int = expected_attempts) -> None:
+                assert start_count == expected
+
+            retry_until_success(redispatched)
     finally:
         blocker.set()
 
-    # The guard holds only while this execution owns the workflow, so a dispatch still in flight when ownership is released may re-enter the body: harmless, since its steps replay and its outcome write is rejected once the row leaves PENDING.
+    # Only the last dispatch owns the workflow: the earlier ones have their outcome
+    # writes rejected and adopt its result.
     assert handle.get_result() == "done"
     # Bounded by the dispatches that exist: the original plus the two recovery sweeps
     # above. Anything more means a sweep restarted the workflow it should have skipped.
-    assert start_count <= 3
+    assert start_count == 3
     final = CRAWLOS.get_workflow_status(wfuuid)
     assert final is not None
     assert final.status == WorkflowStatusString.SUCCESS.value

@@ -18,7 +18,7 @@ from crawlos import (
     SetWorkflowID,
     WorkflowStatusString,
 )
-from crawlos._error import CRAWLOSQueryTimeoutError, CRAWLOSWorkflowConflictIDError
+from crawlos._error import CRAWLOSQueryTimeoutError, CRAWLOSStepNondeterminismError
 from crawlos._schemas.system_database import SystemSchema
 from crawlos._serialization import DefaultSerializer
 from crawlos._sys_db import OperationResultInternal, SystemDatabase
@@ -1711,7 +1711,7 @@ def test_step_conflict_over_child_workflow_row(crawlos: CRAWLOS) -> None:
         "started_at_epoch_ms": int(time.time() * 1000),
         "child_workflow_id": None,
     }
-    with pytest.raises(CRAWLOSWorkflowConflictIDError):
+    with pytest.raises(CRAWLOSStepNondeterminismError):
         # Explicit far-future completion time so it can't equal the child row's same-millisecond completed_at.
         crawlos._sys_db.record_operation_result(
             result, completed_at_epoch_ms=int(time.time() * 1000) + 3_600_000
@@ -1742,7 +1742,7 @@ def test_step_conflict_over_row_without_completion(crawlos: CRAWLOS) -> None:
         "started_at_epoch_ms": int(time.time() * 1000),
         "child_workflow_id": None,
     }
-    with pytest.raises(CRAWLOSWorkflowConflictIDError):
+    with pytest.raises(CRAWLOSStepNondeterminismError):
         crawlos._sys_db.record_operation_result(result)
 
 
