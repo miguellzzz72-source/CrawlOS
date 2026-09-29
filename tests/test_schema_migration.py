@@ -11,11 +11,16 @@ import sqlalchemy as sa
 from sqlalchemy.exc import DBAPIError, IntegrityError, OperationalError
 
 # Public API
-from crawlos import CRAWLOS, CRAWLOSConfig, run_crawlos_database_migrations
+from crawlos import CRAWLOS, CRAWLOSConfig, SQLAlchemyDatasource, run_crawlos_database_migrations
 
 # Private API because this is a unit test
+from crawlos._datasource_migration import (
+    DATASOURCE_MIGRATIONS_TABLE,
+    get_sqlite_datasource_migrations,
+)
 from crawlos._error import CRAWLOSInitializationError
 from crawlos._migration import get_crawlos_migrations, should_migrate, sqlite_migrations
+from crawlos._schemas.datasource_database import datasource_outputs_table
 from crawlos._schemas.system_database import SystemSchema
 from crawlos._serialization import DefaultSerializer
 from crawlos._sys_db import SystemDatabase
@@ -270,7 +275,29 @@ def test_reset_truncate(
 
     CRAWLOS.destroy()
     crawlos = CRAWLOS(config=config)
+    # A datasource sharing the system schema
+    sys_db_url = config.get("system_database_url")
+    assert sys_db_url is not None
+    ds = SQLAlchemyDatasource.create(sys_db_url)
+    with ds.engine.begin() as c:
+        c.execute(
+            datasource_outputs_table("crawlos")
+            .insert()
+            .values(workflow_id="wf", step_id=1, created_at=1)
+        )
+    ds.engine.dispose()
     CRAWLOS.reset_system_database(truncate=True)
+
+    # The datasource's checkpoints go but its version stays, so verify-only creation works
+    ds = SQLAlchemyDatasource.create(sys_db_url, run_migrations=False)
+    with ds.engine.connect() as c:
+        assert (
+            c.execute(
+                sa.select(sa.func.count()).select_from(datasource_outputs_table("crawlos"))
+            ).scalar_one()
+            == 0
+        )
+    ds.engine.dispose()
 
     # Unlike a reset, the database itself survives
     with db_engine.connect() as c:
@@ -542,6 +569,8 @@ def test_enqueue_workflow_function_application_name(
 
 def test_sqlite_systemdb_migration() -> None:
     """Test SQLite system database migration."""
+    # A launched instance left in the registry would refuse the datasources below.
+    CRAWLOS.destroy(destroy_registry=True)
     # Create a temporary SQLite database file
     with tempfile.NamedTemporaryFile(suffix=".sqlite", delete=False) as temp_db:
         temp_db_path = temp_db.name
@@ -616,6 +645,14 @@ def test_sqlite_systemdb_migration() -> None:
                 assert columns["application_name"] == 0, table
 
         # Test truncating the system database: the rows go, the schema stays
+        ds = SQLAlchemyDatasource.create(sqlite_url)
+        with ds.engine.begin() as connection:
+            connection.execute(
+                datasource_outputs_table(None)
+                .insert()
+                .values(workflow_id="wf", step_id=1, created_at=1)
+            )
+        ds.engine.dispose()
         with sys_db.engine.begin() as connection:
             connection.execute(
                 SystemSchema.application_versions.insert().values(
@@ -639,13 +676,27 @@ def test_sqlite_systemdb_migration() -> None:
             assert connection.execute(
                 sa.text("SELECT version FROM crawlos_migrations")
             ).scalar() == len(sqlite_migrations)
+            # A datasource sharing the file loses its checkpoints but keeps its version
+            assert (
+                connection.execute(
+                    sa.select(sa.func.count()).select_from(
+                        datasource_outputs_table(None)
+                    )
+                ).scalar_one()
+                == 0
+            )
+            assert connection.execute(
+                sa.text(f"SELECT version FROM {DATASOURCE_MIGRATIONS_TABLE}")
+            ).scalar() == len(get_sqlite_datasource_migrations())
+        ds = SQLAlchemyDatasource.create(sqlite_url, run_migrations=False)
+        ds.engine.dispose()
 
         # Clean up
         sys_db.destroy()
 
     # Test resetting the system database
     assert os.path.exists(temp_db_path)
-    CRAWLOS.destroy()
+    CRAWLOS.destroy(destroy_registry=True)
     CRAWLOS(config={"name": "sqlite_test", "system_database_url": sqlite_url})
     CRAWLOS.reset_system_database()
     assert not os.path.exists(temp_db_path)

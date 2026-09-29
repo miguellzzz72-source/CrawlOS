@@ -131,8 +131,23 @@ def config_logger(config: "ConfigFile") -> None:
 
     # Attach CRAWLOS-specific attributes to all log entries.
     global _crawlos_log_transformer
+    if _crawlos_log_transformer is not None:
+        crawlos_logger.removeFilter(_crawlos_log_transformer)
     _crawlos_log_transformer = CRAWLOSLogTransformer(config)
     crawlos_logger.addFilter(_crawlos_log_transformer)
+
+
+def teardown_logger() -> None:
+    """Detach the OTLP handler and log transformer that config_logger added."""
+    global _otlp_handler, _crawlos_log_transformer
+    if _otlp_handler is not None:
+        crawlos_logger.removeHandler(_otlp_handler)
+        _otlp_handler.flush()
+        _otlp_handler.close()
+        _otlp_handler = None
+    if _crawlos_log_transformer is not None:
+        crawlos_logger.removeFilter(_crawlos_log_transformer)
+        _crawlos_log_transformer = None
 
 
 def add_otlp_to_all_loggers() -> None:
