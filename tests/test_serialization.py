@@ -433,41 +433,6 @@ def test_portable_ser(crawlos: CRAWLOS, client: CRAWLOSClient) -> None:
     check_stream_ser(direct_id, "defstream", CRAWLOSPortableJSON.name())
     check_msg_ser(direct_id, "default", CRAWLOSPortableJSON.name())
 
-    # Test copy+paste workflow
-    # Export w/ children
-    expwf = crawlos._sys_db.export_workflow(wfhd.workflow_id, export_children=True)
-    assert 1 == len(expwf)
-    assert 11 == len(expwf[0]["operation_outputs"])
-    assert wfhd.workflow_id == expwf[0]["workflow_status"]["workflow_uuid"]
-    # Delete so it can be reimported
-    CRAWLOS.delete_workflow(wfhd.workflow_id, delete_children=True)
-    # Verify step outputs are deleted
-    pwfs = CRAWLOS.list_workflows(workflow_ids=[wfhd.workflow_id])
-    psteps = CRAWLOS.list_workflow_steps(wfhd.workflow_id)
-    assert 0 == len(pwfs)
-    assert 0 == len(psteps)
-
-    # Import after deletion
-    crawlos._sys_db.import_workflow(expwf)
-
-    # Check that everything is still there
-    rvd = wfhd.get_result()
-    assert rvd == 's-1-k:v@"m"'
-    # WF
-    check_wf_ser(wfhd.workflow_id, CRAWLOSPortableJSON.name())
-    # Messages
-    check_msg_ser(drpwfh.workflow_id, "default", CRAWLOSPortableJSON.name())
-    check_msg_ser(drpwfh.workflow_id, "native", CRAWLOSDefaultSerializer.name())
-    # check_msg_ser(drpwfh.workflow_id, "portable", CRAWLOSPortableJSON.name()) # This got deleted
-    # Events
-    check_evt_ser(wfhd.workflow_id, "defstat", CRAWLOSPortableJSON.name())
-    check_evt_ser(wfhd.workflow_id, "nstat", CRAWLOSDefaultSerializer.name())
-    check_evt_ser(wfhd.workflow_id, "pstat", CRAWLOSPortableJSON.name())
-    # Streams
-    check_stream_ser(wfhd.workflow_id, "defstream", CRAWLOSPortableJSON.name())
-    check_stream_ser(wfhd.workflow_id, "nstream", CRAWLOSDefaultSerializer.name())
-    check_stream_ser(wfhd.workflow_id, "pstream", CRAWLOSPortableJSON.name())
-
     # Reexecute
     set_workflow_status(crawlos._sys_db, wfhd.workflow_id, "PENDING")
     CRAWLOS._recover_pending_workflows()

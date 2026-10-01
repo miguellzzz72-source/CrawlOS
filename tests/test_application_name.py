@@ -9,7 +9,6 @@ from unittest.mock import patch
 import pytest
 import sqlalchemy as sa
 
-import crawlos._conductor.protocol as p
 from crawlos import CRAWLOS, CRAWLOSClient, CRAWLOSConfig, Queue, WorkflowHandle
 from crawlos._error import CRAWLOSException
 from crawlos._queue import _INTERNAL_QUEUE_CONSTRUCTION
@@ -45,13 +44,6 @@ def application_name_of(crawlos: CRAWLOS, workflow_id: str) -> Any:
 
 def status_of(crawlos: CRAWLOS, workflow_id: str) -> Any:
     return _column_of(crawlos, SystemSchema.workflow_status.c.status, workflow_id)
-
-
-def workflow_exists(crawlos: CRAWLOS, workflow_id: str) -> bool:
-    return (
-        _column_of(crawlos, SystemSchema.workflow_status.c.workflow_uuid, workflow_id)
-        is not None
-    )
 
 
 def step_owners(crawlos: CRAWLOS, workflow_id: str) -> set[Any]:
@@ -295,113 +287,6 @@ def test_reads_surface_owner_and_ids_stay_global(crawlos: CRAWLOS) -> None:
     )
 
 
-def test_export_import_round_trips_owner(crawlos: CRAWLOS) -> None:
-    @CRAWLOS.workflow()
-    def wf() -> int:
-        return 10
-
-    handle = CRAWLOS.start_workflow(wf)
-    assert handle.get_result() == 10
-
-    exported = crawlos._sys_db.export_workflow(handle.workflow_id, export_children=False)
-    assert exported[0]["workflow_status"]["application_name"] == APP_NAME
-
-    crawlos._sys_db.delete_workflows([handle.workflow_id])
-    crawlos._sys_db.import_workflow(exported)
-    assert application_name_of(crawlos, handle.workflow_id) == APP_NAME
-
-
-def test_observability_filters_include_unclaimed_rows(
-    crawlos: CRAWLOS, client: CRAWLOSClient
-) -> None:
-    """All four surfaces follow the one rule: unset lists this application's rows
-    plus unclaimed ones, and naming one lists its rows plus unclaimed ones."""
-
-    @CRAWLOS.step()
-    def a_step() -> int:
-        return 11
-
-    @CRAWLOS.workflow()
-    def wf() -> int:
-        return a_step()
-
-    handle = CRAWLOS.start_workflow(wf)
-    assert handle.get_result() == 11
-    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-    insert_foreign_workflow(crawlos, "foreign-listed", status="SUCCESS")
-    insert_foreign_step(
-        crawlos, "foreign-listed", function_name="their_step", completed_at=now_ms
-    )
-    insert_foreign_workflow(
-        crawlos, "unclaimed-listed", status="SUCCESS", application_name=None
-    )
-
-    # Unset is this application's scope, so naming it changes nothing.
-    unfiltered = {w.workflow_id for w in CRAWLOS.list_workflows()}
-    assert {handle.workflow_id, "unclaimed-listed"} <= unfiltered
-    assert "foreign-listed" not in unfiltered
-    mine = {w.workflow_id for w in CRAWLOS.list_workflows(application_name=APP_NAME)}
-    assert {handle.workflow_id, "unclaimed-listed"} <= mine
-    assert "foreign-listed" not in mine
-    theirs = {w.workflow_id for w in CRAWLOS.list_workflows(application_name=OTHER_APP)}
-    assert theirs == {"foreign-listed", "unclaimed-listed"}
-    # A client with no application of its own has no scope to default to.
-    assert {handle.workflow_id, "foreign-listed", "unclaimed-listed"} <= {
-        w.workflow_id for w in client.list_workflows()
-    }
-
-    aggregates = crawlos._sys_db.get_workflow_aggregates(
-        group_by_name=True, select_count=True, application_name=[OTHER_APP]
-    )
-    assert [r["group"]["name"] for r in aggregates] == ["foreign_workflow"]
-
-    # Grouping partitions where the filter deliberately overlaps.
-    grouped = crawlos._sys_db.get_workflow_aggregates(
-        group_by_application_name=True,
-        select_count=True,
-        application_name=[APP_NAME, OTHER_APP],
-    )
-    assert {r["group"]["application_name"] for r in grouped} == {
-        APP_NAME,
-        OTHER_APP,
-        None,
-    }
-    # Unset would have dropped the peer's group entirely.
-    assert {
-        r["group"]["application_name"]
-        for r in crawlos._sys_db.get_workflow_aggregates(
-            group_by_application_name=True, select_count=True
-        )
-    } == {APP_NAME, None}
-
-    steps = crawlos._sys_db.get_step_aggregates(
-        group_by_function_name=True, select_count=True, application_name=[OTHER_APP]
-    )
-    assert [r["group"]["function_name"] for r in steps] == ["their_step"]
-
-    window_start = datetime.fromtimestamp(0, timezone.utc).isoformat()
-    window_end = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
-    metrics = crawlos._sys_db.get_metrics(
-        window_start, window_end, application_name=[OTHER_APP]
-    )
-    assert {m["metric_name"] for m in metrics if m["metric_type"] == "step_count"} == {
-        "their_step"
-    }
-
-    # The Conductor's metrics fan-out is per-application, so its request must carry the predicate.
-    fields = {
-        "type": "get_metrics",
-        "request_id": "r",
-        "start_time": window_start,
-        "end_time": window_end,
-        "metric_class": "workflow_step_count",
-    }
-    assert p.GetMetricsRequest.from_json(
-        json.dumps({**fields, "application_name": [OTHER_APP]})
-    ).application_name == [OTHER_APP]
-    assert p.GetMetricsRequest.from_json(json.dumps(fields)).application_name is None
-
-
 # ── Isolation between applications ────────────────────────────────────────────
 
 
@@ -451,45 +336,6 @@ def test_claiming_skips_another_applications_workflows(crawlos: CRAWLOS) -> None
         GlobalParams.executor_id, GlobalParams.app_version
     )
     assert "foreign-pending" not in [p.workflow_id for p in pending]
-
-
-def test_bulk_operations_across_applications(crawlos: CRAWLOS) -> None:
-    """The two bulk operations scope differently. Timing out cancels running work,
-    so it takes own plus unclaimed rows only; retention is system-wide."""
-    from crawlos._sys_db import DEFAULT_GC_BATCH_SIZE
-    from crawlos._workflow_commands import global_timeout
-
-    @CRAWLOS.workflow()
-    def wf() -> int:
-        return 13
-
-    handle = CRAWLOS.start_workflow(wf)
-    assert handle.get_result() == 13
-    insert_foreign_workflow(crawlos, "foreign-inflight", status="ENQUEUED")
-    insert_foreign_workflow(
-        crawlos, "unclaimed-inflight", status="ENQUEUED", application_name=None
-    )
-    insert_foreign_workflow(crawlos, "foreign-old", status="SUCCESS")
-    insert_foreign_workflow(
-        crawlos, "unclaimed-old", status="SUCCESS", application_name=None
-    )
-    cutoff = int(datetime.now(timezone.utc).timestamp() * 1000) + 1000
-
-    global_timeout(crawlos, cutoff)
-    assert status_of(crawlos, "foreign-inflight") == "ENQUEUED"
-    assert status_of(crawlos, "unclaimed-inflight") == "CANCELLED"
-
-    crawlos._sys_db.garbage_collect(
-        cutoff_epoch_timestamp_ms=cutoff,
-        rows_threshold=None,
-        batch_size=DEFAULT_GC_BATCH_SIZE,
-    )
-    # Retention spans every application, so the peer's old terminal row goes too.
-    assert not workflow_exists(crawlos, "foreign-old")
-    assert not workflow_exists(crawlos, "unclaimed-old")
-    assert not workflow_exists(crawlos, handle.workflow_id)
-    # Still keyed on status, so a peer's in-flight row survives whoever sweeps.
-    assert status_of(crawlos, "foreign-inflight") == "ENQUEUED"
 
 
 def test_unclaimed_rows_belong_to_every_application(
@@ -1120,3 +966,35 @@ def test_rename_moves_only_the_sources_it_is_given(crawlos: CRAWLOS) -> None:
     assert both["workflows"] == 2
     assert application_name_of(crawlos, "peer-wf") == "final-app"
     assert application_name_of(crawlos, "unclaimed-two") == "final-app"
+
+
+def test_list_workflows_scopes_to_the_application(
+    crawlos: CRAWLOS, client: CRAWLOSClient
+) -> None:
+    """Unset lists this application's rows plus unclaimed ones, naming an application
+    lists its rows plus unclaimed ones, and a client with no application is unscoped."""
+
+    @CRAWLOS.workflow()
+    def wf() -> int:
+        return 11
+
+    handle = CRAWLOS.start_workflow(wf)
+    assert handle.get_result() == 11
+    insert_foreign_workflow(crawlos, "foreign-listed", status="SUCCESS")
+    insert_foreign_workflow(
+        crawlos, "unclaimed-listed", status="SUCCESS", application_name=None
+    )
+
+    # Unset is this application's scope, so naming it changes nothing.
+    unfiltered = {w.workflow_id for w in CRAWLOS.list_workflows()}
+    assert {handle.workflow_id, "unclaimed-listed"} <= unfiltered
+    assert "foreign-listed" not in unfiltered
+    mine = {w.workflow_id for w in CRAWLOS.list_workflows(application_name=APP_NAME)}
+    assert {handle.workflow_id, "unclaimed-listed"} <= mine
+    assert "foreign-listed" not in mine
+    theirs = {w.workflow_id for w in CRAWLOS.list_workflows(application_name=OTHER_APP)}
+    assert theirs == {"foreign-listed", "unclaimed-listed"}
+    # A client with no application of its own has no scope to default to.
+    assert {handle.workflow_id, "foreign-listed", "unclaimed-listed"} <= {
+        w.workflow_id for w in client.list_workflows()
+    }

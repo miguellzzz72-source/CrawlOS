@@ -7,12 +7,7 @@ from crawlos._datasource import AsyncSQLAlchemyDatasource, SQLAlchemyDatasource
 from crawlos._error import CRAWLOSException, CRAWLOSNonExistentWorkflowError
 from crawlos._utils import generate_uuid
 
-from ._sys_db import (
-    DEFAULT_GC_BATCH_SIZE,
-    SystemDatabase,
-    WorkflowStatus,
-    workflow_is_active,
-)
+from ._sys_db import SystemDatabase, WorkflowStatus, workflow_is_active
 
 if TYPE_CHECKING:
     from ._crawlos import CRAWLOS
@@ -86,43 +81,6 @@ def delete_workflow(
         for wfid in workflow_ids:
             all_ids.extend(crawlos._sys_db.get_workflow_children(wfid))
     crawlos._sys_db.delete_workflows(all_ids)
-
-
-def garbage_collect(
-    crawlos: "CRAWLOS",
-    cutoff_epoch_timestamp_ms: Optional[int],
-    rows_threshold: Optional[int],
-    *,
-    batch_size: int = DEFAULT_GC_BATCH_SIZE,
-) -> None:
-    """Enforce retention across the entire system database."""
-    if cutoff_epoch_timestamp_ms is None and rows_threshold is None:
-        return
-    with crawlos._sys_db.retention_lock() as acquired:
-        if not acquired:
-            crawlos.logger.warning(
-                "Skipping retention: another round is already running against this "
-                "system database."
-            )
-            return
-        cutoff = crawlos._sys_db.garbage_collect(
-            cutoff_epoch_timestamp_ms=cutoff_epoch_timestamp_ms,
-            rows_threshold=rows_threshold,
-            batch_size=batch_size,
-        )
-        if cutoff is None:
-            return
-        # Strictly after the status sweep: the payload sweep only takes orphans, so
-        # this round's are only visible to it once that sweep has committed.
-        crawlos._sys_db.garbage_collect_payloads(cutoff, batch_size=batch_size)
-
-
-def global_timeout(crawlos: "CRAWLOS", cutoff_epoch_timestamp_ms: int) -> None:
-    # IDs only, so a bulk timeout does not deserialize every row's inputs and outputs.
-    for workflow_id in crawlos._sys_db.list_timed_out_workflow_ids(
-        cutoff_epoch_timestamp_ms
-    ):
-        crawlos.cancel_workflow(workflow_id)
 
 
 # Most workflows one sweep transaction cancels; a full batch sweeps again at once.
