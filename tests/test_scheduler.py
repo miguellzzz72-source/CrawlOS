@@ -9,13 +9,14 @@ from typing import Any
 import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import OperationalError
 
 from crawlos import CRAWLOS, CRAWLOSClient, CRAWLOSConfig, CRAWLOSConfiguredInstance
 from crawlos._error import CRAWLOSException
 from crawlos._serialization import CRAWLOSPortableJSONSerializer
 from crawlos._utils import INTERNAL_QUEUE_NAME
 
-from .conftest import retry_until_success
+from .conftest import reexecute_workflow_by_id, retry_until_success
 
 
 def daily_cron_far_from_now() -> str:
@@ -2022,3 +2023,113 @@ def test_schedule_survives_sysdb_downtime(crawlos: CRAWLOS, skip_with_sqlite: No
         assert late_counter >= 1
 
     retry_until_success(check_late_schedule_fired)
+
+
+def test_schedule_failure_replays_recorded_error(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.workflow()
+    def target_workflow(scheduled_at: datetime, ctx: Any) -> None:
+        pass
+
+    @CRAWLOS.workflow()
+    def setup_workflow() -> str:
+        try:
+            CRAWLOS.create_schedule(
+                schedule_name="nightly",
+                workflow_fn=target_workflow,
+                schedule="0 0 * * *",
+            )
+        except CRAWLOSException:
+            return "already-configured"
+        return "newly-configured"
+
+    CRAWLOS.create_schedule(
+        schedule_name="nightly", workflow_fn=target_workflow, schedule="0 0 * * *"
+    )
+    handle = CRAWLOS.start_workflow(setup_workflow)
+    assert handle.get_result() == "already-configured"
+    steps = CRAWLOS.list_workflow_steps(handle.workflow_id)
+    assert [s["function_name"] for s in steps] == ["CRAWLOS.createSchedule"]
+    assert isinstance(steps[0]["error"], CRAWLOSException)
+    assert steps[0]["output"] is None
+
+    # With the schedule gone, a replay re-raises the recorded error instead of re-creating it.
+    CRAWLOS.delete_schedule("nightly")
+    replayed = reexecute_workflow_by_id(crawlos, handle.workflow_id)
+    assert replayed.get_result() == "already-configured"
+    assert CRAWLOS.get_schedule("nightly") is None
+
+
+def test_schedule_transient_error_is_retried_not_recorded(
+    crawlos: CRAWLOS, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    @CRAWLOS.workflow()
+    def target_workflow(scheduled_at: datetime, ctx: Any) -> None:
+        pass
+
+    @CRAWLOS.workflow()
+    def setup_workflow() -> str:
+        try:
+            CRAWLOS.create_schedule(
+                schedule_name="nightly",
+                workflow_fn=target_workflow,
+                schedule="0 0 * * *",
+            )
+        except Exception:
+            return "failed"
+        return "created"
+
+    original_create = crawlos._sys_db.create_schedule
+    calls = {"count": 0}
+
+    def flaky_create(*args: Any, **kwargs: Any) -> None:
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise OperationalError(
+                "INSERT", {}, Exception("connection lost"), connection_invalidated=True
+            )
+        original_create(*args, **kwargs)
+
+    monkeypatch.setattr(crawlos._sys_db, "create_schedule", flaky_create)
+    handle = CRAWLOS.start_workflow(setup_workflow)
+    assert handle.get_result() == "created"
+    assert calls["count"] == 2
+    steps = CRAWLOS.list_workflow_steps(handle.workflow_id)
+    assert [s["function_name"] for s in steps] == ["CRAWLOS.createSchedule"]
+    assert steps[0]["error"] is None
+    assert CRAWLOS.get_schedule("nightly") is not None
+
+
+def test_schedule_non_retriable_database_error_is_recorded(
+    crawlos: CRAWLOS, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    @CRAWLOS.workflow()
+    def target_workflow(scheduled_at: datetime, ctx: Any) -> None:
+        pass
+
+    @CRAWLOS.workflow()
+    def setup_workflow() -> str:
+        try:
+            CRAWLOS.create_schedule(
+                schedule_name="nightly",
+                workflow_fn=target_workflow,
+                schedule="0 0 * * *",
+            )
+        except OperationalError:
+            return "failed"
+        return "created"
+
+    original_create = crawlos._sys_db.create_schedule
+
+    def failing_create(*args: Any, **kwargs: Any) -> None:
+        raise OperationalError("INSERT", {}, Exception("disk full"))
+
+    monkeypatch.setattr(crawlos._sys_db, "create_schedule", failing_create)
+    handle = CRAWLOS.start_workflow(setup_workflow)
+    assert handle.get_result() == "failed"
+    steps = CRAWLOS.list_workflow_steps(handle.workflow_id)
+    assert isinstance(steps[0]["error"], OperationalError)
+
+    # Once retries give up, the error is the operation's answer: a replay re-raises it rather than re-running.
+    monkeypatch.setattr(crawlos._sys_db, "create_schedule", original_create)
+    assert reexecute_workflow_by_id(crawlos, handle.workflow_id).get_result() == "failed"
+    assert CRAWLOS.get_schedule("nightly") is None

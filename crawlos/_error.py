@@ -94,50 +94,74 @@ class CRAWLOSConflictingWorkflowError(CRAWLOSException):
     """Exception raised different workflows started with the same workflow ID."""
 
     def __init__(self, workflow_id: str, message: Optional[str] = None):
+        self.workflow_id = workflow_id
+        self.detail = message
         super().__init__(
             f"Conflicting workflow invocation with the same ID ({workflow_id}): {message}",
             crawlos_error_code=CRAWLOSErrorCode.ConflictingWorkflowError.value,
         )
+
+    def __reduce__(self) -> Any:
+        return (self.__class__, (self.workflow_id, self.detail))
 
 
 class CRAWLOSRecoveryError(CRAWLOSException):
     """Exception raised when a workflow recovery fails."""
 
     def __init__(self, workflow_id: str, message: Optional[str] = None):
+        self.workflow_id = workflow_id
+        self.detail = message
         super().__init__(
             f"Recovery error for workflow ID {workflow_id}: {message}",
             crawlos_error_code=CRAWLOSErrorCode.RecoveryError.value,
         )
+
+    def __reduce__(self) -> Any:
+        return (self.__class__, (self.workflow_id, self.detail))
 
 
 class CRAWLOSInitializationError(CRAWLOSException):
     """Exception raised when CRAWLOS initialization did not complete."""
 
     def __init__(self, message: str):
+        self.detail = message
         super().__init__(
             f"Error initializing CRAWLOS: {message}",
             CRAWLOSErrorCode.InitializationError.value,
         )
+
+    def __reduce__(self) -> Any:
+        return (self.__class__, (self.detail,))
 
 
 class CRAWLOSWorkflowFunctionNotFoundError(CRAWLOSException):
     """Exception raised when the database refers to a workflow function that is not registered in the codebase."""
 
     def __init__(self, workflow_id: str, message: Optional[str] = None):
+        self.workflow_id = workflow_id
+        self.detail = message
         super().__init__(
             f"Could not execute workflow {workflow_id}: {message}",
             crawlos_error_code=CRAWLOSErrorCode.WorkflowFunctionNotFound.value,
         )
+
+    def __reduce__(self) -> Any:
+        return (self.__class__, (self.workflow_id, self.detail))
 
 
 class CRAWLOSNonExistentWorkflowError(CRAWLOSException):
     """Exception raised when a workflow database record does not exist for a given ID."""
 
     def __init__(self, destination: str, destination_id: str):
+        self.destination = destination
+        self.destination_id = destination_id
         super().__init__(
             f"Non-existent {destination} workflow ID: {destination_id}",
             crawlos_error_code=CRAWLOSErrorCode.NonExistentWorkflowError.value,
         )
+
+    def __reduce__(self) -> Any:
+        return (self.__class__, (self.destination, self.destination_id))
 
 
 class CRAWLOSStreamTimeoutError(CRAWLOSException):
@@ -187,6 +211,8 @@ class MaxRecoveryAttemptsExceededError(CRAWLOSException):
     """Exception raised when a workflow exceeds its max recovery attempts."""
 
     def __init__(self, wf_id: str, max_retries: Optional[int] = None):
+        self.workflow_id = wf_id
+        self.max_retries = max_retries
         limit = "its maximum" + (
             f" of {max_retries}" if max_retries is not None else " number of"
         )
@@ -194,6 +220,9 @@ class MaxRecoveryAttemptsExceededError(CRAWLOSException):
             f"Workflow {wf_id} has exceeded {limit} execution or recovery attempts. Further attempts to execute or recover it will fail. See documentation for details: https://docs.crawlos.dev/python/reference/decorators",
             crawlos_error_code=CRAWLOSErrorCode.MaxRecoveryAttemptsExceeded.value,
         )
+
+    def __reduce__(self) -> Any:
+        return (self.__class__, (self.workflow_id, self.max_retries))
 
 
 class CRAWLOSNotAuthorizedError(CRAWLOSException):

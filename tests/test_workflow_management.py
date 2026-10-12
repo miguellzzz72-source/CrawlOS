@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 import sqlalchemy as sa
+from sqlalchemy.exc import OperationalError
 
 from crawlos import CRAWLOS, CRAWLOSClient, SetWorkflowID, WorkflowHandle
 from crawlos._error import (
@@ -20,7 +21,7 @@ from crawlos._serialization import (
     serialize_value_as,
 )
 from crawlos._utils import INTERNAL_QUEUE_NAME, GlobalParams
-from tests.conftest import queue_entries_are_cleaned_up
+from tests.conftest import queue_entries_are_cleaned_up, reexecute_workflow_by_id
 
 
 def test_cancel_resume(crawlos: CRAWLOS) -> None:
@@ -713,6 +714,66 @@ def test_fork_nonexistent_workflow(crawlos: CRAWLOS, client: CRAWLOSClient) -> N
         CRAWLOS.fork_workflow(missing_id, 1)
     with pytest.raises(CRAWLOSNonExistentWorkflowError):
         client.fork_workflow(missing_id, 1)
+
+
+def test_fork_nonexistent_workflow_replays_recorded_error(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.workflow()
+    def simple_workflow(x: int) -> int:
+        return x
+
+    missing_id = str(uuid.uuid4())
+
+    @CRAWLOS.workflow()
+    def forker() -> str:
+        try:
+            CRAWLOS.fork_workflow(missing_id, 1)
+        except CRAWLOSNonExistentWorkflowError:
+            return "missing"
+        return "forked"
+
+    handle = CRAWLOS.start_workflow(forker)
+    assert handle.get_result() == "missing"
+    steps = CRAWLOS.list_workflow_steps(handle.workflow_id)
+    assert isinstance(steps[0]["error"], CRAWLOSNonExistentWorkflowError)
+
+    # Once the target exists, a replay still takes the recorded branch and forks nothing.
+    with SetWorkflowID(missing_id):
+        assert simple_workflow(1) == 1
+    assert reexecute_workflow_by_id(crawlos, handle.workflow_id).get_result() == "missing"
+    assert CRAWLOS.list_workflows(forked_from=missing_id) == []
+
+
+def test_workflow_command_transient_error_is_retried_not_recorded(
+    crawlos: CRAWLOS, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target_id = str(uuid.uuid4())
+    original_children = crawlos._sys_db._get_direct_children
+    calls = {"count": 0}
+
+    def flaky_children(ids: list[str]) -> list[str]:
+        if ids == [target_id]:
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise OperationalError(
+                    "SELECT",
+                    {},
+                    Exception("connection lost"),
+                    connection_invalidated=True,
+                )
+        return original_children(ids)
+
+    monkeypatch.setattr(crawlos._sys_db, "_get_direct_children", flaky_children)
+
+    @CRAWLOS.workflow()
+    def canceller() -> None:
+        CRAWLOS.cancel_workflow(target_id, cancel_children=True)
+
+    handle = CRAWLOS.start_workflow(canceller)
+    handle.get_result()
+    assert calls["count"] == 2
+    steps = CRAWLOS.list_workflow_steps(handle.workflow_id)
+    assert [s["function_name"] for s in steps] == ["CRAWLOS.cancelWorkflow"]
+    assert steps[0]["error"] is None
 
 
 def test_bulk_delete(crawlos: CRAWLOS) -> None:

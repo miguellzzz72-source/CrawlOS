@@ -33,12 +33,21 @@ from crawlos import _enterprise as enterprise_module
 # Private API because this is a test
 from crawlos._client import CRAWLOSClient
 from crawlos._context import assert_current_crawlos_context, get_local_crawlos_context
-from crawlos._error import CRAWLOSAwaitedWorkflowCancelledError, CRAWLOSException
+from crawlos._error import (
+    CRAWLOSAwaitedWorkflowCancelledError,
+    CRAWLOSException,
+    CRAWLOSNonExistentWorkflowError,
+)
 from crawlos._schemas.system_database import SystemSchema
 from crawlos._sys_db import _crawlos_null_topic
 from crawlos._utils import INTERNAL_QUEUE_NAME, GlobalParams
 from crawlos._workflow_commands import WORKFLOW_TIMEOUT_THREAD_NAME
-from tests.conftest import retry_until_success, set_workflow_status, using_sqlite
+from tests.conftest import (
+    reexecute_workflow_by_id,
+    retry_until_success,
+    set_workflow_status,
+    using_sqlite,
+)
 
 
 def test_simple_workflow(crawlos: CRAWLOS) -> None:
@@ -1397,6 +1406,39 @@ def test_send_bulk_duplicate_key_within_batch(crawlos: CRAWLOS) -> None:
     assert key in str(exc_info.value)
     # Nothing was sent: the recv times out and returns None.
     assert handle.get_result() == "None"
+
+
+def test_send_missing_destination_replays_recorded_error(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.workflow()
+    def destination() -> None:
+        pass
+
+    dest_id = str(uuid.uuid4())
+
+    @CRAWLOS.workflow()
+    def sender() -> str:
+        try:
+            CRAWLOS.send(dest_id, "hello")
+        except CRAWLOSNonExistentWorkflowError:
+            return "missing"
+        return "sent"
+
+    handle = CRAWLOS.start_workflow(sender)
+    assert handle.get_result() == "missing"
+    steps = CRAWLOS.list_workflow_steps(handle.workflow_id)
+    assert isinstance(steps[0]["error"], CRAWLOSNonExistentWorkflowError)
+
+    # Once the destination exists, a replay still takes the recorded branch and delivers nothing.
+    with SetWorkflowID(dest_id):
+        destination()
+    assert reexecute_workflow_by_id(crawlos, handle.workflow_id).get_result() == "missing"
+    with crawlos._sys_db.engine.begin() as c:
+        rows = c.execute(
+            sa.select(SystemSchema.notifications.c.message_uuid).where(
+                SystemSchema.notifications.c.destination_uuid == dest_id
+            )
+        ).all()
+    assert rows == []
 
 
 def test_send_bulk_empty(crawlos: CRAWLOS) -> None:
