@@ -44,7 +44,8 @@ from crawlos._utils import generate_uuid
 if TYPE_CHECKING:
     from crawlos._crawlos import WorkflowHandle, WorkflowHandleAsync
 
-from crawlos._croniter import croniter  # type: ignore
+from croniter import croniter
+
 from crawlos._crawlos_config import is_valid_database_url
 from crawlos._error import (
     CRAWLOSException,
