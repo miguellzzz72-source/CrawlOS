@@ -1,4 +1,6 @@
 # mypy: disable-error-code="no-redef"
+import logging
+
 import pytest
 
 from crawlos import CRAWLOS, CRAWLOSConfig
@@ -8,8 +10,9 @@ from crawlos._error import CRAWLOSUnexpectedStepError
 def test_patch(
     crawlos: CRAWLOS, config: CRAWLOSConfig, skip_with_sqlite_imprecise_time: None
 ) -> None:
+    # Patching needs no flag: a fixed application_version is enough for every
+    # deployment to recover and dequeue each other's workflows.
     CRAWLOS.destroy(destroy_registry=True)
-    config["enable_patching"] = True
     test_version = "test_version"
     config["application_version"] = test_version
     CRAWLOS(config=config)
@@ -227,11 +230,19 @@ def test_patch(
 
 @pytest.mark.asyncio
 async def test_patch_async(
-    crawlos: CRAWLOS, config: CRAWLOSConfig, skip_with_sqlite_imprecise_time: None
+    crawlos: CRAWLOS,
+    config: CRAWLOSConfig,
+    skip_with_sqlite_imprecise_time: None,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # The deprecated flag still pins the application version, and says it is deprecated.
     CRAWLOS.destroy(destroy_registry=True)
     config["enable_patching"] = True
+    caplog.set_level(logging.WARNING, "crawlos")
+    monkeypatch.setattr(logging.getLogger("crawlos"), "propagate", True)
     CRAWLOS(config=config)
+    assert "enable_patching is deprecated" in caplog.text
 
     @CRAWLOS.step()
     async def step_one() -> int:
