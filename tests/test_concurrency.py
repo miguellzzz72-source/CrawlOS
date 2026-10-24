@@ -655,7 +655,9 @@ async def test_gather_many_set_event(crawlos: CRAWLOS) -> None:
 
 
 @pytest.mark.asyncio
-async def test_high_async_concurrency(crawlos: CRAWLOS, config: CRAWLOSConfig) -> None:
+async def test_high_async_concurrency(
+    crawlos: CRAWLOS, config: CRAWLOSConfig, skip_with_sharding: None
+) -> None:
     config["max_executor_threads"] = 32
     CRAWLOS.destroy(destroy_registry=True)
     CRAWLOS(config=config)

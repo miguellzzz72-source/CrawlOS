@@ -100,9 +100,19 @@ def _validate_consumer_queue(crawlos: "CRAWLOS", func_name: str, queue_name: str
         )
 
 
+def _validate_consumer_database(crawlos: "CRAWLOS", func_name: str) -> None:
+    """Raise if the system database is sharded, which Kafka consumers do not support."""
+    if crawlos._sys_db.sharded:
+        raise CRAWLOSInitializationError(
+            f"Error: Kafka consumer {func_name} cannot be registered: Kafka consumers "
+            "are not supported on a sharded system database."
+        )
+
+
 def validate_kafka_consumers(crawlos: "CRAWLOS") -> None:
-    """Validate the custom queue of every consumer registered before launch."""
+    """Validate the system database and custom queue of every consumer registered before launch."""
     for reg in crawlos._registry.kafka_registrations:
+        _validate_consumer_database(crawlos, reg.func_name)
         if reg.queue_name is not None:
             _validate_consumer_queue(crawlos, reg.func_name, reg.queue_name)
 
@@ -366,12 +376,10 @@ def kafka_consumer(
     def decorator(func: _KafkaConsumerWorkflow) -> _KafkaConsumerWorkflow:
         func_name = get_crawlos_func_name(func)
         # Validate before registering anything below, so a rejected consumer leaves no trace; a consumer declared pre-launch is validated at launch instead, once its queue is resolvable.
-        if (
-            queue_name is not None
-            and crawlosreg.crawlos is not None
-            and crawlosreg.crawlos._launched
-        ):
-            _validate_consumer_queue(crawlosreg.crawlos, func_name, queue_name)
+        if crawlosreg.crawlos is not None and crawlosreg.crawlos._launched:
+            _validate_consumer_database(crawlosreg.crawlos, func_name)
+            if queue_name is not None:
+                _validate_consumer_queue(crawlosreg.crawlos, func_name, queue_name)
         cfg = dict(config)  # copy: never mutate the caller's dict
 
         if "auto.offset.reset" not in cfg:

@@ -21,7 +21,11 @@ from crawlos._error import CRAWLOSException, CRAWLOSQueueDeduplicatedError
 from crawlos._queue import Queue
 from crawlos._registrations import get_crawlos_func_name
 from crawlos._utils import INTERNAL_QUEUE_NAME, GlobalParams
-from tests.conftest import set_workflow_status
+from tests.conftest import set_workflow_status, using_sharding
+
+pytestmark = pytest.mark.skipif(
+    using_sharding(), reason="Debouncing is not supported on a sharded system database"
+)
 
 
 def test_debouncer(crawlos: CRAWLOS) -> None:

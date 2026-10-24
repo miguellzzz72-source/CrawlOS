@@ -629,7 +629,7 @@ def test_client_send_serialization(crawlos: CRAWLOS, client: CRAWLOSClient) -> N
     check_msg_ser(dest_portable, "portable", CRAWLOSPortableJSON.name())
 
 
-def test_directinsert_workflows(crawlos: CRAWLOS) -> None:
+def test_directinsert_workflows(crawlos: CRAWLOS, skip_with_sharding: None) -> None:
     dburl = crawlos._config["system_database_url"]
     assert dburl is not None
     schema = "crawlos." if dburl.startswith("postgres") else ""
@@ -711,7 +711,7 @@ def test_directinsert_workflows(crawlos: CRAWLOS) -> None:
     assert res == 's-1-k:v@"M"'
 
 
-def test_directinsert_invalid_json(crawlos: CRAWLOS) -> None:
+def test_directinsert_invalid_json(crawlos: CRAWLOS, skip_with_sharding: None) -> None:
     """Inserting unparseable JSON into the inputs column should cause an ERROR, not infinite retry."""
     dburl = crawlos._config["system_database_url"]
     assert dburl is not None
@@ -763,7 +763,7 @@ def test_directinsert_invalid_json(crawlos: CRAWLOS) -> None:
     assert "JSONDecodeError" in exc_info.value.name
 
 
-def test_directinsert_wrong_args(crawlos: CRAWLOS) -> None:
+def test_directinsert_wrong_args(crawlos: CRAWLOS, skip_with_sharding: None) -> None:
     """Inserting valid JSON with wrong argument structure should cause an ERROR."""
     dburl = crawlos._config["system_database_url"]
     assert dburl is not None
@@ -853,7 +853,7 @@ def test_directinsert_wrong_args(crawlos: CRAWLOS) -> None:
     assert "TypeError" in exc_info.value.name
 
 
-def test_directinsert_bogus_notification(crawlos: CRAWLOS) -> None:
+def test_directinsert_bogus_notification(crawlos: CRAWLOS, skip_with_sharding: None) -> None:
     """A bogus notification message (unparseable JSON) should cause the receiving
     workflow to fail with ERROR, not hang or retry forever."""
     dburl = crawlos._config["system_database_url"]
@@ -970,7 +970,9 @@ def test_directinsert_bogus_notification(crawlos: CRAWLOS) -> None:
     assert result == {"unexpected": "structure"}
 
 
-def test_directinsert_with_pydantic_validation(crawlos: CRAWLOS) -> None:
+def test_directinsert_with_pydantic_validation(
+    crawlos: CRAWLOS, skip_with_sharding: None
+) -> None:
     """Pydantic validation catches type mismatches before workflow execution."""
     dburl = crawlos._config["system_database_url"]
     assert dburl is not None
@@ -1197,7 +1199,7 @@ def test_pydantic_validator_concurrent_first_calls(
     assert validate((1, "a", "b"), {}) == ((1, "a", "b"), {})
 
 
-def test_directinsert_datetime_validation(crawlos: CRAWLOS) -> None:
+def test_directinsert_datetime_validation(crawlos: CRAWLOS, skip_with_sharding: None) -> None:
     """JSON has no native date type — pydantic should coerce ISO strings to datetime,
     and reject values that aren't valid date strings."""
     dburl = crawlos._config["system_database_url"]

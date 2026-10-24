@@ -13,10 +13,14 @@ def run_crawlos_database_migrations(
     *,
     schema: str = "crawlos",
     application_role: Optional[str] = None,
+    sharding: bool = False,
 ) -> None:
     try:
         CRAWLOS.migrate(
-            system_database_url, schema=schema, application_role=application_role
+            system_database_url,
+            schema=schema,
+            application_role=application_role,
+            sharding=sharding,
         )
     except Exception as e:
         click.echo(f"CRAWLOS migrations failed: {e}")

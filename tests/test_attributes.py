@@ -550,7 +550,7 @@ async def test_update_workflow_attributes_client_async(
     assert handle.get_status().attributes == {"source": "updated_async", "count": 1}
 
 
-def test_attributes_debouncer(crawlos: CRAWLOS) -> None:
+def test_attributes_debouncer(crawlos: CRAWLOS, skip_with_sharding: None) -> None:
     @CRAWLOS.workflow()
     def debounced_workflow(x: int) -> int:
         return x
