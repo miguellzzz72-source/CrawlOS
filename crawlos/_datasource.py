@@ -29,7 +29,12 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.orm import Session
 from sqlalchemy.orm import sessionmaker as SyncSessionmaker
 
-from crawlos._context import CRAWLOSContextEnsure, current_owner_xid, get_local_crawlos_context
+from crawlos._context import (
+    CRAWLOSContextEnsure,
+    current_owner_xid,
+    get_local_crawlos_context,
+    snapshot_step_context,
+)
 from crawlos._datasource_migration import migrate_datasource_database
 from crawlos._error import CRAWLOSException, CRAWLOSWorkflowConflictIDError
 from crawlos._schemas.datasource_database import datasource_outputs_table
@@ -977,7 +982,14 @@ class SQLAlchemyDatasource(ABC):
             from crawlos._crawlos import _get_crawlos_instance
 
             step_options: StepOptions = {"name": name}
-            return run_step(_get_crawlos_instance(), _body, step_options, (), {})
+            return run_step(
+                _get_crawlos_instance(),
+                snapshot_step_context(),
+                _body,
+                step_options,
+                (),
+                {},
+            )
         return _body()
 
     @overload
