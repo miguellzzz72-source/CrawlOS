@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 import weakref
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime
 from logging import Logger
 from typing import (
@@ -518,6 +518,29 @@ class StepReservation:
         )
 
 
+class _SharedExecutor(ThreadPoolExecutor):
+    """
+    Default executor for event loops CRAWLOS doesn't own.
+
+    It runs work on the CRAWLOS executor but ignores shutdown(). asyncio.run()
+    shuts down its loop's default executor on exit, and that must not shut
+    down the CRAWLOS executor.
+    """
+
+    def __init__(self, executor: ThreadPoolExecutor) -> None:
+        # submit() is overridden, so this pool never starts a thread
+        super().__init__(max_workers=1)
+        self.executor = executor
+
+    def submit(
+        self, fn: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs
+    ) -> Future[T]:
+        return self.executor.submit(fn, *args, **kwargs)
+
+    def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
+        pass
+
+
 class CRAWLOS:
     """
     Main access class for CRAWLOS functionality.
@@ -621,6 +644,7 @@ class CRAWLOS:
         # Stop background threads (queue thread, pollers like the scheduler and Kafka, etc.)
         self.background_thread_stop_events: List[threading.Event] = []
         self._executor_field: Optional[ThreadPoolExecutor] = None
+        self._shared_executor_field: Optional[_SharedExecutor] = None
         self._background_threads: List[threading.Thread] = []
         # Set after the shutdown drain, so timeouts still fire while workflows finish.
         self._background_jobs_stop_event = threading.Event()
@@ -2605,7 +2629,13 @@ class CRAWLOS:
         This function is called before the first call to asyncio.to_thread.
         """
         loop = asyncio.get_running_loop()
-        loop.set_default_executor(_get_crawlos_instance()._executor)
+        crawlos = _get_crawlos_instance()
+        executor = crawlos._executor
+        shared = crawlos._shared_executor_field
+        if shared is None or shared.executor is not executor:
+            shared = _SharedExecutor(executor)
+            crawlos._shared_executor_field = shared
+        loop.set_default_executor(shared)
 
     @classmethod
     def resume_workflow(
