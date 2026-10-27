@@ -4,18 +4,43 @@ import time
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Any, Callable, ClassVar, Coroutine, List, Tuple, Union, cast
+from typing import (
+    Any,
+    Callable,
+    ClassVar,
+    Coroutine,
+    Dict,
+    List,
+    Optional,
+    Tuple,
+    Union,
+    cast,
+)
 
 import pytest
 import sqlalchemy as sa
+from opentelemetry import trace
+from opentelemetry.trace.span import format_span_id
 
 # Public API
-from crawlos import CRAWLOS, SetWorkflowID, StepInfo, WorkflowHandleAsync
+from crawlos import (
+    CRAWLOS,
+    CRAWLOSContextSetAuth,
+    PropagateOtelContext,
+    SetEnqueueOptions,
+    SetShardKey,
+    SetWorkflowAttributes,
+    SetWorkflowID,
+    SetWorkflowTimeout,
+    StepInfo,
+    WorkflowHandleAsync,
+)
+from crawlos._context import OTEL_CARRIER_ATTRIBUTE
 from crawlos._crawlos_config import CRAWLOSConfig
-from crawlos._error import CRAWLOSNonExistentWorkflowError
+from crawlos._error import CRAWLOSNonExistentWorkflowError, CRAWLOSNotAuthorizedError
 from crawlos._schemas.system_database import SystemSchema
 
-from .conftest import set_workflow_status
+from .conftest import TestOtelType, set_workflow_status, using_sharding
 
 
 def test_concurrent_workflows(crawlos: CRAWLOS) -> None:
@@ -844,3 +869,316 @@ async def test_gather_distinct_steps_deterministic_order(crawlos: CRAWLOS) -> No
         steps = await CRAWLOS.list_workflow_steps_async(wfid)
         names = [s["function_name"].rsplit(".", 1)[-1] for s in steps]
         assert names == ["step_a", "step_b", "step_c"]
+
+
+# Sibling tasks of one workflow share its CRAWLOSContext; their setter blocks must stay apart.
+
+
+@pytest.mark.asyncio
+async def test_enqueue_options_do_not_leak_across_tasks(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.workflow()
+    async def child(i: int) -> int:
+        return i
+
+    @CRAWLOS.workflow()
+    async def parent() -> str:
+        q = await CRAWLOS.retrieve_queue_async("ctx_queue")
+        assert q is not None
+
+        async def one(i: int) -> None:
+            with SetEnqueueOptions(priority=i + 1):
+                await q.enqueue_async(child, i)
+                # Task 0 exits first, so exits run out of entry order.
+                await asyncio.sleep(0.05 * i)
+
+        await asyncio.gather(*(one(i) for i in range(3)))
+        return (await q.enqueue_async(child, 99)).workflow_id
+
+    await CRAWLOS.register_queue_async("ctx_queue")
+    wfid = await (await CRAWLOS.start_workflow_async(parent)).get_result()
+    status = await CRAWLOS.get_workflow_status_async(wfid)
+    assert status is not None
+    assert not status.priority
+
+
+@pytest.mark.asyncio
+async def test_deduplication_id_does_not_leak_across_tasks(
+    crawlos: CRAWLOS, skip_with_sharding: None
+) -> None:
+    @CRAWLOS.workflow()
+    async def child(i: int) -> int:
+        # Held until the parent reads its status: completion clears the dedup ID.
+        await CRAWLOS.recv_async("release", 30)
+        return i
+
+    @CRAWLOS.workflow()
+    async def parent() -> List[Optional[str]]:
+        q = await CRAWLOS.retrieve_queue_async("ctx_queue")
+        assert q is not None
+
+        async def read_and_release(h: WorkflowHandleAsync[int]) -> Optional[str]:
+            status = await h.get_status()
+            await CRAWLOS.send_async(h.workflow_id, None, "release")
+            return status.deduplication_id
+
+        async def one(i: int) -> Optional[str]:
+            with SetEnqueueOptions(deduplication_id=f"dedup-{i}"):
+                await asyncio.sleep(0.01 * (3 - i))
+                h = await q.enqueue_async(child, i)
+                await asyncio.sleep(0.05 * i)
+            return await read_and_release(h)
+
+        ids = list(await asyncio.gather(*(one(i) for i in range(3))))
+        last = await read_and_release(await q.enqueue_async(child, 99))
+        return ids + [last]
+
+    await CRAWLOS.register_queue_async("ctx_queue")
+    ids = await (await CRAWLOS.start_workflow_async(parent)).get_result()
+    assert ids == ["dedup-0", "dedup-1", "dedup-2", None]
+
+
+@pytest.mark.asyncio
+async def test_workflow_id_survives_await_inside_block(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.workflow()
+    async def child(i: int) -> int:
+        return i
+
+    @CRAWLOS.workflow()
+    async def parent() -> List[str]:
+        wfid = CRAWLOS.workflow_id
+        assert wfid is not None
+
+        async def one(i: int) -> str:
+            with SetWorkflowID(f"{wfid}-wanted-{i}"):
+                # Every task's block is open before any of them starts its child.
+                await asyncio.sleep(0.01 * (3 - i))
+                return (await CRAWLOS.start_workflow_async(child, i)).workflow_id
+
+        return list(await asyncio.gather(*(one(i) for i in range(3))))
+
+    handle = await CRAWLOS.start_workflow_async(parent)
+    ids = await handle.get_result()
+    assert ids == [f"{handle.workflow_id}-wanted-{i}" for i in range(3)]
+
+
+@pytest.mark.asyncio
+async def test_unconsumed_workflow_id_does_not_leak(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.workflow()
+    async def child() -> None:
+        pass
+
+    @CRAWLOS.workflow()
+    async def parent() -> str:
+        with SetWorkflowID(f"unused-{uuid.uuid4()}"):
+            pass
+        return (await CRAWLOS.start_workflow_async(child)).workflow_id
+
+    handle = await CRAWLOS.start_workflow_async(parent)
+    child_id = await handle.get_result()
+    assert not child_id.startswith("unused-")
+
+
+@pytest.mark.asyncio
+async def test_timeout_and_attributes_do_not_leak_across_tasks(
+    crawlos: CRAWLOS, setup_in_memory_otlp_collector: TestOtelType
+) -> None:
+    tracer = trace.get_tracer_provider().get_tracer("crawlos")
+    span_ids: Dict[int, str] = {}
+
+    @CRAWLOS.workflow()
+    async def child(i: int) -> int:
+        return i
+
+    @CRAWLOS.workflow()
+    async def parent() -> List[str]:
+        async def one(i: int) -> str:
+            # A span per task, so PropagateOtelContext has a carrier to leak.
+            with tracer.start_as_current_span(
+                f"task-{i}"
+            ) as span:  # pyright: ignore[reportAttributeAccessIssue]
+                span_ids[i] = format_span_id(span.get_span_context().span_id)
+                with (
+                    SetWorkflowTimeout(100 + i),
+                    SetWorkflowAttributes({"task": i}),
+                    PropagateOtelContext(),
+                ):
+                    h = await CRAWLOS.start_workflow_async(child, i)
+                    await asyncio.sleep(0.05 * i)
+            return h.workflow_id
+
+        ids = list(await asyncio.gather(*(one(i) for i in range(3))))
+        return ids + [(await CRAWLOS.start_workflow_async(child, 99)).workflow_id]
+
+    wfids = await (await CRAWLOS.start_workflow_async(parent)).get_result()
+    for i, wfid in enumerate(wfids[:3]):
+        status = await CRAWLOS.get_workflow_status_async(wfid)
+        assert status is not None
+        assert status.workflow_timeout_ms == (100 + i) * 1000
+        assert status.attributes is not None
+        assert status.attributes["task"] == i
+        assert span_ids[i] in status.attributes[OTEL_CARRIER_ATTRIBUTE]["traceparent"]
+    status = await CRAWLOS.get_workflow_status_async(wfids[3])
+    assert status is not None
+    assert status.workflow_timeout_ms is None
+    assert status.workflow_deadline_epoch_ms is None
+    assert not status.attributes
+
+
+@pytest.mark.asyncio
+async def test_tasks_inherit_options_set_before_spawning(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.workflow()
+    async def child(i: int) -> int:
+        return i
+
+    @CRAWLOS.workflow()
+    async def parent() -> List[Any]:
+        q = await CRAWLOS.retrieve_queue_async("ctx_queue")
+        assert q is not None
+
+        async def one(i: int) -> Any:
+            h = await q.enqueue_async(child, i)
+            return (await h.get_status()).priority
+
+        with SetEnqueueOptions(priority=7):
+            inner = list(await asyncio.gather(*(one(i) for i in range(3))))
+            with SetEnqueueOptions(priority=3):
+                nested = (
+                    await (await q.enqueue_async(child, 98)).get_status()
+                ).priority
+            outer = (await (await q.enqueue_async(child, 99)).get_status()).priority
+        return inner + [nested, outer]
+
+    await CRAWLOS.register_queue_async("ctx_queue")
+    priorities = await (await CRAWLOS.start_workflow_async(parent)).get_result()
+    assert priorities == [7, 7, 7, 3, 7]
+
+
+@pytest.mark.asyncio
+async def test_shard_key_does_not_leak_across_tasks(crawlos: CRAWLOS) -> None:
+    if not using_sharding():
+        pytest.skip("Shard keys need a sharded system database")
+
+    @CRAWLOS.workflow()
+    async def child(i: int) -> int:
+        return i
+
+    @CRAWLOS.workflow()
+    async def parent() -> List[Optional[str]]:
+        q = await CRAWLOS.retrieve_queue_async("ctx_queue")
+        assert q is not None
+
+        # Only an enqueued child may run under a key other than its parent's.
+        async def one(i: int) -> Optional[str]:
+            with SetShardKey(f"task-{i}"):
+                await asyncio.sleep(0.01 * (3 - i))
+                h = await q.enqueue_async(child, i)
+                await asyncio.sleep(0.05 * i)
+            return (await h.get_status()).shard_key
+
+        keys = list(await asyncio.gather(*(one(i) for i in range(3))))
+        last = await (await q.enqueue_async(child, 99)).get_status()
+        return keys + [last.shard_key]
+
+    await CRAWLOS.register_queue_async("ctx_queue")
+    handle = await CRAWLOS.start_workflow_async(parent)
+    keys = await handle.get_result()
+    parent_status = await handle.get_status()
+    assert keys == ["task-0", "task-1", "task-2", parent_status.shard_key]
+
+
+@pytest.mark.asyncio
+async def test_dequeued_workflow_does_not_see_dequeue_options(crawlos: CRAWLOS) -> None:
+    # Async, so the body's task copies the queue thread's context and its dequeue blocks.
+    @CRAWLOS.workflow()
+    async def child() -> None:
+        pass
+
+    @CRAWLOS.workflow()
+    async def parent() -> str:
+        # A partition key leaking from the dequeue into the body would reject this start.
+        return (await CRAWLOS.start_workflow_async(child)).workflow_id
+
+    q = await CRAWLOS.register_queue_async("ctx_partitioned", partition_concurrency=1)
+    with SetEnqueueOptions(queue_partition_key="p"):
+        handle = await q.enqueue_async(parent)
+    child_id = await handle.get_result()
+    # A leaked SetWorkflowID would hand the child its parent's ID.
+    assert child_id != handle.workflow_id
+    child_status = await CRAWLOS.get_workflow_status_async(child_id)
+    assert child_status is not None
+    assert child_status.queue_partition_key is None
+
+
+@pytest.mark.asyncio
+async def test_authentication_does_not_leak_across_tasks(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.workflow()
+    async def child() -> Optional[str]:
+        return CRAWLOS.authenticated_user
+
+    @CRAWLOS.workflow()
+    async def parent() -> List[Optional[str]]:
+        async def one(user: str) -> Optional[str]:
+            with CRAWLOSContextSetAuth(user, [user]):
+                r = await child()
+                # admin exits first, so exits run out of entry order.
+                await asyncio.sleep(0.01 if user == "admin" else 0.1)
+                return r
+
+        users = list(await asyncio.gather(one("admin"), one("guest")))
+        return users + [await child(), CRAWLOS.authenticated_user]
+
+    users = await (await CRAWLOS.start_workflow_async(parent)).get_result()
+    assert users == ["admin", "guest", None, None]
+
+
+@pytest.mark.asyncio
+async def test_roles_are_not_shared_across_tasks(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.required_roles(["admin"])
+    @CRAWLOS.step()
+    async def admin_only() -> str:
+        return "ok"
+
+    @CRAWLOS.workflow()
+    async def parent() -> str:
+        async def guest() -> str:
+            with CRAWLOSContextSetAuth("guest", ["guest"]):
+                # The sibling's admin block opens before this call.
+                await asyncio.sleep(0.05)
+                try:
+                    return await admin_only()
+                except CRAWLOSNotAuthorizedError:
+                    return "denied"
+
+        async def admin() -> None:
+            with CRAWLOSContextSetAuth("admin", ["admin"]):
+                await asyncio.sleep(0.1)
+
+        result, _ = await asyncio.gather(guest(), admin())
+        return result
+
+    assert await (await CRAWLOS.start_workflow_async(parent)).get_result() == "denied"
+
+
+@pytest.mark.asyncio
+async def test_set_authentication_applies_to_whole_workflow(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.workflow()
+    async def parent() -> List[Optional[str]]:
+        reader_started = asyncio.Event()
+        identity_set = asyncio.Event()
+
+        async def setter() -> None:
+            await reader_started.wait()
+            CRAWLOS.set_authentication("alice", ["admin"])
+            identity_set.set()
+
+        async def reader() -> Optional[str]:
+            # Already running when its sibling sets the identity.
+            reader_started.set()
+            await identity_set.wait()
+            return CRAWLOS.authenticated_user
+
+        _, seen = await asyncio.gather(setter(), reader())
+        return [seen, CRAWLOS.authenticated_user]
+
+    users = await (await CRAWLOS.start_workflow_async(parent)).get_result()
+    assert users == ["alice", "alice"]

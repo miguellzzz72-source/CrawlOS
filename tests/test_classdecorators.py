@@ -26,7 +26,7 @@ def test_required_roles(crawlos: CRAWLOS) -> None:
     @CRAWLOS.required_roles(["user"])
     @CRAWLOS.workflow(name="tfunc")
     def tfunc(var: str) -> str:
-        assert assert_current_crawlos_context().assumed_role == "user"
+        assert CRAWLOS.assumed_role == "user"
         return var
 
     with pytest.raises(Exception) as exc_info:
@@ -69,59 +69,59 @@ def test_required_roles_class(crawlos: CRAWLOS) -> None:
 
         @CRAWLOS.workflow()
         def test_func_user(self, var: str) -> str:
-            assert assert_current_crawlos_context().assumed_role == "user"
+            assert CRAWLOS.assumed_role == "user"
             return var
 
         @CRAWLOS.workflow()
         @CRAWLOS.required_roles(["admin"])
         def test_func_admin(self, var: str) -> str:
-            assert assert_current_crawlos_context().assumed_role == "admin"
+            assert CRAWLOS.assumed_role == "admin"
             return var
 
         @CRAWLOS.required_roles(["admin"])
         @CRAWLOS.workflow()
         def test_func_admin_r(self, var: str) -> str:
-            assert assert_current_crawlos_context().assumed_role == "admin"
+            assert CRAWLOS.assumed_role == "admin"
             return var
 
         @classmethod
         @CRAWLOS.workflow()
         def test_func_user_c(cls, var: str) -> str:
-            assert assert_current_crawlos_context().assumed_role == "user"
+            assert CRAWLOS.assumed_role == "user"
             return var
 
         @classmethod
         @CRAWLOS.workflow()
         @CRAWLOS.required_roles(["admin"])
         def test_func_admin_c(cls, var: str) -> str:
-            assert assert_current_crawlos_context().assumed_role == "admin"
+            assert CRAWLOS.assumed_role == "admin"
             return var
 
         @classmethod
         @CRAWLOS.required_roles(["admin"])
         @CRAWLOS.workflow()
         def test_func_admin_r_c(cls, var: str) -> str:
-            assert assert_current_crawlos_context().assumed_role == "admin"
+            assert CRAWLOS.assumed_role == "admin"
             return var
 
         @staticmethod
         @CRAWLOS.workflow()
         def test_func_user_s(var: str) -> str:
-            assert assert_current_crawlos_context().assumed_role == "user"
+            assert CRAWLOS.assumed_role == "user"
             return var
 
         @staticmethod
         @CRAWLOS.workflow()
         @CRAWLOS.required_roles(["admin"])
         def test_func_admin_s(var: str) -> str:
-            assert assert_current_crawlos_context().assumed_role == "admin"
+            assert CRAWLOS.assumed_role == "admin"
             return var
 
         @staticmethod
         @CRAWLOS.required_roles(["admin"])
         @CRAWLOS.workflow()
         def test_func_admin_r_s(var: str) -> str:
-            assert assert_current_crawlos_context().assumed_role == "admin"
+            assert CRAWLOS.assumed_role == "admin"
             return var
 
     # This checks that the interception occurs in all methods

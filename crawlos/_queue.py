@@ -1,5 +1,4 @@
 import asyncio
-import copy
 import random
 import sys
 import threading
@@ -20,7 +19,12 @@ QueueConflictResolution = Literal[
 
 from sqlalchemy.exc import DBAPIError, OperationalError
 
-from crawlos._context import CRAWLOSContext, get_local_crawlos_context
+from crawlos._context import (
+    CRAWLOSContext,
+    WorkflowStartOptions,
+    get_local_crawlos_context,
+    get_workflow_start_options,
+)
 from crawlos._error import CRAWLOSException, CRAWLOSRecoveryError
 from crawlos._logger import crawlos_logger
 from crawlos._shard_keys import shard_key_scope
@@ -619,10 +623,10 @@ class Queue:
                 "object. Use CRAWLOSClient.enqueue instead."
             )
 
-    def _validate_enqueue(self, ctx: Optional[CRAWLOSContext]) -> None:
+    def _validate_enqueue(self, options: WorkflowStartOptions) -> None:
         self._require_crawlos_bound()
         # Only checks needing no queue configuration: reading it would cost a round trip per enqueue.
-        if ctx and ctx.queue_partition_key and ctx.deduplication_id:
+        if options.queue_partition_key and options.deduplication_id:
             raise Exception("Deduplication is not supported for partitioned queues")
 
     def enqueue(
@@ -630,7 +634,7 @@ class Queue:
     ) -> "WorkflowHandle[R]":
         from ._crawlos import _get_crawlos_instance
 
-        self._validate_enqueue(get_local_crawlos_context())
+        self._validate_enqueue(get_workflow_start_options())
         crawlos = _get_crawlos_instance()
         return start_workflow(
             crawlos, func, args, kwargs, queue_name=self.name, execute_workflow=False
@@ -646,15 +650,12 @@ class Queue:
 
         # To allow safe concurrent async operations, all context management
         # must run synchronously before the first `await`.
-        ctx = get_local_crawlos_context()
-        parent_ctx_copy = copy.copy(ctx)
-        child_ctx = CRAWLOSContext.create_start_workflow_child(ctx)
-        self._validate_enqueue(ctx)
+        child_ctx = CRAWLOSContext.create_start_workflow_child(get_local_crawlos_context())
+        self._validate_enqueue(child_ctx.start_options)
         crawlos = _get_crawlos_instance()
         await self._configure_thread_pool()
         return await start_workflow_async(
             crawlos,
-            parent_ctx_copy,
             child_ctx,
             func,
             args,

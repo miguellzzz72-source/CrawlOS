@@ -19,7 +19,11 @@ from crawlos import (
     SetWorkflowTimeout,
     WorkflowHandleAsync,
 )
-from crawlos._context import assert_current_crawlos_context, get_local_crawlos_context
+from crawlos._context import (
+    assert_current_crawlos_context,
+    get_local_crawlos_context,
+    get_workflow_start_options,
+)
 from crawlos._crawlos import WorkflowHandle
 from crawlos._error import CRAWLOSAwaitedWorkflowCancelledError, CRAWLOSPatchNondeterminismError
 from crawlos._event_loop import BackgroundEventLoop
@@ -762,7 +766,7 @@ async def test_workflow_timeout_async(crawlos: CRAWLOS) -> None:
 
     @CRAWLOS.workflow()
     async def blocked_workflow() -> None:
-        assert assert_current_crawlos_context().workflow_timeout_ms is None
+        assert get_workflow_start_options().workflow_timeout_ms is None
         while True:
             await CRAWLOS.sleep_async(0.1)
 
@@ -791,7 +795,7 @@ async def test_workflow_timeout_async(crawlos: CRAWLOS) -> None:
 
     @CRAWLOS.workflow()
     async def parent_workflow() -> None:
-        assert assert_current_crawlos_context().workflow_timeout_ms is None
+        assert get_workflow_start_options().workflow_timeout_ms is None
         assert assert_current_crawlos_context().workflow_deadline_epoch_ms is not None
         with SetWorkflowID(start_child):
             await CRAWLOS.start_workflow_async(blocked_workflow)

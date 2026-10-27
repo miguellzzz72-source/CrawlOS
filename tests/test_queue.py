@@ -34,7 +34,7 @@ from crawlos import (
     SetWorkflowTimeout,
     WorkflowHandle,
 )
-from crawlos._context import assert_current_crawlos_context
+from crawlos._context import assert_current_crawlos_context, get_workflow_start_options
 from crawlos._crawlos import WorkflowHandleAsync
 from crawlos._error import (
     CRAWLOSAwaitedWorkflowCancelledError,
@@ -1602,14 +1602,14 @@ def test_dequeue_saturates_overflowing_timeout(
 def test_timeout_queue(crawlos: CRAWLOS) -> None:
     @CRAWLOS.workflow()
     def blocking_workflow() -> None:
-        assert assert_current_crawlos_context().workflow_timeout_ms is None
+        assert get_workflow_start_options().workflow_timeout_ms is None
         assert assert_current_crawlos_context().workflow_deadline_epoch_ms is not None
         while True:
             CRAWLOS.sleep(0.1)
 
     @CRAWLOS.workflow()
     def normal_workflow() -> None:
-        assert assert_current_crawlos_context().workflow_timeout_ms is None
+        assert get_workflow_start_options().workflow_timeout_ms is None
         assert assert_current_crawlos_context().workflow_deadline_epoch_ms is not None
         return
 
@@ -1713,14 +1713,14 @@ async def test_timeout_queue_async(crawlos: CRAWLOS, config: CRAWLOSConfig) -> N
 
     @CRAWLOS.workflow()
     async def blocking_workflow() -> None:
-        assert assert_current_crawlos_context().workflow_timeout_ms is None
+        assert get_workflow_start_options().workflow_timeout_ms is None
         assert assert_current_crawlos_context().workflow_deadline_epoch_ms is not None
         while True:
             await CRAWLOS.sleep_async(0.1)
 
     @CRAWLOS.workflow()
     async def normal_workflow() -> None:
-        assert assert_current_crawlos_context().workflow_timeout_ms is None
+        assert get_workflow_start_options().workflow_timeout_ms is None
         assert assert_current_crawlos_context().workflow_deadline_epoch_ms is not None
         return
 
@@ -2275,7 +2275,7 @@ def test_priority_queue(crawlos: CRAWLOS) -> None:
     def test_workflow(priority: int) -> int:
         wf_priority_list.append(priority)
         # Make sure the priority is not propagated
-        assert assert_current_crawlos_context().priority == None
+        assert get_workflow_start_options().priority == None
         child_handle = CRAWLOS.enqueue_workflow(
             "test_queue_child", child_workflow, priority
         )
@@ -2332,7 +2332,7 @@ async def test_priority_queue_async(crawlos: CRAWLOS) -> None:
     async def test_workflow(priority: int) -> int:
         wf_priority_list.append(priority)
         # Make sure the priority is not propagated
-        assert assert_current_crawlos_context().priority == None
+        assert get_workflow_start_options().priority == None
         child_handle = await CRAWLOS.enqueue_workflow_async(
             "test_queue_child_async", child_workflow, priority
         )
