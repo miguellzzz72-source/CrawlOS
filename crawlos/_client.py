@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
+# Re-exported: EnqueueOptions is public as crawlos.EnqueueOptions but is shared with _core.
 from crawlos._core import (
     DEFAULT_POLLING_INTERVAL,
     read_stream,
@@ -26,8 +27,6 @@ from crawlos._core import (
     read_stream_offset,
     read_stream_offset_async,
 )
-
-# Re-exported: EnqueueOptions is public as crawlos.EnqueueOptions but is shared with _core.
 from crawlos._enqueue_options import EnqueueOptions as EnqueueOptions
 from crawlos._enqueue_options import build_enqueue_status
 from crawlos._logger import crawlos_logger

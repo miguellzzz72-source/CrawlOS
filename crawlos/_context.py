@@ -36,7 +36,7 @@ from sqlalchemy.orm import Session
 
 from crawlos._utils import GlobalParams, generate_uuid
 
-from ._error import CRAWLOSException
+from ._error import CRAWLOSException, CRAWLOSWorkflowSuspendedError
 from ._logger import crawlos_logger
 from ._tracer import crawlos_tracer
 
@@ -416,6 +416,9 @@ class CRAWLOSContext:
         context_span = self.context_spans.pop()
         if exc_value is None:
             context_span.span.set_status(Status(StatusCode.OK))
+        elif isinstance(exc_value, CRAWLOSWorkflowSuspendedError):
+            # Parking is not a failure: leave the status unset, as the run has no outcome yet.
+            pass
         else:
             context_span.span.set_status(
                 Status(StatusCode.ERROR, description=str(exc_value))
