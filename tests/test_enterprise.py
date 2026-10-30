@@ -11,14 +11,19 @@ import types
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Dict, Generator, List, Optional, Tuple
+from typing import Any, Dict, Generator, List, Optional, Tuple, cast
 
 import pytest
 
-from crawlos import CRAWLOS, CRAWLOSConfig
+from crawlos import CRAWLOS, CRAWLOSClient, CRAWLOSConfig
 from crawlos import _enterprise as enterprise_module
-from crawlos._error import CRAWLOSInitializationError
+from crawlos._error import (
+    CRAWLOSExternalStoreNotConfiguredError,
+    CRAWLOSInitializationError,
+)
+from crawlos._external_storage import check_external_stores
 from crawlos._logger import crawlos_logger
+from crawlos._sys_db import SystemDatabase
 from crawlos._utils import GlobalParams
 
 # Captured at import, before any test harness replaces it.
@@ -113,11 +118,35 @@ def test_cloud_always_requires_the_package(
     CRAWLOS.destroy(destroy_registry=True)
 
 
+def test_refused_client_opens_no_connection(
+    config: CRAWLOSConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _load_refuses(monkeypatch)
+    created: List[Any] = []
+    monkeypatch.setattr(
+        SystemDatabase, "create", lambda *args, **kwargs: created.append(args)
+    )
+    assert config["system_database_url"] is not None
+    with pytest.raises(CRAWLOSInitializationError, match="refused"):
+        CRAWLOSClient(
+            system_database_url=config["system_database_url"],
+            external_stores=[
+                cast(Any, types.SimpleNamespace(store_id="refused-store"))
+            ],
+        )
+    assert created == []
+
+
 # --- Entitlements -------------------------------------------------------------
 
 # A feature for exercising the check itself, entitled under a name Conductor may not know.
 SOME_FEATURE = enterprise_module.Feature("someFeature", "Some feature")
-ALL_ENTITLED = {"sharding": True, "autoUpgrade": True, "suspendWorkflows": True}
+ALL_ENTITLED = {
+    "sharding": True,
+    "autoUpgrade": True,
+    "suspendWorkflows": True,
+    "externalStorage": True,
+}
 
 
 class FakeConductor:
@@ -556,6 +585,11 @@ def test_config_turns_on_enterprise_features() -> None:
     assert enterprise_module.enabled_features({"suspend_mode": True}) == [
         enterprise_module.SUSPEND
     ]
+    assert enterprise_module.enabled_features({"external_stores": [object()]}) == [
+        enterprise_module.EXTERNAL_STORAGE
+    ]
+    # An empty list configures no store, so it needs no entitlement.
+    assert enterprise_module.enabled_features({"external_stores": []}) == []
     # Every registered feature has a distinct entitlement name.
     names = [f.entitlement for f in enterprise_module.FEATURES]
     assert len(names) == len(set(names))
@@ -583,6 +617,60 @@ def test_an_auto_upgrading_executor_checks_its_entitlement(
         CRAWLOS(config=upgrading)  # type: ignore[arg-type]
     CRAWLOS.destroy(destroy_registry=True)
     assert conductor.requests == [("/v2/entitlements", "Bearer enterprise-key")]
+
+
+def test_external_storage_checks_its_entitlement(
+    config: CRAWLOSConfig, conductor: FakeConductor, skip_with_sharding: None
+) -> None:
+    CRAWLOS.destroy(destroy_registry=True)
+    store = object()
+    # Refused before the package is even loaded, so this holds without crawlos-enterprise.
+    with pytest.raises(
+        CRAWLOSInitializationError,
+        match=f": {enterprise_module.EXTERNAL_STORAGE.description} requires a CRAWLOS key",
+    ):
+        CRAWLOS(config={**config, "external_stores": [store]})  # type: ignore[list-item]
+    CRAWLOS.destroy(destroy_registry=True)
+    storing = {
+        **config,
+        "external_stores": [store],
+        "enterprise_key": "enterprise-key",
+        "conductor_url": conductor.url,
+    }
+    conductor.entitle(**{**ALL_ENTITLED, "externalStorage": False})
+    with pytest.raises(
+        CRAWLOSInitializationError, match="not entitled to externalStorage"
+    ):
+        CRAWLOS(config=storing)  # type: ignore[arg-type]
+    CRAWLOS.destroy(destroy_registry=True)
+    assert conductor.requests == [("/v2/entitlements", "Bearer enterprise-key")]
+
+
+def test_external_stores_must_be_a_list() -> None:
+    store = types.SimpleNamespace(store_id="only")
+    with pytest.raises(
+        CRAWLOSInitializationError, match=r"not a single SimpleNamespace; pass \[store\]"
+    ):
+        check_external_stores(cast(Any, store))
+    assert check_external_stores([cast(Any, store)]) == [store]
+    assert check_external_stores(None) == []
+
+
+def test_external_storage_needs_a_store(crawlos: CRAWLOS) -> None:
+    with pytest.raises(CRAWLOSExternalStoreNotConfiguredError):
+        CRAWLOS.store_external_object("value", owner_workflow_id="owner")
+    with pytest.raises(CRAWLOSExternalStoreNotConfiguredError):
+        CRAWLOS.load_external_object(
+            {
+                "version": 1,
+                "store": "s3://bucket",
+                "key": "key",
+                "size": 0,
+                "sha256": "",
+                "serialization": "py_pickle",
+                "encoding": "raw",
+            }
+        )
 
 
 def test_sharded_executor_checks_its_entitlement(
