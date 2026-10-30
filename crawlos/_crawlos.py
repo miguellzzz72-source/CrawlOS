@@ -70,12 +70,14 @@ from ._core import (
     read_stream_offset,
     read_stream_offset_async,
     record_sleep,
+    record_sleep_suspend,
     run_step,
     run_step_async,
     send_bulk,
     set_event,
     start_workflow,
     start_workflow_async,
+    suspend_hooks,
     write_stream,
 )
 from ._datasource import AsyncSQLAlchemyDatasource, SQLAlchemyDatasource
@@ -2145,13 +2147,7 @@ class CRAWLOS:
         with EnterCRAWLOSStepCtx(attributes, cur_ctx) as ctx:
             timeout_function_id = ctx.curr_step_function_id + 1
             if suspend:
-                hooks = _get_crawlos_instance()._sys_db.suspend
-                if hooks is None:
-                    raise CRAWLOSException(
-                        "recv(suspend=True) requires suspend mode, a CRAWLOS Enterprise "
-                        "feature: set suspend_mode to True in the CRAWLOS configuration."
-                    )
-                return hooks.recv_suspend(
+                return suspend_hooks(_get_crawlos_instance(), "recv").recv_suspend(
                     ctx.workflow_id,
                     ctx.curr_step_function_id,
                     timeout_function_id,
@@ -2168,7 +2164,11 @@ class CRAWLOS:
 
     @classmethod
     async def recv_async(
-        cls, topic: Optional[str] = None, timeout_seconds: float = 60
+        cls,
+        topic: Optional[str] = None,
+        timeout_seconds: float = 60,
+        *,
+        suspend: bool = False,
     ) -> Any:
         """
         Receive a workflow message.
@@ -2183,6 +2183,16 @@ class CRAWLOS:
         attributes: TracedAttributes = {"name": "recv"}
         with EnterCRAWLOSStepCtx(attributes, cur_ctx) as ctx:
             timeout_function_id = ctx.curr_step_function_id + 1
+            if suspend:
+                # to_thread copies the context, so the hook sees this execution's owner token.
+                return await asyncio.to_thread(
+                    suspend_hooks(_get_crawlos_instance(), "recv").recv_suspend,
+                    ctx.workflow_id,
+                    ctx.curr_step_function_id,
+                    timeout_function_id,
+                    topic,
+                    timeout_seconds,
+                )
             return await _get_crawlos_instance()._sys_db.recv_async(
                 ctx.workflow_id,
                 ctx.curr_step_function_id,
@@ -2207,27 +2217,12 @@ class CRAWLOS:
         if seconds <= 0:
             return
         cur_ctx = snapshot_step_context()
-        if suspend:
-            if cur_ctx is None or not cur_ctx.is_workflow():
-                raise CRAWLOSException("sleep() must be called from within a workflow")
-            hooks = _get_crawlos_instance()._sys_db.suspend
-            if hooks is None:
-                raise CRAWLOSException(
-                    "sleep(suspend=True) requires suspend mode, a CRAWLOS Enterprise "
-                    "feature: set suspend_mode to True in the CRAWLOS configuration."
-                )
-            attributes: TracedAttributes = {"name": "sleep"}
-            with EnterCRAWLOSStepCtx(attributes, cur_ctx) as ctx:
-                duration = hooks.sleep_suspend(
-                    ctx.workflow_id, ctx.curr_step_function_id, seconds
-                )
-            time.sleep(duration)
-            return
-        duration = record_sleep(_get_crawlos_instance(), cur_ctx, seconds)
+        record = record_sleep_suspend if suspend else record_sleep
+        duration = record(_get_crawlos_instance(), cur_ctx, seconds)
         time.sleep(duration)
 
     @classmethod
-    async def sleep_async(cls, seconds: float) -> None:
+    async def sleep_async(cls, seconds: float, *, suspend: bool = False) -> None:
         """
         Sleep for the specified time (in seconds).
 
@@ -2238,8 +2233,9 @@ class CRAWLOS:
             return
         cur_ctx = snapshot_step_context()
         await cls._configure_asyncio_thread_pool()
+        record = record_sleep_suspend if suspend else record_sleep
         duration = await asyncio.to_thread(
-            record_sleep, _get_crawlos_instance(), cur_ctx, seconds
+            record, _get_crawlos_instance(), cur_ctx, seconds
         )
         await asyncio.sleep(duration)
 

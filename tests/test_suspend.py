@@ -54,6 +54,24 @@ def test_sleep_suspend_is_refused_without_suspend_mode(crawlos: CRAWLOS) -> None
         handle.get_result()
 
 
+@pytest.mark.asyncio
+async def test_async_suspend_is_refused_without_suspend_mode(crawlos: CRAWLOS) -> None:
+    assert crawlos._sys_db.suspend is None
+
+    @CRAWLOS.workflow()
+    async def waiter() -> str:
+        return str(await CRAWLOS.recv_async("topic", timeout_seconds=1, suspend=True))
+
+    @CRAWLOS.workflow()
+    async def sleeper() -> None:
+        await CRAWLOS.sleep_async(1, suspend=True)
+
+    for wf in (waiter, sleeper):
+        handle = await CRAWLOS.start_workflow_async(wf)
+        with pytest.raises(CRAWLOSException, match="requires suspend mode"):
+            await handle.get_result()
+
+
 def test_send_wakes_suspended_receivers_without_suspend_mode(
     crawlos: CRAWLOS, client: CRAWLOSClient, skip_with_sharding: None
 ) -> None:

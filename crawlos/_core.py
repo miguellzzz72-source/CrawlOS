@@ -139,6 +139,7 @@ if TYPE_CHECKING:
     from opentelemetry.context import Context as OtelContext
 
     from ._crawlos import CRAWLOS, CRAWLOSRegistry, WorkflowHandle, WorkflowHandleAsync
+    from ._enterprise import Suspend
 
 
 P = ParamSpec("P")  # A generic type for workflow parameters
@@ -2912,6 +2913,28 @@ def record_sleep(
     else:
         # Cannot call it from outside of a workflow
         raise CRAWLOSException("sleep() must be called from within a workflow")
+
+
+def suspend_hooks(crawlos: "CRAWLOS", op: str) -> "Suspend":
+    hooks = crawlos._sys_db.suspend
+    if hooks is None:
+        raise CRAWLOSException(
+            f"{op}(suspend=True) requires suspend mode, a CRAWLOS Enterprise "
+            "feature: set suspend_mode to True in the CRAWLOS configuration."
+        )
+    return hooks
+
+
+def record_sleep_suspend(
+    crawlos: "CRAWLOS", cur_ctx: Optional["CRAWLOSContext"], seconds: float
+) -> float:
+    """Park the workflow for a suspend-mode sleep, or return the seconds to sleep in place."""
+    if cur_ctx is None or not cur_ctx.is_workflow():
+        raise CRAWLOSException("sleep() must be called from within a workflow")
+    hooks = suspend_hooks(crawlos, "sleep")
+    attributes: TracedAttributes = {"name": "sleep"}
+    with EnterCRAWLOSStepCtx(attributes, cur_ctx) as ctx:
+        return hooks.sleep_suspend(ctx.workflow_id, ctx.curr_step_function_id, seconds)
 
 
 def write_stream(
