@@ -23,6 +23,7 @@ from crawlos._error import (
     CRAWLOSQueueDeduplicatedError,
     CRAWLOSStepTimeoutError,
     CRAWLOSUnexpectedStepError,
+    CRAWLOSWorkflowConflictIDError,
 )
 from crawlos._registrations import DEFAULT_MAX_RECOVERY_ATTEMPTS
 from crawlos._schemas.system_database import SystemSchema
@@ -997,6 +998,38 @@ def test_recv_consume_idempotent_on_timeout(crawlos: CRAWLOS) -> None:
             )
         ).fetchall()
     assert len(unconsumed) == 1
+
+
+def test_recv_consume_recorded_rejects_stale_owner(crawlos: CRAWLOS) -> None:
+    """The recorded-result path of recv_consume checks ownership like the consume path does."""
+    dest_id = str(uuid.uuid4())
+    _make_status_row(crawlos, dest_id)
+    owner = str(uuid.uuid4())
+    with crawlos._sys_db.engine.begin() as c:
+        c.execute(
+            sa.update(SystemSchema.workflow_status)
+            .where(SystemSchema.workflow_status.c.workflow_uuid == dest_id)
+            .values(owner_xid=owner)
+        )
+    CRAWLOS.send(dest_id, "msg")
+    function_id = 1
+    start_time = int(time.time() * 1000)
+    assert crawlos._sys_db.recv_consume(dest_id, function_id, None, start_time) == "msg"
+
+    def consume_as(owner_xid: str) -> Any:
+        ctx = CRAWLOSContext()
+        ctx.workflow_id = dest_id
+        ctx.owner_xid = owner_xid
+        prev = get_local_crawlos_context()
+        _set_local_crawlos_context(ctx)
+        try:
+            return crawlos._sys_db.recv_consume(dest_id, function_id, None, start_time)
+        finally:
+            _set_local_crawlos_context(prev)
+
+    with pytest.raises(CRAWLOSWorkflowConflictIDError):
+        consume_as(str(uuid.uuid4()))
+    assert consume_as(owner) == "msg"
 
 
 class _RetryOnceEngine:
