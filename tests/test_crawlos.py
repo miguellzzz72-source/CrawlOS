@@ -26,6 +26,7 @@ from crawlos import (
     CRAWLOSContextEnsure,
     CRAWLOSContextSetAuth,
     EnqueueOptions,
+    Queue,
     SendMessage,
     SetWorkflowID,
     SetWorkflowTimeout,
@@ -2273,13 +2274,20 @@ def test_recovery_appversion(config: CRAWLOSConfig) -> None:
     assert len(workflow_handles) == 1
     assert workflow_handles[0].get_result() == input
 
-    # Change the workflow status to pending
+    # Mark it pending on the dead executor again
     with crawlos._sys_db.engine.begin() as c:
         c.execute(
             sa.update(SystemSchema.workflow_status)
-            .values({"status": "PENDING", "name": test_workflow.__qualname__})
+            .values(
+                {
+                    "status": "PENDING",
+                    "name": test_workflow.__qualname__,
+                    "executor_id": "testexecutor",
+                }
+            )
             .where(SystemSchema.workflow_status.c.workflow_uuid == wfuuid)
         )
+    old_version = GlobalParams.app_version
 
     # Now reconstruct a "modified application" with a different application version
     CRAWLOS.destroy(destroy_registry=True)
@@ -2291,12 +2299,166 @@ def test_recovery_appversion(config: CRAWLOSConfig) -> None:
 
     CRAWLOS.launch()
 
-    # The workflow should not recover
+    # It is re-enqueued on its own version, which this process does not run
+    assert GlobalParams.app_version != old_version
     workflow_handles = CRAWLOS._recover_pending_workflows(["testexecutor"])
-    assert len(workflow_handles) == 0
+    assert [h.get_workflow_id() for h in workflow_handles] == [wfuuid]
+    stat = workflow_handles[0].get_status()
+    assert stat.status == "ENQUEUED"
+    assert stat.app_version == old_version
 
     # Clean up the environment variable
     del os.environ["CRAWLOS__VMID"]
+
+
+def test_recover_workflows(crawlos: CRAWLOS) -> None:
+    wf_counter = 0
+
+    @CRAWLOS.workflow()
+    def target_workflow(x: int) -> int:
+        nonlocal wf_counter
+        wf_counter += 1
+        return x
+
+    @CRAWLOS.workflow()
+    def recovering_workflow(executor_ids: List[str]) -> List[str]:
+        return [h.get_workflow_id() for h in CRAWLOS.recover_workflows(executor_ids)]
+
+    @CRAWLOS.step()
+    def recovering_step(executor_ids: List[str]) -> List[str]:
+        return [h.get_workflow_id() for h in CRAWLOS.recover_workflows(executor_ids)]
+
+    @CRAWLOS.workflow()
+    def workflow_with_recovering_step(executor_ids: List[str]) -> List[str]:
+        return recovering_step(executor_ids)
+
+    def mark_pending(wfid: str, executor_id: str) -> None:
+        with crawlos._sys_db.engine.begin() as c:
+            c.execute(
+                sa.update(SystemSchema.workflow_status)
+                .values({"status": "PENDING", "executor_id": executor_id})
+                .where(SystemSchema.workflow_status.c.workflow_uuid == wfid)
+            )
+
+    wfid = str(uuid.uuid4())
+    with SetWorkflowID(wfid):
+        assert target_workflow(5) == 5
+    mark_pending(wfid, "dead-executor")
+
+    # Only the named executors' workflows are recovered
+    assert CRAWLOS.recover_workflows(["other-executor"]) == []
+    handles = CRAWLOS.recover_workflows(["dead-executor"])
+    assert [h.get_workflow_id() for h in handles] == [wfid]
+    assert handles[0].get_result() == 5
+    assert wf_counter == 2
+    stat = handles[0].get_status()
+    assert stat.executor_id == GlobalParams.executor_id
+    assert stat.recovery_attempts == 2
+
+    # A workflow owned by a live executor is not recovered for the dead one
+    mark_pending(wfid, GlobalParams.executor_id)
+    assert CRAWLOS.recover_workflows(["dead-executor"]) == []
+
+    # Recovery is rejected from within a workflow or step and re-enqueues nothing
+    mark_pending(wfid, "dead-executor")
+    with pytest.raises(CRAWLOSException, match="within a workflow or step"):
+        recovering_workflow(["dead-executor"])
+    with pytest.raises(CRAWLOSException, match="within a workflow or step"):
+        workflow_with_recovering_step(["dead-executor"])
+    untouched = CRAWLOS.get_workflow_status(wfid)
+    assert untouched is not None
+    assert untouched.status == "PENDING"
+    assert untouched.executor_id == "dead-executor"
+    assert wf_counter == 2
+
+
+def test_recover_workflows_skips_stale_rows(
+    crawlos: CRAWLOS, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    @CRAWLOS.workflow()
+    def target_workflow(x: int) -> int:
+        return x
+
+    def set_row(wfid: str, values: dict[str, str]) -> None:
+        with crawlos._sys_db.engine.begin() as c:
+            c.execute(
+                sa.update(SystemSchema.workflow_status)
+                .values(values)
+                .where(SystemSchema.workflow_status.c.workflow_uuid == wfid)
+            )
+
+    wfid = str(uuid.uuid4())
+    with SetWorkflowID(wfid):
+        assert target_workflow(5) == 5
+    set_row(wfid, {"status": "PENDING", "executor_id": "dead-executor"})
+    stale = crawlos._sys_db.get_pending_workflows(
+        "dead-executor", GlobalParams.app_version
+    )
+    assert [w.workflow_id for w in stale] == [wfid]
+
+    # The workflow completes between recovery's select and its re-enqueue
+    set_row(wfid, {"status": "SUCCESS"})
+    monkeypatch.setattr(
+        crawlos._sys_db, "get_pending_workflows", lambda *args, **kwargs: stale
+    )
+    assert CRAWLOS.recover_workflows(["dead-executor"]) == []
+    stat = CRAWLOS.get_workflow_status(wfid)
+    assert stat is not None
+    assert stat.status == "SUCCESS"
+
+
+def test_recover_workflows_any_version(
+    config: CRAWLOSConfig, cleanup_test_databases: None
+) -> None:
+    queue_name = "recover-any-version"
+
+    def launch(version: str) -> Tuple[CRAWLOS, Queue, Callable[[str], str]]:
+        config["application_version"] = version
+        CRAWLOS.destroy(destroy_registry=True)
+        crawlos = CRAWLOS(config=config)
+
+        @CRAWLOS.workflow()
+        def target_workflow(x: str) -> str:
+            return x
+
+        CRAWLOS.launch()
+        queue = CRAWLOS.register_queue(queue_name, global_concurrency=1)
+        return crawlos, queue, target_workflow
+
+    crawlos, queue, target_workflow = launch("v1")
+    wfid = str(uuid.uuid4())
+    with SetWorkflowID(wfid):
+        assert queue.enqueue(target_workflow, "v1").get_result() == "v1"
+    with crawlos._sys_db.engine.begin() as c:
+        c.execute(
+            sa.update(SystemSchema.workflow_status)
+            .values(
+                {
+                    "status": "PENDING",
+                    "executor_id": "dead-executor",
+                    "queue_name": queue_name,
+                }
+            )
+            .where(SystemSchema.workflow_status.c.workflow_uuid == wfid)
+        )
+
+    # A v2 process recovers the dead executor's v1 workflow, freeing the queue's only slot
+    crawlos, queue, target_workflow = launch("v2")
+    assert crawlos._sys_db.count_pending_queue_workflows(queue_name) == 1
+    handles = CRAWLOS.recover_workflows(["dead-executor"])
+    assert [h.get_workflow_id() for h in handles] == [wfid]
+    assert crawlos._sys_db.count_pending_queue_workflows(queue_name) == 0
+
+    # v2 runs its own work but skips the older v1 workflow ahead of it
+    assert queue.enqueue(target_workflow, "v2").get_result() == "v2"
+    stat = CRAWLOS.get_workflow_status(wfid)
+    assert stat is not None
+    assert stat.status == "ENQUEUED"
+    assert stat.app_version == "v1"
+
+    # A v1 process runs it
+    launch("v1")
+    assert CRAWLOS.retrieve_workflow(wfid).get_result() == "v1"
 
 
 def test_conductor_key_keeps_cloud_executor_id(

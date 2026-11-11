@@ -25,7 +25,11 @@ from crawlos._context import (
     get_workflow_start_options,
 )
 from crawlos._crawlos import WorkflowHandle
-from crawlos._error import CRAWLOSAwaitedWorkflowCancelledError, CRAWLOSPatchNondeterminismError
+from crawlos._error import (
+    CRAWLOSAwaitedWorkflowCancelledError,
+    CRAWLOSException,
+    CRAWLOSPatchNondeterminismError,
+)
 from crawlos._event_loop import BackgroundEventLoop
 from crawlos._schemas.system_database import SystemSchema
 from tests.conftest import retry_until_success
@@ -1235,6 +1239,40 @@ async def test_workflow_recovery_async(crawlos: CRAWLOS, config: CRAWLOSConfig) 
     stat = await CRAWLOS.get_workflow_status_async(workflow_id)
     assert stat
     assert stat.recovery_attempts == 2
+
+
+@pytest.mark.asyncio
+async def test_recover_workflows_async(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.workflow()
+    async def target_workflow(x: int) -> int:
+        return x
+
+    @CRAWLOS.workflow()
+    async def recovering_workflow() -> int:
+        return len(await CRAWLOS.recover_workflows_async(["dead-executor"]))
+
+    wfid = str(uuid.uuid4())
+    with SetWorkflowID(wfid):
+        assert (await target_workflow(5)) == 5
+    with crawlos._sys_db.engine.begin() as c:
+        c.execute(
+            sa.update(SystemSchema.workflow_status)
+            .values({"status": "PENDING", "executor_id": "dead-executor"})
+            .where(SystemSchema.workflow_status.c.workflow_uuid == wfid)
+        )
+
+    # The sync variant refuses to run on the event loop
+    with pytest.raises(RuntimeError, match="recover_workflows_async"):
+        CRAWLOS.recover_workflows(["dead-executor"])
+
+    # Recovery is rejected from within a workflow
+    with pytest.raises(CRAWLOSException, match="within a workflow or step"):
+        await recovering_workflow()
+
+    handles = await CRAWLOS.recover_workflows_async(["dead-executor"])
+    assert [h.get_workflow_id() for h in handles] == [wfid]
+    assert (await handles[0].get_result()) == 5
+    assert await CRAWLOS.recover_workflows_async(["dead-executor"]) == []
 
 
 @pytest.mark.asyncio
