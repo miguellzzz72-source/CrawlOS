@@ -1,13 +1,19 @@
 import threading
 import time
 import uuid
-from typing import Any, List
+from typing import Any, Callable, List, Optional
 
 import pytest
 import sqlalchemy as sa
 from sqlalchemy.exc import OperationalError
 
-from crawlos import CRAWLOS, CRAWLOSClient, SetWorkflowID, WorkflowHandle
+from crawlos import (
+    CRAWLOS,
+    CRAWLOSClient,
+    SetEnqueueOptions,
+    SetWorkflowID,
+    WorkflowHandle,
+)
 from crawlos._error import (
     CRAWLOSAwaitedWorkflowCancelledError,
     CRAWLOSAwaitedWorkflowMaxRecoveryAttemptsExceeded,
@@ -860,10 +866,14 @@ def test_cancel_resume_queue(crawlos: CRAWLOS) -> None:
 
     retry_until_success(execution_left, interval=0.1, max_attempts=100)
     assert steps_completed == 1
-    assert CRAWLOS.get_workflow_status(wfid).status == "CANCELLED"  # type: ignore[union-attr]
+    cancelled = CRAWLOS.get_workflow_status(wfid)
+    assert cancelled is not None
+    assert cancelled.status == "CANCELLED"
+    assert cancelled.queue_name == "test_queue"
 
-    # Resume the workflow. Verify it completes successfully.
+    # Resume the workflow back onto its queue. Verify it completes successfully.
     handle = CRAWLOS.resume_workflow(wfid)
+    assert handle.get_status().queue_name == "test_queue"
     assert handle.get_result() == input
     assert steps_completed == 2
 
@@ -1415,6 +1425,145 @@ def test_resume_and_fork_to_queue(crawlos: CRAWLOS) -> None:
     assert forked_handle.get_result() == output
     assert step_one_count == 1  # Step 1 replayed from checkpoint
     assert step_two_count == 2  # Step 2 was re-executed
+
+    assert queue_entries_are_cleaned_up(crawlos)
+
+
+def _cancel_delayed(queue_name: str, count: int, workflow: Any) -> List[str]:
+    """Enqueue delayed workflows on a partitioned queue and cancel them before they run."""
+    ids = [str(uuid.uuid4()) for _ in range(count)]
+    for i, wfid in enumerate(ids):
+        with (
+            SetWorkflowID(wfid),
+            SetEnqueueOptions(queue_partition_key="p0", priority=3, delay_seconds=3600),
+        ):
+            CRAWLOS.enqueue_workflow(queue_name, workflow, i)
+    CRAWLOS.cancel_workflows(ids)
+    return ids
+
+
+def _queue_columns(workflow_id: str) -> tuple[Any, Any, Any]:
+    status = CRAWLOS.get_workflow_status(workflow_id)
+    assert status is not None
+    return (status.queue_name, status.queue_partition_key, status.priority)
+
+
+def test_management_keeps_queue(crawlos: CRAWLOS, client: CRAWLOSClient) -> None:
+    @CRAWLOS.workflow()
+    def echo(x: int) -> int:
+        return x
+
+    @CRAWLOS.workflow()
+    def parent() -> str:
+        with SetEnqueueOptions(
+            queue_partition_key="p0", priority=3, delay_seconds=3600
+        ):
+            return CRAWLOS.enqueue_workflow("keep_queue", echo, 0).workflow_id
+
+    CRAWLOS.register_queue("keep_queue", partition_concurrency=2)
+    CRAWLOS.register_queue("other_queue")
+
+    # Cancelling children keeps their queue, partition key, and priority
+    parent_id = str(uuid.uuid4())
+    with SetWorkflowID(parent_id):
+        child_id = parent()
+    CRAWLOS.cancel_workflow(parent_id, cancel_children=True)
+    assert CRAWLOS.get_workflow_status(child_id).status == "CANCELLED"  # type: ignore[union-attr]
+    assert _queue_columns(child_id) == ("keep_queue", "p0", 3)
+
+    # A plain resume puts it back where it was
+    handle = CRAWLOS.resume_workflow(child_id)
+    assert _queue_columns(child_id) == ("keep_queue", "p0", 3)
+    assert handle.get_result() == 0
+
+    # Each resume variant changes only the partition key. Columns are checked before
+    # each result, so a regression fails instead of hanging on a stuck partition.
+    variants: List[Callable[[List[str], str], List[Any]]] = [
+        lambda ids, key: [
+            client.resume_workflow(i, queue_partition_key=key) for i in ids
+        ],
+        lambda ids, key: client.resume_workflows(ids, queue_partition_key=key),
+        lambda ids, key: [
+            CRAWLOS.resume_workflow(i, queue_partition_key=key) for i in ids
+        ],
+        lambda ids, key: CRAWLOS.resume_workflows(ids, queue_partition_key=key),
+    ]
+    for n, resume in enumerate(variants):
+        ids = _cancel_delayed("keep_queue", 2, echo)
+        handles = resume(ids, f"k{n}")
+        assert [_queue_columns(i) for i in ids] == [("keep_queue", f"k{n}", 3)] * 2
+        assert [h.get_result() for h in handles] == [0, 1]
+
+    # A queue name changes only the queue; naming its own partitioned queue keeps the key
+    for queue in ("keep_queue", "other_queue"):
+        [wfid] = _cancel_delayed("keep_queue", 1, echo)
+        handle = CRAWLOS.resume_workflow(wfid, queue_name=queue)
+        assert _queue_columns(wfid) == (queue, "p0", 3)
+        assert handle.get_result() == 0
+
+    # Forks inherit queue, key, and priority; a key or a queue overrides only itself
+    fork_cases: List[tuple[Optional[str], Optional[str], tuple[str, str, int]]] = [
+        (None, None, ("keep_queue", "p0", 3)),
+        (None, "f", ("keep_queue", "f", 3)),
+        ("other_queue", None, ("other_queue", "p0", 3)),
+    ]
+    for queue_name, key, expected in fork_cases:
+        forked = CRAWLOS.fork_workflow(
+            child_id, 1, queue_name=queue_name, queue_partition_key=key
+        )
+        assert _queue_columns(forked.get_workflow_id()) == expected
+        assert forked.get_result() == 0
+
+    assert queue_entries_are_cleaned_up(crawlos)
+
+
+@pytest.mark.asyncio
+async def test_management_keeps_queue_async(crawlos: CRAWLOS, client: CRAWLOSClient) -> None:
+    @CRAWLOS.workflow()
+    async def echo(x: int) -> int:
+        return x
+
+    await CRAWLOS.register_queue_async("keep_queue_async", partition_concurrency=2)
+
+    async def queue_columns(workflow_id: str) -> tuple[Any, Any, Any]:
+        status = await CRAWLOS.get_workflow_status_async(workflow_id)
+        assert status is not None
+        return (status.queue_name, status.queue_partition_key, status.priority)
+
+    async def resume_each(ids: List[str], key: str) -> List[Any]:
+        return [
+            await CRAWLOS.resume_workflow_async(i, queue_partition_key=key) for i in ids
+        ]
+
+    async def client_resume_each(ids: List[str], key: str) -> List[Any]:
+        return [
+            await client.resume_workflow_async(i, queue_partition_key=key) for i in ids
+        ]
+
+    async def resume_bulk(ids: List[str], key: str) -> List[Any]:
+        return list(await CRAWLOS.resume_workflows_async(ids, queue_partition_key=key))
+
+    async def client_resume_bulk(ids: List[str], key: str) -> List[Any]:
+        return list(await client.resume_workflows_async(ids, queue_partition_key=key))
+
+    # Each async resume variant changes only the partition key
+    for n, resume in enumerate(
+        [resume_each, resume_bulk, client_resume_each, client_resume_bulk]
+    ):
+        ids = [str(uuid.uuid4()) for _ in range(2)]
+        for i, wfid in enumerate(ids):
+            with (
+                SetWorkflowID(wfid),
+                SetEnqueueOptions(
+                    queue_partition_key="p0", priority=3, delay_seconds=3600
+                ),
+            ):
+                await CRAWLOS.enqueue_workflow_async("keep_queue_async", echo, i)
+        await CRAWLOS.cancel_workflows_async(ids)
+        handles = await resume(ids, f"k{n}")
+        expected = [("keep_queue_async", f"k{n}", 3)] * 2
+        assert [await queue_columns(i) for i in ids] == expected
+        assert [await h.get_result() for h in handles] == [0, 1]
 
     assert queue_entries_are_cleaned_up(crawlos)
 
