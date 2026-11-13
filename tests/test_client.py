@@ -9,8 +9,20 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Optional, TypedDict
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    Dict,
+    List,
+    NamedTuple,
+    Optional,
+    TypedDict,
+    cast,
+)
 
 import psycopg
 import pytest
@@ -23,21 +35,29 @@ from sqlalchemy.orm import Session
 
 from crawlos import (
     CRAWLOS,
+    ClientScheduleInput,
     CRAWLOSClient,
     CRAWLOSConfig,
     EnqueueOptions,
     SendMessage,
     SetWorkflowID,
 )
+from crawlos._context import CRAWLOSContext, child_workflow_id
 from crawlos._crawlos import WorkflowHandle, WorkflowHandleAsync
-from crawlos._error import CRAWLOSException, CRAWLOSNonExistentWorkflowError
+from crawlos._error import (
+    CRAWLOSException,
+    CRAWLOSNonExistentWorkflowError,
+    CRAWLOSWorkflowIDInUseError,
+)
 from crawlos._outcome import NoResult
+from crawlos._queue import Queue, QueueRateLimit
 from crawlos._schemas.system_database import SystemSchema
+from crawlos._shard_keys import bound_shard_key
 from crawlos._sys_db import db_retry
 from crawlos._utils import retriable_sqlite_exception
 from tests import client_collateral
 from tests.client_collateral import event_test, retrieve_test, send_test
-from tests.conftest import TestOtelType, wait_for_client_listener
+from tests.conftest import TestOtelType, using_sharding, wait_for_client_listener
 
 
 class Person(TypedDict):
@@ -1630,3 +1650,985 @@ def test_client_auth(crawlos: CRAWLOS, client: CRAWLOSClient) -> None:
     assert list_results[0].authenticated_user == user
     assert list_results[0].authenticated_roles == roles
     assert list_results[0].assumed_role is None
+
+
+def test_client_list_workflows_is_a_step_in_a_workflow(
+    crawlos: CRAWLOS, client: CRAWLOSClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    listings = 0
+    failing = False
+    list_workflows = client._sys_db.list_workflows
+
+    def counting_list_workflows(**filters: Any) -> Any:
+        nonlocal listings
+        listings += 1
+        if failing:
+            raise RuntimeError("listing failed")
+        return list_workflows(**filters)
+
+    monkeypatch.setattr(client._sys_db, "list_workflows", counting_list_workflows)
+
+    @CRAWLOS.step()
+    def listing_step(target: str) -> int:
+        return len(client.list_workflows(workflow_ids=[target]))
+
+    @CRAWLOS.workflow()
+    def listed_workflow() -> str:
+        return "listed"
+
+    @CRAWLOS.workflow()
+    def listing_workflow(target: str) -> list[str]:
+        found = client.list_workflows(workflow_ids=[target])
+        assert listing_step(target) == 1
+        return [w.workflow_id for w in found]
+
+    @CRAWLOS.workflow()
+    def failing_workflow() -> str:
+        try:
+            client.list_workflows()
+        except RuntimeError as e:
+            return str(e)
+        return "listed"
+
+    target = CRAWLOS.start_workflow(listed_workflow)
+    assert target.get_result() == "listed"
+
+    handle = CRAWLOS.start_workflow(listing_workflow, target.workflow_id)
+    assert handle.get_result() == [target.workflow_id]
+    assert listings == 2
+
+    # The call from the workflow body is a step; the call from inside a step is not.
+    steps = CRAWLOS.list_workflow_steps(handle.workflow_id)
+    assert [(s["function_id"], s["function_name"]) for s in steps] == [
+        (1, "CRAWLOSClient.listWorkflows"),
+        (2, listing_step.__qualname__),
+    ]
+    recorded = steps[0]["output"]
+    assert recorded is not None
+    assert [w.workflow_id for w in recorded] == [target.workflow_id]
+    assert recorded[0].status == "SUCCESS"
+    assert steps[0]["error"] is None
+
+    # A replay returns the recorded listing instead of asking the client again.
+    forked = CRAWLOS.fork_workflow(handle.workflow_id, 3)
+    assert forked.get_result() == [target.workflow_id]
+    assert listings == 2
+
+    # A listing that fails is recorded as the step's error and raised unchanged.
+    failing = True
+    failed = CRAWLOS.start_workflow(failing_workflow)
+    assert failed.get_result() == "listing failed"
+    assert listings == 3
+    steps = CRAWLOS.list_workflow_steps(failed.workflow_id)
+    assert [(s["function_id"], s["function_name"]) for s in steps] == [
+        (1, "CRAWLOSClient.listWorkflows")
+    ]
+    assert isinstance(steps[0]["error"], RuntimeError)
+
+
+@pytest.mark.asyncio
+async def test_client_list_workflows_async_is_a_step_in_a_workflow(
+    crawlos: CRAWLOS, client: CRAWLOSClient
+) -> None:
+    @CRAWLOS.step()
+    async def a_step() -> str:
+        return "stepped"
+
+    @CRAWLOS.workflow()
+    async def listed_workflow() -> str:
+        return "listed"
+
+    @CRAWLOS.workflow()
+    async def listing_workflow(target: str) -> list[str]:
+        with pytest.raises(RuntimeError, match="list_workflows_async"):
+            client.list_workflows(workflow_ids=[target])
+
+        # A sync handle has no async variant of its own; its blocking calls are refused too.
+        def retrieve() -> WorkflowHandle[str]:
+            return client.retrieve_workflow(target)
+
+        sync_handle = await asyncio.to_thread(retrieve)
+        with pytest.raises(RuntimeError, match=r"get_result\(\) was called"):
+            sync_handle.get_result()
+        with pytest.raises(RuntimeError, match=r"get_status\(\) was called"):
+            sync_handle.get_status()
+        found = await client.list_workflows_async(workflow_ids=[target])
+        await a_step()
+        return [w.workflow_id for w in found]
+
+    target = await CRAWLOS.start_workflow_async(listed_workflow)
+    assert await target.get_result() == "listed"
+
+    handle = await CRAWLOS.start_workflow_async(listing_workflow, target.workflow_id)
+    assert await handle.get_result() == [target.workflow_id]
+
+    steps = await CRAWLOS.list_workflow_steps_async(handle.workflow_id)
+    # A refused call reserves no step.
+    assert [(s["function_id"], s["function_name"]) for s in steps] == [
+        (1, "CRAWLOSClient.retrieveWorkflow"),
+        (2, "CRAWLOSClient.listWorkflows"),
+        (3, a_step.__qualname__),
+    ]
+    recorded = steps[1]["output"]
+    assert recorded is not None
+    assert [w.workflow_id for w in recorded] == [target.workflow_id]
+
+
+@dataclass
+class _StepTargets:
+    workflow_id: str
+    workflow_name: str
+    queue: str
+    schedule: str
+
+
+# Fires once a year, so no test sees it fire.
+_YEARLY = "0 0 0 1 1 *"
+
+
+class _ClientStepCase(NamedTuple):
+    steps: List[str]
+    call: Callable[[CRAWLOSClient, _StepTargets], Any]
+    call_async: Callable[[CRAWLOSClient, _StepTargets], Awaitable[Any]]
+
+
+async def _get_result_async(c: CRAWLOSClient, t: _StepTargets) -> Any:
+    handle: WorkflowHandleAsync[str] = await c.retrieve_workflow_async(t.workflow_id)
+    return await handle.get_result()
+
+
+async def _get_status_async(c: CRAWLOSClient, t: _StepTargets) -> Any:
+    handle: WorkflowHandleAsync[str] = await c.retrieve_workflow_async(t.workflow_id)
+    return await handle.get_status()
+
+
+async def _wait_first_async(c: CRAWLOSClient, t: _StepTargets) -> Any:
+    return await c.wait_first_async([await c.retrieve_workflow_async(t.workflow_id)])
+
+
+def _schedule_input(t: _StepTargets) -> ClientScheduleInput:
+    return {
+        "schedule_name": f"{t.schedule}-applied",
+        "workflow_name": t.workflow_name,
+        "schedule": _YEARLY,
+    }
+
+
+# One row per wrapped client method: the steps a workflow records when it makes the call.
+def _child_enqueue_options_for(t: _StepTargets) -> EnqueueOptions:
+    options: EnqueueOptions = {"queue_name": t.queue, "workflow_name": t.workflow_name}
+    # A child takes no key from its parent, so it is enqueued under the parent's explicitly.
+    if CRAWLOS.shard_key is not None:
+        options["shard_key"] = CRAWLOS.shard_key
+    return options
+
+
+_CLIENT_STEP_CASES: Dict[str, _ClientStepCase] = {
+    "enqueue": _ClientStepCase(
+        ["CRAWLOSClient.enqueue"],
+        lambda c, t: c.enqueue(_child_enqueue_options_for(t)),
+        lambda c, t: c.enqueue_async(_child_enqueue_options_for(t)),
+    ),
+    "retrieve_workflow": _ClientStepCase(
+        ["CRAWLOSClient.retrieveWorkflow"],
+        lambda c, t: c.retrieve_workflow(t.workflow_id),
+        lambda c, t: c.retrieve_workflow_async(t.workflow_id),
+    ),
+    "get_result": _ClientStepCase(
+        ["CRAWLOSClient.retrieveWorkflow", "CRAWLOSClient.getResult"],
+        lambda c, t: c.retrieve_workflow(t.workflow_id).get_result(),
+        _get_result_async,
+    ),
+    "get_status": _ClientStepCase(
+        ["CRAWLOSClient.retrieveWorkflow", "CRAWLOSClient.getStatus"],
+        lambda c, t: c.retrieve_workflow(t.workflow_id).get_status(),
+        _get_status_async,
+    ),
+    "wait_first": _ClientStepCase(
+        ["CRAWLOSClient.retrieveWorkflow", "CRAWLOSClient.waitFirst"],
+        lambda c, t: c.wait_first([c.retrieve_workflow(t.workflow_id)]),
+        _wait_first_async,
+    ),
+    "send": _ClientStepCase(
+        ["CRAWLOSClient.send"],
+        lambda c, t: c.send(t.workflow_id, "message"),
+        lambda c, t: c.send_async(t.workflow_id, "message"),
+    ),
+    "send_bulk": _ClientStepCase(
+        ["CRAWLOSClient.sendBulk"],
+        lambda c, t: c.send_bulk([SendMessage(t.workflow_id, "message")]),
+        lambda c, t: c.send_bulk_async([SendMessage(t.workflow_id, "message")]),
+    ),
+    "get_event": _ClientStepCase(
+        ["CRAWLOSClient.getEvent"],
+        lambda c, t: c.get_event(t.workflow_id, "key"),
+        lambda c, t: c.get_event_async(t.workflow_id, "key"),
+    ),
+    "cancel_workflow": _ClientStepCase(
+        ["CRAWLOSClient.cancelWorkflow"],
+        lambda c, t: c.cancel_workflow(t.workflow_id),
+        lambda c, t: c.cancel_workflow_async(t.workflow_id),
+    ),
+    "cancel_workflows": _ClientStepCase(
+        ["CRAWLOSClient.cancelWorkflows"],
+        lambda c, t: c.cancel_workflows([t.workflow_id]),
+        lambda c, t: c.cancel_workflows_async([t.workflow_id]),
+    ),
+    "update_workflow_attributes": _ClientStepCase(
+        ["CRAWLOSClient.updateWorkflowAttributes"],
+        lambda c, t: c.update_workflow_attributes(t.workflow_id, {"a": 1}),
+        lambda c, t: c.update_workflow_attributes_async(t.workflow_id, {"a": 1}),
+    ),
+    "delete_workflow": _ClientStepCase(
+        ["CRAWLOSClient.deleteWorkflow"],
+        lambda c, t: c.delete_workflow(t.workflow_id),
+        lambda c, t: c.delete_workflow_async(t.workflow_id),
+    ),
+    "delete_workflows": _ClientStepCase(
+        ["CRAWLOSClient.deleteWorkflows"],
+        lambda c, t: c.delete_workflows([t.workflow_id]),
+        lambda c, t: c.delete_workflows_async([t.workflow_id]),
+    ),
+    "resume_workflow": _ClientStepCase(
+        ["CRAWLOSClient.resumeWorkflow"],
+        lambda c, t: c.resume_workflow(t.workflow_id),
+        lambda c, t: c.resume_workflow_async(t.workflow_id),
+    ),
+    "resume_workflows": _ClientStepCase(
+        ["CRAWLOSClient.resumeWorkflows"],
+        lambda c, t: c.resume_workflows([t.workflow_id]),
+        lambda c, t: c.resume_workflows_async([t.workflow_id]),
+    ),
+    "rewind_workflow": _ClientStepCase(
+        ["CRAWLOSClient.rewindWorkflow"],
+        lambda c, t: c.rewind_workflow(t.workflow_id),
+        lambda c, t: c.rewind_workflow_async(t.workflow_id),
+    ),
+    "set_workflow_delay": _ClientStepCase(
+        ["CRAWLOSClient.setWorkflowDelay"],
+        lambda c, t: c.set_workflow_delay(t.workflow_id, delay_seconds=1),
+        lambda c, t: c.set_workflow_delay_async(t.workflow_id, delay_seconds=1),
+    ),
+    "list_workflows": _ClientStepCase(
+        ["CRAWLOSClient.listWorkflows"],
+        lambda c, t: c.list_workflows(),
+        lambda c, t: c.list_workflows_async(),
+    ),
+    "list_queued_workflows": _ClientStepCase(
+        ["CRAWLOSClient.listQueuedWorkflows"],
+        lambda c, t: c.list_queued_workflows(),
+        lambda c, t: c.list_queued_workflows_async(),
+    ),
+    "list_workflow_steps": _ClientStepCase(
+        ["CRAWLOSClient.listWorkflowSteps"],
+        lambda c, t: c.list_workflow_steps(t.workflow_id),
+        lambda c, t: c.list_workflow_steps_async(t.workflow_id),
+    ),
+    "fork_workflow": _ClientStepCase(
+        ["CRAWLOSClient.forkWorkflow"],
+        lambda c, t: c.fork_workflow(t.workflow_id, 1),
+        lambda c, t: c.fork_workflow_async(t.workflow_id, 1),
+    ),
+    "read_stream_offset": _ClientStepCase(
+        ["CRAWLOSClient.readStreamOffset"],
+        lambda c, t: c.read_stream_offset(t.workflow_id, "stream", 0),
+        lambda c, t: c.read_stream_offset_async(t.workflow_id, "stream", 0),
+    ),
+    "register_queue": _ClientStepCase(
+        ["CRAWLOSClient.registerQueue"],
+        lambda c, t: c.register_queue(f"{t.queue}-registered"),
+        lambda c, t: c.register_queue_async(f"{t.queue}-registered"),
+    ),
+    "delete_queue": _ClientStepCase(
+        ["CRAWLOSClient.deleteQueue"],
+        lambda c, t: c.delete_queue(t.queue),
+        lambda c, t: c.delete_queue_async(t.queue),
+    ),
+    "list_queues": _ClientStepCase(
+        ["CRAWLOSClient.listQueues"],
+        lambda c, t: c.list_queues(),
+        lambda c, t: c.list_queues_async(),
+    ),
+    "create_schedule": _ClientStepCase(
+        ["CRAWLOSClient.createSchedule"],
+        lambda c, t: c.create_schedule(
+            schedule_name=f"{t.schedule}-created",
+            workflow_name=t.workflow_name,
+            schedule=_YEARLY,
+        ),
+        lambda c, t: c.create_schedule_async(
+            schedule_name=f"{t.schedule}-created",
+            workflow_name=t.workflow_name,
+            schedule=_YEARLY,
+        ),
+    ),
+    "list_schedules": _ClientStepCase(
+        ["CRAWLOSClient.listSchedules"],
+        lambda c, t: c.list_schedules(),
+        lambda c, t: c.list_schedules_async(),
+    ),
+    "get_schedule": _ClientStepCase(
+        ["CRAWLOSClient.getSchedule"],
+        lambda c, t: c.get_schedule(t.schedule),
+        lambda c, t: c.get_schedule_async(t.schedule),
+    ),
+    "delete_schedule": _ClientStepCase(
+        ["CRAWLOSClient.deleteSchedule"],
+        lambda c, t: c.delete_schedule(t.schedule),
+        lambda c, t: c.delete_schedule_async(t.schedule),
+    ),
+    # Without an async variant, an async workflow calls it in a thread.
+    "pause_schedule": _ClientStepCase(
+        ["CRAWLOSClient.pauseSchedule"],
+        lambda c, t: c.pause_schedule(t.schedule),
+        lambda c, t: c.pause_schedule_async(t.schedule),
+    ),
+    "resume_schedule": _ClientStepCase(
+        ["CRAWLOSClient.resumeSchedule"],
+        lambda c, t: c.resume_schedule(t.schedule),
+        lambda c, t: c.resume_schedule_async(t.schedule),
+    ),
+    "apply_schedules": _ClientStepCase(
+        ["CRAWLOSClient.applySchedules"],
+        lambda c, t: c.apply_schedules([_schedule_input(t)]),
+        lambda c, t: c.apply_schedules_async([_schedule_input(t)]),
+    ),
+    "list_application_versions": _ClientStepCase(
+        ["CRAWLOSClient.listApplicationVersions"],
+        lambda c, t: c.list_application_versions(),
+        lambda c, t: c.list_application_versions_async(),
+    ),
+    "get_latest_application_version": _ClientStepCase(
+        ["CRAWLOSClient.getLatestApplicationVersion"],
+        lambda c, t: c.get_latest_application_version(),
+        lambda c, t: c.get_latest_application_version_async(),
+    ),
+    "set_latest_application_version": _ClientStepCase(
+        ["CRAWLOSClient.setLatestApplicationVersion"],
+        lambda c, t: c.set_latest_application_version(CRAWLOS.application_version),
+        lambda c, t: c.set_latest_application_version_async(CRAWLOS.application_version),
+    ),
+    "rename_application": _ClientStepCase(
+        ["CRAWLOSClient.renameApplication"],
+        lambda c, t: c.rename_application("client-steps-old-app", "client-steps-app"),
+        lambda c, t: c.rename_application_async(
+            "client-steps-old-app", "client-steps-app"
+        ),
+    ),
+    "store_external_object": _ClientStepCase(
+        ["CRAWLOSClient.storeExternalObject"],
+        lambda c, t: c.store_external_object("value", owner_workflow_id=t.workflow_id),
+        lambda c, t: c.store_external_object_async(
+            "value", owner_workflow_id=t.workflow_id
+        ),
+    ),
+}
+
+
+class _FakeExternalStorage:
+    """Stands in for the CRAWLOS Enterprise external storage, returning a ref per store
+    and a fixed value per load."""
+
+    def __init__(self) -> None:
+        self.stored = 0
+
+    def store(self, value: Any, **kwargs: Any) -> Dict[str, Any]:
+        self.stored += 1
+        return {
+            "version": 1,
+            "store": "fake://bucket",
+            "key": f"{kwargs['owner_workflow_id']}/{self.stored}",
+            "size": len(value),
+            "sha256": "",
+            "serialization": "py_pickle",
+            "encoding": "raw",
+        }
+
+    async def store_async(self, value: Any, **kwargs: Any) -> Dict[str, Any]:
+        return self.store(value, **kwargs)
+
+    def get(self, ref: Any) -> str:
+        return "loaded"
+
+    async def get_async(self, ref: Any) -> str:
+        return self.get(ref)
+
+
+@pytest.mark.parametrize("case_name", list(_CLIENT_STEP_CASES))
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_client_calls_are_steps_in_a_workflow(
+    crawlos: CRAWLOS,
+    client: CRAWLOSClient,
+    mode: str,
+    case_name: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if case_name == "rename_application" and using_sharding():
+        pytest.skip(
+            "A sharded system database does not support renaming an application"
+        )
+    case = _CLIENT_STEP_CASES[case_name]
+    storage = _FakeExternalStorage()
+    monkeypatch.setattr(client, "_external_storage_field", storage)
+
+    @CRAWLOS.workflow()
+    def target_workflow() -> str:
+        CRAWLOS.set_event("key", "value")
+        CRAWLOS.write_stream("stream", "value")
+        return "done"
+
+    @CRAWLOS.workflow()
+    def calling_workflow(targets: _StepTargets) -> None:
+        case.call(client, targets)
+
+    @CRAWLOS.workflow()
+    async def calling_workflow_async(targets: _StepTargets) -> None:
+        await case.call_async(client, targets)
+
+    target = CRAWLOS.start_workflow(target_workflow)
+    assert target.get_result() == "done"
+    client.register_queue("client-steps-queue")
+    client.create_schedule(
+        schedule_name="client-steps-schedule",
+        workflow_name=target_workflow.__qualname__,
+        schedule=_YEARLY,
+    )
+    targets = _StepTargets(
+        workflow_id=target.workflow_id,
+        workflow_name=target_workflow.__qualname__,
+        queue="client-steps-queue",
+        schedule="client-steps-schedule",
+    )
+
+    caller = calling_workflow if mode == "sync" else calling_workflow_async
+    handle = CRAWLOS.start_workflow(caller, targets)
+    handle.get_result()
+
+    steps = CRAWLOS.list_workflow_steps(handle.workflow_id)
+    assert [s["function_name"] for s in steps] == case.steps
+    assert [s["function_id"] for s in steps] == list(range(1, len(case.steps) + 1))
+    assert [s["error"] for s in steps] == [None] * len(case.steps)
+
+    if case_name == "enqueue":
+        # The enqueued workflow is a child of the calling workflow, with a child's ID,
+        # and the calling workflow's step names it.
+        children = client.list_workflows(parent_workflow_id=handle.workflow_id)
+        assert [w.workflow_id for w in children] == [f"{handle.workflow_id}-1"]
+        assert children[0].parent_workflow_id == handle.workflow_id
+        assert steps[0]["child_workflow_id"] == f"{handle.workflow_id}-1"
+        assert steps[0]["output"] is None
+
+    if case_name == "set_latest_application_version":
+        # A replay returns the recorded step without promoting the version again.
+        promoted_at = client.get_latest_application_version()["version_timestamp"]
+        time.sleep(0.01)
+        CRAWLOS.fork_workflow(handle.workflow_id, 2).get_result()
+        latest = client.get_latest_application_version()
+        assert latest["version_name"] == CRAWLOS.application_version
+        assert latest["version_timestamp"] == promoted_at
+
+    if case_name == "store_external_object":
+        # The step records the ref, not the value, and a replay returns it without
+        # storing the value again.
+        assert storage.stored == 1
+        ref = cast(Dict[str, Any], steps[0]["output"])
+        assert ref["key"] == f"{target.workflow_id}/1"
+        CRAWLOS.fork_workflow(handle.workflow_id, 2).get_result()
+        assert storage.stored == 1
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_client_queue_in_a_workflow_is_rebuilt_from_its_step(
+    crawlos: CRAWLOS, client: CRAWLOSClient, mode: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    upserts = 0
+    upsert_queue = client._sys_db.upsert_queue
+
+    def counting_upsert_queue(*args: Any, **kwargs: Any) -> Any:
+        nonlocal upserts
+        upserts += 1
+        return upsert_queue(*args, **kwargs)
+
+    monkeypatch.setattr(client._sys_db, "upsert_queue", counting_upsert_queue)
+    name = "client-recorded-queue"
+    limiter: QueueRateLimit = {"limit": 5, "period": 2}
+
+    @CRAWLOS.step()
+    def a_step() -> None:
+        return None
+
+    def described(queue: Queue) -> List[Any]:
+        # The cached fields, as the public getters read the database again.
+        return [
+            queue.name,
+            queue._worker_concurrency,
+            queue._limiter,
+            queue._client_system_database is client._sys_db,
+        ]
+
+    @CRAWLOS.workflow()
+    def registering_workflow() -> List[Any]:
+        queue = client.register_queue(name, worker_concurrency=3, limiter=limiter)
+        # A plain read that takes no step.
+        assert client.retrieve_queue(name) is not None
+        a_step()
+        return described(queue)
+
+    @CRAWLOS.workflow()
+    async def registering_workflow_async() -> List[Any]:
+        queue = await client.register_queue_async(
+            name, worker_concurrency=3, limiter=limiter
+        )
+        assert await client.retrieve_queue_async(name) is not None
+        a_step()
+        return described(queue)
+
+    registering = registering_workflow if mode == "sync" else registering_workflow_async
+    handle = CRAWLOS.start_workflow(registering)
+    recorded = [name, 3, {"limit": 5, "period": 2}, True]
+    assert handle.get_result() == recorded
+    assert upserts == 1
+    steps = CRAWLOS.list_workflow_steps(handle.workflow_id)
+    assert [s["function_name"] for s in steps] == [
+        "CRAWLOSClient.registerQueue",
+        a_step.__qualname__,
+    ]
+
+    # A replay rebuilds the recorded queue on the client instead of registering it again.
+    client.register_queue(name, worker_concurrency=4)
+    upserts = 0
+    replay = CRAWLOS.fork_workflow(handle.workflow_id, 2)
+    assert replay.get_result() == recorded
+    assert upserts == 0
+
+
+def _in_transaction(c: CRAWLOSClient, write: Callable[[sa.Connection], Any]) -> None:
+    with c._sys_db.engine.begin() as conn:
+        write(conn)
+
+
+_BACKFILL_START = datetime(2024, 12, 31, 12, tzinfo=timezone.utc)
+
+# One row per refused client method: the call a workflow body may not make.
+_CLIENT_REFUSED_CASES: Dict[str, Callable[[CRAWLOSClient, _StepTargets], Any]] = {
+    "check_connection": lambda c, t: c.check_connection(),
+    "check_connection_async": lambda c, t: c.check_connection_async(),
+    "load_external_object": lambda c, t: c.load_external_object(cast(Any, {})),
+    "load_external_object_async": lambda c, t: c.load_external_object_async(
+        cast(Any, {})
+    ),
+    "enqueue_in_transaction": lambda c, t: _in_transaction(
+        c,
+        lambda conn: c.enqueue_in_transaction(conn, _child_enqueue_options_for(t)),
+    ),
+    "send_in_transaction": lambda c, t: _in_transaction(
+        c, lambda conn: c.send_in_transaction(conn, t.workflow_id, "message")
+    ),
+    "send_bulk_in_transaction": lambda c, t: _in_transaction(
+        c,
+        lambda conn: c.send_bulk_in_transaction(
+            conn, [SendMessage(t.workflow_id, "message")]
+        ),
+    ),
+    "backfill_schedule": lambda c, t: c.backfill_schedule(
+        t.schedule, _BACKFILL_START, _BACKFILL_START + timedelta(days=1)
+    ),
+    "trigger_schedule": lambda c, t: c.trigger_schedule(t.schedule),
+}
+
+
+@pytest.mark.parametrize("method", list(_CLIENT_REFUSED_CASES))
+def test_client_calls_are_refused_in_a_workflow(
+    crawlos: CRAWLOS, client: CRAWLOSClient, method: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    call = _CLIENT_REFUSED_CASES[method]
+    refused = pytest.raises(
+        CRAWLOSException, match=f"CRAWLOSClient.{method} cannot be called from a workflow"
+    )
+    monkeypatch.setattr(client, "_external_storage_field", _FakeExternalStorage())
+
+    @CRAWLOS.workflow()
+    def target_workflow(
+        scheduled_at: Optional[datetime] = None, context: Any = None
+    ) -> None:
+        pass
+
+    @CRAWLOS.step()
+    def calling_step(targets: _StepTargets) -> None:
+        call(client, targets)
+
+    @CRAWLOS.step()
+    async def calling_step_async(targets: _StepTargets) -> None:
+        await call(client, targets)
+
+    @CRAWLOS.workflow()
+    def calling_workflow(targets: _StepTargets) -> None:
+        with refused:
+            call(client, targets)
+        calling_step(targets)
+
+    @CRAWLOS.workflow()
+    async def calling_workflow_async(targets: _StepTargets) -> None:
+        with refused:
+            await call(client, targets)
+        await calling_step_async(targets)
+
+    target = CRAWLOS.start_workflow(target_workflow)
+    target.get_result()
+    client.create_schedule(
+        schedule_name="client-refused-schedule",
+        workflow_name=target_workflow.__qualname__,
+        schedule=_YEARLY,
+    )
+    targets = _StepTargets(
+        workflow_id=target.workflow_id,
+        workflow_name=target_workflow.__qualname__,
+        queue="client-refused-queue",
+        schedule="client-refused-schedule",
+    )
+
+    is_async = method.endswith("_async")
+    caller = calling_workflow_async if is_async else calling_workflow
+    step = calling_step_async if is_async else calling_step
+    handle = CRAWLOS.start_workflow(caller, targets)
+    handle.get_result()
+
+    # Refused in the workflow body, before it takes a step ID, but allowed in a step.
+    steps = CRAWLOS.list_workflow_steps(handle.workflow_id)
+    assert [(s["function_id"], s["function_name"], s["error"]) for s in steps] == [
+        (1, step.__qualname__, None)
+    ]
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_client_read_stream_is_checkpointed_in_a_workflow(
+    crawlos: CRAWLOS, client: CRAWLOSClient, mode: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reads = 0
+    read_stream_values = client._sys_db.read_stream_values
+
+    def counting_read_stream_values(*args: Any) -> Any:
+        nonlocal reads
+        reads += 1
+        return read_stream_values(*args)
+
+    def record_on_the_client(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("a stream read is recorded to the workflow's database")
+
+    monkeypatch.setattr(
+        client._sys_db, "read_stream_values", counting_read_stream_values
+    )
+    monkeypatch.setattr(client._sys_db, "record_operation_result", record_on_the_client)
+    monkeypatch.setattr(
+        client._sys_db, "check_operation_execution", record_on_the_client
+    )
+
+    @CRAWLOS.workflow()
+    def writing_workflow() -> None:
+        CRAWLOS.write_stream("stream", "first")
+        CRAWLOS.write_stream("stream", "second")
+        CRAWLOS.close_stream("stream")
+
+    @CRAWLOS.step()
+    def reading_step(target: str) -> List[str]:
+        return list(client.read_stream(target, "stream"))
+
+    @CRAWLOS.workflow()
+    def reading_workflow(target: str) -> List[str]:
+        values = list(client.read_stream(target, "stream"))
+        assert reading_step(target) == values
+        return values
+
+    @CRAWLOS.workflow()
+    async def reading_workflow_async(target: str) -> List[str]:
+        # The blocking read is refused on the event loop, before it takes a step ID.
+        with pytest.raises(RuntimeError, match=r"read_stream\(\) was called"):
+            next(client.read_stream(target, "stream"))
+        values = [v async for v in client.read_stream_async(target, "stream")]
+        assert await asyncio.to_thread(reading_step, target) == values
+        return values
+
+    target = CRAWLOS.start_workflow(writing_workflow)
+    target.get_result()
+
+    workflow = reading_workflow if mode == "sync" else reading_workflow_async
+    handle = CRAWLOS.start_workflow(workflow, target.workflow_id)
+    assert handle.get_result() == ["first", "second"]
+
+    # One step per value read from the workflow body, and one for the end of the
+    # stream; the read from inside a step records nothing of its own.
+    steps = CRAWLOS.list_workflow_steps(handle.workflow_id)
+    assert [(s["function_id"], s["function_name"]) for s in steps] == [
+        (1, "CRAWLOSClient.readStream"),
+        (2, "CRAWLOSClient.readStream"),
+        (3, "CRAWLOSClient.readStream"),
+        (4, reading_step.__qualname__),
+    ]
+    assert [s["output"] for s in steps[:2]] == ["first", "second"]
+
+    # A replay yields the recorded values instead of reading the stream again.
+    reads_before_replay = reads
+    forked = CRAWLOS.fork_workflow(handle.workflow_id, 5)
+    assert forked.get_result() == ["first", "second"]
+    assert reads == reads_before_replay
+
+
+@pytest.mark.asyncio
+async def test_client_sync_method_is_refused_on_an_event_loop(
+    crawlos: CRAWLOS, client: CRAWLOSClient
+) -> None:
+    @CRAWLOS.workflow()
+    async def pausing_workflow() -> str:
+        with pytest.raises(RuntimeError, match="Use await pause_schedule_async"):
+            client.pause_schedule("client-steps-schedule")
+        return "refused"
+
+    handle = await CRAWLOS.start_workflow_async(pausing_workflow)
+    assert await handle.get_result() == "refused"
+    # A refused call reserves no step.
+    assert await CRAWLOS.list_workflow_steps_async(handle.workflow_id) == []
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_client_enqueue_in_a_workflow_records_its_child(
+    crawlos: CRAWLOS,
+    client: CRAWLOSClient,
+    mode: str,
+    monkeypatch: pytest.MonkeyPatch,
+    skip_with_sharding: None,
+) -> None:
+    inserts = 0
+    init_workflow = client._sys_db.init_workflow
+
+    def counting_init_workflow(status: Any, **kwargs: Any) -> Any:
+        nonlocal inserts
+        inserts += 1
+        return init_workflow(status, **kwargs)
+
+    monkeypatch.setattr(client._sys_db, "init_workflow", counting_init_workflow)
+
+    @CRAWLOS.workflow()
+    def child_workflow() -> str:
+        return "child"
+
+    client.register_queue("client-child-queue")
+    options: EnqueueOptions = {
+        "queue_name": "client-child-queue",
+        "workflow_name": child_workflow.__qualname__,
+    }
+
+    @CRAWLOS.step()
+    def a_step() -> None:
+        return None
+
+    @CRAWLOS.workflow()
+    def parent_workflow() -> str:
+        child: WorkflowHandle[str] = client.enqueue(options)
+        a_step()
+        return child.workflow_id
+
+    @CRAWLOS.workflow()
+    async def parent_workflow_async() -> str:
+        child: WorkflowHandleAsync[str] = await client.enqueue_async(options)
+        a_step()
+        return child.workflow_id
+
+    parent = parent_workflow if mode == "sync" else parent_workflow_async
+    handle = CRAWLOS.start_workflow(parent)
+    child_id = handle.get_result()
+    assert child_id == f"{handle.workflow_id}-1"
+    assert inserts == 1
+
+    steps = CRAWLOS.list_workflow_steps(handle.workflow_id)
+    assert [(s["function_name"], s["child_workflow_id"]) for s in steps] == [
+        ("CRAWLOSClient.enqueue", child_id),
+        (a_step.__qualname__, None),
+    ]
+
+    # A replay returns the recorded child instead of enqueueing again.
+    forked = CRAWLOS.fork_workflow(handle.workflow_id, 2)
+    assert forked.get_result() == child_id
+    assert inserts == 1
+
+    # An enqueue that fails is recorded as the step's error, and names no child.
+    def failing_init_workflow(status: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("enqueue failed")
+
+    monkeypatch.setattr(client._sys_db, "init_workflow", failing_init_workflow)
+    failed = CRAWLOS.start_workflow(parent)
+    with pytest.raises(RuntimeError, match="enqueue failed"):
+        failed.get_result()
+    steps = CRAWLOS.list_workflow_steps(failed.workflow_id)
+    assert [(s["function_name"], s["child_workflow_id"]) for s in steps] == [
+        ("CRAWLOSClient.enqueue", None)
+    ]
+    assert isinstance(steps[0]["error"], RuntimeError)
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_client_fork_in_a_workflow_takes_the_assigned_id(
+    crawlos: CRAWLOS, client: CRAWLOSClient, mode: str
+) -> None:
+    @CRAWLOS.workflow()
+    def target_workflow() -> str:
+        return "target"
+
+    @CRAWLOS.step()
+    def a_step() -> None:
+        return None
+
+    @CRAWLOS.workflow()
+    def forking_workflow(target_id: str, fork_id: str) -> str:
+        with SetWorkflowID(fork_id):
+            forked = client.fork_workflow(target_id, 1)
+        a_step()
+        return forked.workflow_id
+
+    @CRAWLOS.workflow()
+    async def forking_workflow_async(target_id: str, fork_id: str) -> str:
+        with SetWorkflowID(fork_id):
+            forked = await client.fork_workflow_async(target_id, 1)
+        a_step()
+        return forked.workflow_id
+
+    target = CRAWLOS.start_workflow(target_workflow)
+    assert target.get_result() == "target"
+
+    fork_id = str(uuid.uuid4())
+    forking = forking_workflow if mode == "sync" else forking_workflow_async
+    handle = CRAWLOS.start_workflow(forking, target.workflow_id, fork_id)
+    assert handle.get_result() == fork_id
+    assert CRAWLOS.retrieve_workflow(fork_id).get_result() == "target"
+
+    steps = CRAWLOS.list_workflow_steps(handle.workflow_id)
+    assert [s["function_name"] for s in steps] == [
+        "CRAWLOSClient.forkWorkflow",
+        a_step.__qualname__,
+    ]
+    assert steps[0]["output"] == fork_id
+
+    # A replay returns the recorded fork instead of forking again.
+    replay = CRAWLOS.fork_workflow(handle.workflow_id, 2)
+    assert replay.get_result() == fork_id
+    forks = client.list_workflows(forked_from=target.workflow_id)
+    assert [w.workflow_id for w in forks] == [fork_id]
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_client_fork_replay_leaves_the_assigned_id_consumed(
+    crawlos: CRAWLOS, client: CRAWLOSClient, mode: str
+) -> None:
+    @CRAWLOS.workflow()
+    def source() -> str:
+        return "source"
+
+    @CRAWLOS.workflow()
+    def child() -> str:
+        return "child"
+
+    @CRAWLOS.workflow()
+    def parent(source_id: str, fork_id: str) -> List[str]:
+        with SetWorkflowID(fork_id):
+            forked_id = client.fork_workflow(source_id, 1).workflow_id
+            # The block's ID went to the fork, so the child takes a derived ID.
+            return [forked_id, CRAWLOS.start_workflow(child).workflow_id]
+
+    @CRAWLOS.workflow()
+    async def parent_async(source_id: str, fork_id: str) -> List[str]:
+        with SetWorkflowID(fork_id):
+            forked = await client.fork_workflow_async(source_id, 1)
+            return [forked.workflow_id, CRAWLOS.start_workflow(child).workflow_id]
+
+    source_handle = CRAWLOS.start_workflow(source)
+    source_handle.get_result()
+    fork_id = str(uuid.uuid4())
+    forking = parent if mode == "sync" else parent_async
+    handle = CRAWLOS.start_workflow(forking, source_handle.workflow_id, fork_id)
+    forked_id, child_id = cast(List[str], handle.get_result())
+    assert forked_id == fork_id
+    child_step = next(
+        s["function_id"]
+        for s in CRAWLOS.list_workflow_steps(handle.workflow_id)
+        if s["child_workflow_id"] == child_id
+    )
+    assert child_id == f"{handle.workflow_id}-{child_step}"
+
+    # Replay the fork and start the child live, as recovery from a crash between them would.
+    replay = CRAWLOS.fork_workflow(handle.workflow_id, child_step)
+    assert replay.get_result() == [fork_id, f"{replay.workflow_id}-{child_step}"]
+
+
+def test_client_enqueue_binds_its_parents_shard_key(
+    client: CRAWLOSClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: List[Any] = []
+
+    def recording_init_workflow(status: Any, **kwargs: Any) -> Any:
+        parent_id = status["parent_workflow_id"]
+        seen.append((status["workflow_uuid"], parent_id, bound_shard_key(parent_id)))
+
+    monkeypatch.setattr(client._sys_db, "init_workflow", recording_init_workflow)
+
+    parent = CRAWLOSContext()
+    parent.workflow_id = "parent"
+    parent.function_id = 3
+    parent.shard_key = "parent-key"
+    options: EnqueueOptions = {"queue_name": "q", "workflow_name": "w"}
+
+    # A child does not take its parent's key. The parent's key is bound while the child's
+    # row is written, and only then.
+    resolved: EnqueueOptions = {
+        **options,
+        "workflow_id": child_workflow_id("parent", 3, "parent-key", None),
+    }
+    assert client._enqueue_from(parent, resolved, (), {}) == "parent-3"
+    assert seen == [("parent-3", "parent", "parent-key")]
+    assert bound_shard_key("parent") is None
+
+    # A child under another key keeps it, and carries its parent's key in its ID.
+    other: EnqueueOptions = {
+        **options,
+        "shard_key": "child-key",
+        "workflow_id": child_workflow_id("parent", 3, "parent-key", "child-key"),
+    }
+    assert client._enqueue_from(parent, other, (), {}) == "10:parent-key:parent-3"
+    assert seen[-1] == ("10:parent-key:parent-3", "parent", "parent-key")
+
+
+def test_client_enqueue_step_recognizes_its_own_child_when_run_again(
+    crawlos: CRAWLOS,
+    client: CRAWLOSClient,
+    skip_with_sharding: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client.register_queue("client-rerun-queue")
+    workflow_id = f"rerun-{uuid.uuid4()}"
+    options: EnqueueOptions = {
+        "queue_name": "client-rerun-queue",
+        "workflow_name": "w",
+        "workflow_id": workflow_id,
+        "workflow_id_reuse_policy": "reject",
+    }
+
+    def step(function_id: int) -> CRAWLOSContext:
+        ctx = CRAWLOSContext()
+        ctx.workflow_id = "parent"
+        ctx.function_id = function_id
+        return ctx
+
+    # The step enqueued its child, then crashed before it was recorded: running it again is no reuse.
+    assert client._enqueue_from(step(1), options, (), {}) == workflow_id
+    assert client._enqueue_from(step(1), options, (), {}) == workflow_id
+    assert len(client.list_workflows(workflow_ids=[workflow_id])) == 1
+
+    # Another step, or a caller outside a workflow, did not create the row.
+    with pytest.raises(CRAWLOSWorkflowIDInUseError):
+        client._enqueue_from(step(2), options, (), {})
+    with pytest.raises(CRAWLOSWorkflowIDInUseError):
+        client.enqueue(options)
+
+    # Nor did the same step of a workflow with the same ID in another application, whose
+    # own database is free to hold that ID.
+    monkeypatch.setattr(crawlos._sys_db, "app_name", "another-app")
+    with pytest.raises(CRAWLOSWorkflowIDInUseError):
+        client._enqueue_from(step(1), options, (), {})

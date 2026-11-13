@@ -268,19 +268,9 @@ def test_application_version_api_is_checkpointed(
     # The read step retries a dropped connection rather than record it.
     remaining = fail_once_in_workflows(monkeypatch, crawlos, "list_application_versions")
 
-    @CRAWLOS.step()
-    def promote() -> None:
-        CRAWLOS.set_latest_application_version(current)
-
     @CRAWLOS.workflow()
     def version_workflow() -> Tuple[int, str, int]:
-        # Promoting a version is refused in a workflow body, before it takes a step
-        # ID, but allowed in a step.
-        with pytest.raises(
-            CRAWLOSException, match="CRAWLOS.set_latest_application_version cannot be called"
-        ):
-            CRAWLOS.set_latest_application_version(current)
-        promote()
+        CRAWLOS.set_latest_application_version(current)
         listed_at = next(
             v["version_timestamp"]
             for v in CRAWLOS.list_application_versions()
@@ -294,7 +284,7 @@ def test_application_version_api_is_checkpointed(
     promoted_at = result[2]
     assert result == (promoted_at, current, promoted_at)
     expected_steps = [
-        (1, get_crawlos_func_name(promote)),
+        (1, "CRAWLOS.setLatestApplicationVersion"),
         (2, "CRAWLOS.listApplicationVersions"),
         (3, "CRAWLOS.getLatestApplicationVersion"),
     ]
@@ -343,11 +333,9 @@ async def test_concurrent_async_calls_number_steps_in_call_order(
 
     @CRAWLOS.workflow()
     async def concurrent_workflow() -> str:
-        # Validation errors and refusals raise before the calls take a step ID.
+        # Validation errors raise before the calls take a step ID.
         with pytest.raises(ValueError):
             await CRAWLOS.register_queue_async("_crawlos_reserved")
-        with pytest.raises(CRAWLOSException, match="cannot be called from a workflow"):
-            await CRAWLOS.set_latest_application_version_async(CRAWLOS.application_version)
         with pytest.raises(CRAWLOSException, match="Invalid cron schedule"):
             await CRAWLOS.create_schedule_async(
                 schedule_name="bad", workflow_fn=target_workflow, schedule="nope"
@@ -367,8 +355,11 @@ async def test_concurrent_async_calls_number_steps_in_call_order(
             CRAWLOS.delete_queue_async(f"no-such-queue-{uuid.uuid4()}"),
             CRAWLOS.get_latest_application_version_async(),
             CRAWLOS.list_application_versions_async(),
+            CRAWLOS.set_latest_application_version_async(CRAWLOS.application_version),
             CRAWLOS.list_queues_async(),
         )
+        await CRAWLOS.pause_schedule_async(schedule_name)
+        await CRAWLOS.resume_schedule_async(schedule_name)
         await CRAWLOS.delete_schedule_async(schedule_name)
         # A failed queue check is recorded as the step's error.
         try:
@@ -392,15 +383,18 @@ async def test_concurrent_async_calls_number_steps_in_call_order(
         (7, "CRAWLOS.deleteQueue"),
         (8, "CRAWLOS.getLatestApplicationVersion"),
         (9, "CRAWLOS.listApplicationVersions"),
-        (10, "CRAWLOS.listQueues"),
-        (11, "CRAWLOS.deleteSchedule"),
-        (12, "CRAWLOS.createSchedule"),
+        (10, "CRAWLOS.setLatestApplicationVersion"),
+        (11, "CRAWLOS.listQueues"),
+        (12, "CRAWLOS.pauseSchedule"),
+        (13, "CRAWLOS.resumeSchedule"),
+        (14, "CRAWLOS.deleteSchedule"),
+        (15, "CRAWLOS.createSchedule"),
     ]
     handle = await CRAWLOS.start_workflow_async(concurrent_workflow)
     assert "is not declared" in await handle.get_result()
     assert await steps_of_async(handle.workflow_id) == expected_steps
     steps = await CRAWLOS.list_workflow_steps_async(handle.workflow_id)
-    assert steps[11]["error"] is not None
+    assert steps[14]["error"] is not None
 
     # The queue check is recorded with createSchedule: with the queue deleted, the
     # replay returns the recorded result instead of failing the check.

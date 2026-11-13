@@ -1872,3 +1872,37 @@ def test_fork_in_step_keeps_workflow_id_for_child(crawlos: CRAWLOS) -> None:
     assert started_id == child_id
     assert forked_id != child_id
     assert CRAWLOS.retrieve_workflow(forked_id).get_result() == "source"
+
+
+def test_fork_replay_leaves_the_assigned_id_consumed(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.workflow()
+    def source() -> str:
+        return "source"
+
+    @CRAWLOS.workflow()
+    def child() -> str:
+        return "child"
+
+    @CRAWLOS.workflow()
+    def parent(source_id: str, fork_id: str) -> List[str]:
+        with SetWorkflowID(fork_id):
+            forked_id = CRAWLOS.fork_workflow(source_id, 1).workflow_id
+            # The block's ID went to the fork, so the child takes a derived ID.
+            return [forked_id, CRAWLOS.start_workflow(child).workflow_id]
+
+    source_handle = CRAWLOS.start_workflow(source)
+    source_handle.get_result()
+    fork_id = str(uuid.uuid4())
+    handle = CRAWLOS.start_workflow(parent, source_handle.workflow_id, fork_id)
+    forked_id, child_id = handle.get_result()
+    assert forked_id == fork_id
+    child_step = next(
+        s["function_id"]
+        for s in CRAWLOS.list_workflow_steps(handle.workflow_id)
+        if s["child_workflow_id"] == child_id
+    )
+    assert child_id == f"{handle.workflow_id}-{child_step}"
+
+    # Replay the fork and start the child live, as recovery from a crash between them would.
+    replay = CRAWLOS.fork_workflow(handle.workflow_id, child_step)
+    assert replay.get_result() == [fork_id, f"{replay.workflow_id}-{child_step}"]
