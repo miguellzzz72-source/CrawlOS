@@ -2,6 +2,7 @@ import asyncio
 import threading
 import time
 import uuid
+from types import SimpleNamespace
 from typing import Any, Generator, cast
 
 import pytest
@@ -10,6 +11,7 @@ from psycopg.errors import SerializationFailure
 from sqlalchemy.exc import DBAPIError, InvalidRequestError, OperationalError
 
 from crawlos import CRAWLOS, SetWorkflowID
+from crawlos import _outcome as crawlos_outcome
 from crawlos._client import CRAWLOSClient
 from crawlos._context import CRAWLOSContext, _set_local_crawlos_context, get_local_crawlos_context
 from crawlos._crawlos import WorkflowHandle
@@ -337,6 +339,66 @@ class ShouldRetryFatalError(Exception):
 
 class ShouldRetryRetryableError(Exception):
     pass
+
+
+def test_step_backoff_past_float_range_keeps_retrying(
+    crawlos: CRAWLOS, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The delay reaches the one-hour cap after about a dozen attempts, but
+    # backoff_rate**attempt still grows: at attempt 1024 with a rate of 2.0
+    # it passes the largest float. The step must keep retrying at the cap
+    # and end with CRAWLOSMaxStepRetriesExceeded, not OverflowError.
+    max_attempts = 1030
+    sleeps: list[float] = []
+
+    async def no_async_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    # Swap only _outcome's module references (copies with sleep overridden) so
+    # just the step retry loop skips its sleeps. Patching time.sleep itself
+    # would also hit CRAWLOS background threads and DB retries.
+    monkeypatch.setattr(
+        crawlos_outcome, "time", SimpleNamespace(**{**vars(time), "sleep": sleeps.append})
+    )
+    monkeypatch.setattr(
+        crawlos_outcome,
+        "asyncio",
+        SimpleNamespace(**{**vars(asyncio), "sleep": no_async_sleep}),
+    )
+    calls = 0
+
+    @CRAWLOS.step(retries_allowed=True, max_attempts=max_attempts, backoff_rate=2.0)
+    def flaky() -> None:
+        nonlocal calls
+        calls += 1
+        raise ValueError("still down")
+
+    @CRAWLOS.step(retries_allowed=True, max_attempts=max_attempts, backoff_rate=2.0)
+    async def flaky_async() -> None:
+        nonlocal calls
+        calls += 1
+        raise ValueError("still down")
+
+    @CRAWLOS.workflow()
+    def wf() -> None:
+        flaky()
+
+    @CRAWLOS.workflow()
+    async def wf_async() -> None:
+        await flaky_async()
+
+    # One sleep between each pair of attempts: 1s, 2s, 4s, ... then the cap.
+    # Python ints don't overflow, so 2**i is safe to compute here.
+    expected_sleeps = [min(2**i, 3600) for i in range(max_attempts - 1)]
+
+    with pytest.raises(CRAWLOSMaxStepRetriesExceeded):
+        wf()
+    assert calls == max_attempts and sleeps == expected_sleeps
+
+    calls, sleeps[:] = 0, []
+    with pytest.raises(CRAWLOSMaxStepRetriesExceeded):
+        asyncio.run(wf_async())
+    assert calls == max_attempts and sleeps == expected_sleeps
 
 
 def test_step_should_retry(crawlos: CRAWLOS) -> None:
