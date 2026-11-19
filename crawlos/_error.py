@@ -74,6 +74,7 @@ class CRAWLOSErrorCode(Enum):
     ExternalObjectMissing = 31
     ExternalObjectIntegrity = 32
     ExternalStoreFailed = 33
+    WorkflowArchiveNotConfigured = 34
 
 
 #######################################
@@ -433,6 +434,19 @@ class CRAWLOSExternalStoreNotConfiguredError(CRAWLOSException):
 
     def __reduce__(self) -> Any:
         return (self.__class__, (self.store_id, self.configured_store_ids))
+
+
+class CRAWLOSWorkflowArchiveNotConfiguredError(CRAWLOSException):
+    """Exception raised when reading from the workflow archive with none configured."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "No workflow archive is configured: set workflow_archive in the CRAWLOS configuration or CRAWLOSClient",
+            crawlos_error_code=CRAWLOSErrorCode.WorkflowArchiveNotConfigured.value,
+        )
+
+    def __reduce__(self) -> Any:
+        return (self.__class__, ())
 
 
 class CRAWLOSExternalObjectMissingError(CRAWLOSException):
