@@ -59,7 +59,7 @@ from crawlos._error import (
     CRAWLOSStepTimeoutError,
 )
 from crawlos._schemas.system_database import SystemSchema
-from crawlos._serialization import DefaultSerializer
+from crawlos._serialization import CRAWLOSPortableJSON, DefaultSerializer
 from crawlos._shard_keys import bind_shard_keys, shard_key_scope
 from crawlos._sys_db import SystemDatabase, _crawlos_null_topic, advisory_lock_key
 from crawlos._utils import INTERNAL_QUEUE_NAME, GlobalParams
@@ -4107,6 +4107,97 @@ def test_recv_timeout(crawlos: CRAWLOS) -> None:
     assert handle.get_result() is None
     forked_handle = CRAWLOS.fork_workflow(handle.workflow_id, 5)
     assert forked_handle.get_result() is None
+
+
+def test_zero_timeout_waits_record_no_sleep(crawlos: CRAWLOS) -> None:
+    """recv and get_event with no timeout poll once: they checkpoint no CRAWLOS.sleep, but
+    still reserve its ID, so the steps after them keep the IDs they had before."""
+
+    @CRAWLOS.step()
+    def after() -> str:
+        return "after"
+
+    @CRAWLOS.workflow()
+    def workflow() -> Tuple[Any, Any, Any, str]:
+        CRAWLOS.recv("go", timeout_seconds=60)
+        return (
+            CRAWLOS.recv("data", timeout_seconds=0),
+            CRAWLOS.recv("data", timeout_seconds=0),
+            CRAWLOS.get_event(cast(str, CRAWLOS.workflow_id), "key", timeout_seconds=0),
+            after(),
+        )
+
+    handle = CRAWLOS.start_workflow(workflow)
+    CRAWLOS.send(handle.workflow_id, "hello", "data")
+    CRAWLOS.send(handle.workflow_id, None, "go")
+    assert handle.get_result() == ("hello", None, None, "after")
+
+    steps = [
+        (s["function_id"], s["function_name"])
+        for s in CRAWLOS.list_workflow_steps(handle.workflow_id)
+    ]
+    first = steps[0][0]
+    assert steps == [
+        (first, "CRAWLOS.recv"),
+        (first + 1, "CRAWLOS.sleep"),
+        (first + 2, "CRAWLOS.recv"),
+        (first + 4, "CRAWLOS.recv"),
+        (first + 6, "CRAWLOS.getEvent"),
+        (first + 8, after.__qualname__),
+    ]
+
+    # Replay returns the recorded results.
+    forked = CRAWLOS.fork_workflow(handle.workflow_id, first + 8)
+    assert forked.get_result() == ("hello", None, None, "after")
+
+
+def test_zero_timeout_recv_replays_earlier_layout(crawlos: CRAWLOS) -> None:
+    """Earlier versions checkpointed a CRAWLOS.sleep for a zero-timeout recv before consuming
+    its message. With such a sleep row already at the reserved ID, the recv ignores it,
+    consumes the message, and the next step keeps its ID."""
+
+    @CRAWLOS.step()
+    def after() -> str:
+        return "after"
+
+    @CRAWLOS.workflow()
+    def workflow() -> Tuple[Any, str]:
+        CRAWLOS.recv("go", timeout_seconds=60)
+        return CRAWLOS.recv("data", timeout_seconds=0), after()
+
+    handle = CRAWLOS.start_workflow(workflow)
+    wfid = handle.workflow_id
+
+    def waiting_sleep_id() -> int:
+        steps = CRAWLOS.list_workflow_steps(wfid)
+        assert [s["function_name"] for s in steps] == ["CRAWLOS.sleep"]
+        return steps[0]["function_id"]
+
+    first_sleep = retry_until_success(waiting_sleep_id, interval=0.05, max_attempts=100)
+    recv_id = first_sleep + 1
+    crawlos._sys_db.record_operation_result(
+        {
+            "workflow_uuid": wfid,
+            "function_id": recv_id + 1,
+            "function_name": "CRAWLOS.sleep",
+            "started_at_epoch_ms": int(time.time() * 1000),
+            "output": CRAWLOSPortableJSON.serialize(time.time()),
+            "error": None,
+            "serialization": CRAWLOSPortableJSON.name(),
+            "child_workflow_id": None,
+        }
+    )
+    CRAWLOS.send(wfid, "hello", "data")
+    CRAWLOS.send(wfid, None, "go")
+    assert handle.get_result() == ("hello", "after")
+    steps = [
+        (s["function_id"], s["function_name"]) for s in CRAWLOS.list_workflow_steps(wfid)
+    ]
+    assert steps[-3:] == [
+        (recv_id, "CRAWLOS.recv"),
+        (recv_id + 1, "CRAWLOS.sleep"),
+        (recv_id + 2, after.__qualname__),
+    ]
 
 
 def test_notification_fallback_polling(crawlos: CRAWLOS) -> None:
