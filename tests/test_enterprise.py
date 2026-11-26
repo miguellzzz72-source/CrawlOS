@@ -251,6 +251,42 @@ def test_the_default_conductor_follows_the_crawlos_domain(
     )
 
 
+def test_a_client_with_only_a_conductor_key_uses_the_default_conductor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    urls: List[str] = []
+
+    def conductor_client(**kwargs: Any) -> Any:
+        urls.append(kwargs["conductor_url"])
+        return types.SimpleNamespace(stop=lambda: None)
+
+    monkeypatch.setattr(
+        enterprise_module,
+        "load",
+        lambda *args: types.SimpleNamespace(ConductorClient=conductor_client),
+    )
+    monkeypatch.setenv("CRAWLOS_DOMAIN", "staging.crawlos.dev")
+    CRAWLOSClient(conductor_key="k", application_name="a", lazy=True).destroy()
+    # A conductor_url, when passed, wins.
+    CRAWLOSClient(
+        conductor_key="k",
+        conductor_url="ws://localhost:8090",
+        application_name="a",
+        lazy=True,
+    ).destroy()
+    assert urls == ["wss://staging.crawlos.dev/conductor/v1alpha1", "ws://localhost:8090"]
+
+    # The key alone selects Conductor, so it cannot come with a system database.
+    with pytest.raises(Exception, match="not both"):
+        CRAWLOSClient(
+            conductor_key="k",
+            application_name="a",
+            system_database_url="sqlite:///x.sqlite",
+        )
+    with pytest.raises(Exception, match="requires a conductor_key"):
+        CRAWLOSClient(conductor_url="ws://localhost:8090", application_name="a")
+
+
 def test_an_entitled_key_unlocks_enterprise_features(
     conductor: FakeConductor,
 ) -> None:
