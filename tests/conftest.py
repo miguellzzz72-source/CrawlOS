@@ -51,7 +51,7 @@ from crawlos._core import execute_dequeued_workflow
 from crawlos._schemas.system_database import SystemSchema
 from crawlos._sys_db import SystemDatabase
 from crawlos._sys_db_postgres import PostgresSystemDatabase
-from crawlos._utils import GlobalParams, quote_identifier
+from crawlos._utils import GlobalParams, quote_identifier, sqlite_has_subsec
 
 if TYPE_CHECKING:
     from crawlos._crawlos import WorkflowHandle
@@ -97,7 +97,7 @@ def skip_with_sharding() -> None:
 
 def imprecise_timestamps() -> bool:
     """Whether database-stamped timestamps have second, not millisecond, resolution."""
-    return using_sqlite() and sys.version_info < (3, 12)
+    return using_sqlite() and not sqlite_has_subsec()
 
 
 @pytest.fixture()
