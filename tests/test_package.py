@@ -93,10 +93,24 @@ def test_package(
             )
 
             # initalize the app with crawlos scaffolding
-            subprocess.check_call(
-                ["crawlos", "init", template_name, "--template", template_name],
-                cwd=temp_path,
-            )
+            def init_app() -> None:
+                # crawlos-app-starter downloads from the GitHub API, and init prints a failed download instead of exiting nonzero, so retry until the download completes.
+                result = subprocess.run(
+                    ["crawlos", "init", template_name, "--template", template_name],
+                    cwd=temp_path,
+                    capture_output=True,
+                    text=True,
+                )
+                output = f"{result.stdout}{result.stderr}"
+                root = Path(temp_path)
+                assert any(root.glob("main.py")) or any(
+                    root.glob("*/main.py")
+                ), f"crawlos init produced no main.py:\n{output}"
+                if not db_starter:
+                    # Printed only once every file is written, so a download that failed partway is retried too.
+                    assert "Downloaded" in result.stdout, f"crawlos init failed:\n{output}"
+
+            retry_until_success(init_app)
             port = serve_on_free_port(temp_path)
 
             # Run schema migration

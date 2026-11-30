@@ -547,8 +547,7 @@ class CRAWLOSClient:
             return
         if self._notification_listener_thread is not None:
             # Close the listener connection first so its blocking wait breaks and it can exit.
-            self._sys_db._run_background_processes = False
-            self._sys_db._cleanup_connections()
+            self._sys_db.stop_background_processes()
             self._notification_listener_thread.join(timeout=10.0)
             if self._notification_listener_thread.is_alive():
                 crawlos_logger.warning(

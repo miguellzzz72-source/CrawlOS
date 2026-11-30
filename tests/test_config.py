@@ -574,7 +574,7 @@ def test_translate_crawlosconfig_notification_coalesce_sec():
     translated = translate_crawlos_config_to_config_file(ok)
     assert translated["runtimeConfig"]["notification_coalesce_sec"] == 0.001
 
-    # Invalid values are rejected, including NaN/inf which would otherwise crash run_notifier's time.sleep.
+    # Invalid values are rejected, including NaN/inf, which would leave run_notifier's coalescing deadline unreachable.
     for bad in [0.0005, 0.0, -1.0, float("nan"), float("inf")]:
         with pytest.raises(CRAWLOSInitializationError) as exc_info:
             translate_crawlos_config_to_config_file(
