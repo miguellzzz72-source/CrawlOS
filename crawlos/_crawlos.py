@@ -1295,6 +1295,8 @@ class CRAWLOS:
         if self._sys_db_field is not None:
             self._sys_db_field.destroy()
             self._sys_db_field = None
+        # The registry keeps this instance until the next CRAWLOS(), so stop it refusing pre-launch registrations.
+        self._launched = False
 
     @classmethod
     def register_queue(
