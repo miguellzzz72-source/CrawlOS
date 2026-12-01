@@ -36,6 +36,16 @@ def test_cockroachdb() -> None:
         message: str = CRAWLOS.recv()
         return message
 
+    @CRAWLOS.step()
+    def stream_step() -> None:
+        CRAWLOS.write_stream("stream", "from_step")
+
+    @CRAWLOS.workflow()
+    def stream_workflow() -> None:
+        CRAWLOS.write_stream("stream", "from_workflow")
+        stream_step()
+        CRAWLOS.close_stream("stream")
+
     try:
         engine = create_engine(test_url)
         config: CRAWLOSConfig = {
@@ -51,6 +61,12 @@ def test_cockroachdb() -> None:
         assert CRAWLOS.get_event(handle.workflow_id, key) == value
         CRAWLOS.send(handle.workflow_id, value)
         assert handle.get_result() == value
+        stream_handle = CRAWLOS.start_workflow(stream_workflow)
+        stream_handle.get_result()
+        assert list(CRAWLOS.read_stream(stream_handle.workflow_id, "stream")) == [
+            "from_workflow",
+            "from_step",
+        ]
     finally:
         CRAWLOS.destroy(destroy_registry=True)
 

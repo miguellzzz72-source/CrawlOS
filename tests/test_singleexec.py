@@ -12,7 +12,7 @@ from sqlalchemy.exc import OperationalError
 from crawlos import CRAWLOS, SendMessage, SetWorkflowID
 from crawlos._core import ActiveWorkflowById
 from crawlos._debug_trigger import DebugAction, DebugTriggers
-from crawlos._error import CRAWLOSAwaitedWorkflowCancelledError
+from crawlos._error import CRAWLOSAwaitedWorkflowCancelledError, CRAWLOSWorkflowConflictIDError
 from crawlos._schemas.system_database import SystemSchema
 from crawlos._sys_db import ThreadSafeEventDict
 from crawlos._utils import INTERNAL_QUEUE_NAME, GlobalParams, LoopAwareEvent
@@ -20,6 +20,8 @@ from tests.conftest import (
     reexecute_workflow_by_id,
     retry_until_success,
     set_workflow_status,
+    using_sharding,
+    using_sqlite,
 )
 
 
@@ -528,11 +530,33 @@ def test_lost_ownership_parks_at_a_sleep(crawlos: CRAWLOS) -> None:
         handle.get_result()
 
 
-@pytest.mark.parametrize("write", ["set_event", "write_stream", "close_stream", "send"])
-def test_stale_step_writes_are_refused(crawlos: CRAWLOS, write: str) -> None:
-    """A step of an execution that lost ownership cannot set events, write streams, or send messages."""
+@pytest.mark.parametrize(
+    "write",
+    [
+        "set_event",
+        "write_stream",
+        "close_stream",
+        "send",
+        "workflow_write_stream",
+        "workflow_close_stream",
+    ],
+)
+def test_stale_writes_are_refused(crawlos: CRAWLOS, write: str) -> None:
+    """A step or workflow of an execution that lost ownership cannot set events, write streams,
+    or send messages."""
     release = threading.Event()
     started = threading.Event()
+    refused: List[str] = []
+
+    def write_stream(close: bool) -> None:
+        try:
+            if close:
+                CRAWLOS.close_stream("key")
+            else:
+                CRAWLOS.write_stream("key", "stale")
+        except CRAWLOSWorkflowConflictIDError:
+            refused.append(write)
+            raise
 
     @CRAWLOS.step()
     def writing_step() -> None:
@@ -540,16 +564,19 @@ def test_stale_step_writes_are_refused(crawlos: CRAWLOS, write: str) -> None:
         assert release.wait(30)
         if write == "set_event":
             CRAWLOS.set_event("key", "stale")
-        elif write == "write_stream":
-            CRAWLOS.write_stream("key", "stale")
         elif write == "send":
             CRAWLOS.send(wfid, "stale", "topic")
         else:
-            CRAWLOS.close_stream("key")
+            write_stream(close=write == "close_stream")
 
     @CRAWLOS.workflow()
     def writing_workflow() -> str:
-        writing_step()
+        if write.startswith("workflow_"):
+            started.set()
+            assert release.wait(30)
+            write_stream(close=write == "workflow_close_stream")
+        else:
+            writing_step()
         return "done"
 
     wfid = str(uuid.uuid4())
@@ -564,6 +591,9 @@ def test_stale_step_writes_are_refused(crawlos: CRAWLOS, write: str) -> None:
             assert wfid not in crawlos._active_workflows_set.activeList()
 
         retry_until_success(parked, interval=0.1, max_attempts=100)
+        # Refused as an ownership conflict, not by some other error on the way.
+        if "stream" in write:
+            assert refused == [write]
         assert crawlos._sys_db.get_all_events(wfid) == {}
         with crawlos._sys_db.engine.begin() as c:
             streamed = c.execute(
@@ -721,8 +751,117 @@ def test_cancel_refuses_running_step_result(crawlos: CRAWLOS) -> None:
         release.set()
 
 
-def test_owner_check_blocks_hand_off_until_commit(crawlos: CRAWLOS) -> None:
-    """A hand-off waits for an open ownership check's transaction, so it cannot land before the write."""
+def _hand_off_during_stream_write(crawlos: CRAWLOS, writer: str) -> None:
+    started = threading.Event()
+    release = threading.Event()
+    refused: List[str] = []
+
+    def write_stream() -> None:
+        started.set()
+        assert release.wait(30)
+        try:
+            CRAWLOS.write_stream("key", "stale")
+        except CRAWLOSWorkflowConflictIDError:
+            refused.append(writer)
+            raise
+
+    @CRAWLOS.step()
+    def writing_step() -> None:
+        write_stream()
+
+    @CRAWLOS.workflow()
+    def writing_workflow() -> str:
+        if writer == "step_stream":
+            writing_step()
+        else:
+            write_stream()
+        return "done"
+
+    wfid = str(uuid.uuid4())
+    with SetWorkflowID(wfid):
+        handle = CRAWLOS.start_workflow(writing_workflow)
+    engine = crawlos._sys_db.engine
+    ws = SystemSchema.workflow_status
+    try:
+        assert started.wait(10)
+        with engine.connect() as holder:
+            holder_pid = holder.execute(sa.text("SELECT pg_backend_pid()")).scalar()
+            holder.execute(
+                sa.select(ws.c.owner_xid)
+                .where(ws.c.workflow_uuid == wfid)
+                .with_for_update(key_share=True)
+            )
+            release.set()
+
+            def writer_waits() -> None:
+                # Blocked by the holder specifically: tests running alongside wait on locks too.
+                with engine.connect() as c:
+                    waiting = c.execute(
+                        sa.text(
+                            "SELECT count(*) FROM pg_stat_activity"
+                            " WHERE CAST(:holder AS int) = ANY(pg_blocking_pids(pid))"
+                        ),
+                        {"holder": holder_pid},
+                    ).scalar()
+                assert waiting
+
+            retry_until_success(writer_waits, interval=0.05, max_attempts=200)
+            # The writer already holds its row at offset 0: it inserts before it takes the lock.
+            with engine.connect() as probe:
+                probe.execute(sa.text("SET lock_timeout = '200ms'"))
+                with pytest.raises(OperationalError) as timed_out:
+                    probe.execute(
+                        sa.insert(SystemSchema.streams).values(
+                            workflow_uuid=wfid,
+                            key="key",
+                            value="probe",
+                            offset=0,
+                            function_id=999,
+                        )
+                    )
+                assert getattr(timed_out.value.orig, "sqlstate", None) == "55P03"
+                probe.rollback()
+            # The hand-off commits while the writer waits, so the lock it then gets shows a new owner.
+            holder.execute(
+                sa.update(ws)
+                .where(ws.c.workflow_uuid == wfid)
+                .values(owner_xid="another-execution")
+            )
+            holder.commit()
+
+        def parked() -> None:
+            assert wfid not in crawlos._active_workflows_set.activeList()
+
+        retry_until_success(parked, interval=0.1, max_attempts=100)
+        assert refused == [writer]
+        with engine.begin() as c:
+            streamed = c.execute(
+                sa.select(sa.func.count())
+                .select_from(SystemSchema.streams)
+                .where(SystemSchema.streams.c.workflow_uuid == wfid)
+            ).scalar()
+        assert streamed == 0
+        assert _step_names(wfid) == []
+    finally:
+        release.set()
+        # Nobody else will write an outcome: cancel so the parked execution returns.
+        CRAWLOS.cancel_workflow(wfid)
+    with pytest.raises(CRAWLOSAwaitedWorkflowCancelledError):
+        handle.get_result()
+
+
+@pytest.mark.parametrize("writer", ["owner_check", "workflow_stream", "step_stream"])
+def test_owner_check_blocks_hand_off_until_commit(crawlos: CRAWLOS, writer: str) -> None:
+    """A hand-off waits for an open ownership check's transaction; a stream write waiting on the
+    owner lock has already inserted its row, and a hand-off committing meanwhile refuses it.
+    """
+    if writer != "owner_check":
+        if using_sqlite() or using_sharding():
+            pytest.skip(
+                "Postgres lock waits; SQLite and sharded writes use separate statements"
+            )
+        _hand_off_during_stream_write(crawlos, writer)
+        return
 
     @CRAWLOS.workflow()
     def owned_workflow() -> str:
