@@ -37,6 +37,7 @@ from crawlos._context import (
 )
 from crawlos._datasource_migration import migrate_datasource_database
 from crawlos._error import CRAWLOSException, CRAWLOSWorkflowConflictIDError
+from crawlos._pg_driver import prepare_engine
 from crawlos._schemas.datasource_database import datasource_outputs_table
 from crawlos._serialization import (
     CRAWLOSDefaultSerializer,
@@ -660,7 +661,7 @@ class SQLAlchemyDatasource(ABC):
         self.dialect = sq if database_url.startswith("sqlite") else pg
         self.schema = _resolve_schema(database_url, schema)
         if engine:
-            self.engine = engine
+            self.engine = prepare_engine(engine)
             self.created_engine = False
         else:
             self.engine = self._create_engine(database_url, engine_kwargs)

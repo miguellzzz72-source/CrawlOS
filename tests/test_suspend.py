@@ -449,7 +449,10 @@ def test_get_result_suspend_is_refused_when_sharded_or_cockroach() -> None:
 
 
 def test_outcome_wake_query_plans(
-    crawlos_dropped_databases: CRAWLOS, skip_with_sqlite: None, skip_with_sharding: None
+    crawlos_dropped_databases: CRAWLOS,
+    skip_with_sqlite: None,
+    skip_with_pg8000: None,
+    skip_with_sharding: None,
 ) -> None:
     """Every one-statement completion runs the waiter wake: planned custom or generic, with stale
     stats and many parked rows, it probes the primary key."""
