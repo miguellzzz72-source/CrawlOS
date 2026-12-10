@@ -50,8 +50,8 @@ from crawlos._serialization import (
 from crawlos._sys_db import SystemDatabase, WorkflowStatus
 from crawlos._utils import INTERNAL_QUEUE_NAME, GlobalParams, check_async, generate_uuid
 from crawlos._workflow_commands import (
+    drop_rewound_datasource_checkpoints,
     fork_workflow,
-    rewind_workflow,
     rewind_workflows,
     take_fork_workflow_id,
 )
@@ -189,7 +189,7 @@ from ._logger import (
     teardown_logger,
 )
 from ._shard_keys import bind_shard_keys
-from ._workflow_archive import WorkflowArchive, import_archived_workflow
+from ._workflow_archive import WorkflowArchive, read_archived_workflow
 from ._workflow_commands import (
     BACKGROUND_JOBS_THREAD_NAME,
     BackgroundLease,
@@ -287,6 +287,46 @@ def _retried_as_step(
     if step_ctx is not None and step_ctx.is_workflow():
         return db_retry(sys_db=sys_db)(fn)
     return fn
+
+
+# The workflow a management call is made from, in its body or one of its steps; None outside any.
+def _calling_workflow_id(step_ctx: Optional[CRAWLOSContext]) -> Optional[str]:
+    if step_ctx is None or not step_ctx.is_within_workflow():
+        return None
+    return step_ctx.workflow_id
+
+
+# Run a management write, as a step whose record commits in its transaction when called from a workflow body.
+def _write_as_step(
+    step_ctx: Optional[CRAWLOSContext],
+    function_name: str,
+    op: Callable[[Optional[sa.Connection]], T],
+    *,
+    before: Optional[Callable[[], None]] = None,
+) -> T:
+    sys_db = _get_crawlos_instance()._sys_db
+
+    def standalone() -> T:
+        if before is not None:
+            before()
+        return op(None)
+
+    if step_ctx is None or not step_ctx.is_workflow():
+        return standalone()
+    if sys_db.sharded:
+        # One transaction cannot span shard keys, so the step is recorded in its own;
+        # retried whole, as a transient failure must not become the recorded answer.
+        return sys_db.call_function_as_step(
+            db_retry(sys_db=sys_db)(standalone), function_name, step_ctx
+        )
+    with EnterCRAWLOSStepCtx({"name": function_name}, step_ctx, traced=False) as step:
+        return sys_db.call_txn_as_step(
+            step.workflow_id,
+            step.curr_step_function_id,
+            function_name,
+            op,
+            before=before,
+        )
 
 
 RegisteredJob = Tuple[
@@ -1470,13 +1510,13 @@ class CRAWLOS:
         """Upsert a validated queue, as a step when called from a workflow."""
         crawlos = _get_crawlos_instance()
 
-        def fn() -> Dict[str, Any]:
+        def fn(c: Optional[sa.Connection]) -> Dict[str, Any]:
             if on_conflict == "always_update":
                 update_existing = True
             elif on_conflict == "never_update":
                 update_existing = False
             else:
-                latest = crawlos._sys_db.get_latest_application_version()
+                latest = crawlos._sys_db.get_latest_application_version(conn=c)
                 update_existing = latest["version_name"] == GlobalParams.app_version
 
             inserted = crawlos._sys_db.upsert_queue(
@@ -1497,8 +1537,9 @@ class CRAWLOS:
                 ),
                 polling_interval_sec=polling_interval_sec,
                 update_existing=update_existing,
+                conn=c,
             )
-            queue = crawlos._sys_db.get_queue(name)
+            queue = crawlos._sys_db.get_queue(name, conn=c)
             assert queue is not None, f"Queue {name} missing from database after upsert"
             if inserted:
                 listening = (
@@ -1513,11 +1554,7 @@ class CRAWLOS:
             return queue._to_checkpoint()
 
         return Queue._from_checkpoint(
-            crawlos._sys_db.call_function_as_step(
-                _retried_as_step(crawlos._sys_db, step_ctx, fn),
-                "CRAWLOS.registerQueue",
-                step_ctx,
-            )
+            _write_as_step(step_ctx, "CRAWLOS.registerQueue", fn)
         )
 
     @classmethod
@@ -1553,10 +1590,8 @@ class CRAWLOS:
     @classmethod
     def _delete_queue(cls, step_ctx: Optional[CRAWLOSContext], name: str) -> None:
         sys_db = _get_crawlos_instance()._sys_db
-        sys_db.call_function_as_step(
-            _retried_as_step(sys_db, step_ctx, lambda: sys_db.delete_queue(name)),
-            "CRAWLOS.deleteQueue",
-            step_ctx,
+        _write_as_step(
+            step_ctx, "CRAWLOS.deleteQueue", lambda c: sys_db.delete_queue(name, conn=c)
         )
 
     @classmethod
@@ -2895,16 +2930,19 @@ class CRAWLOS:
         """
         with bind_shard_keys({wid: shard_key for wid in workflow_ids}):
             check_async("cancel_workflows")
+            step_ctx = snapshot_step_context(reserve_sleep_id=False)
+            caller = _calling_workflow_id(step_ctx)
 
-            def fn() -> None:
+            def fn(c: Optional[sa.Connection]) -> None:
                 crawlos_logger.info(f"Cancelling workflow(s): {workflow_ids}")
                 _get_crawlos_instance()._sys_db.cancel_workflows(
-                    workflow_ids, cancel_children=cancel_children
+                    workflow_ids,
+                    cancel_children=cancel_children,
+                    caller_workflow_id=caller,
+                    conn=c,
                 )
 
-            return _get_crawlos_instance()._sys_db.call_function_as_step(
-                fn, "CRAWLOS.cancelWorkflow", snapshot_step_context(reserve_sleep_id=False)
-            )
+            return _write_as_step(step_ctx, "CRAWLOS.cancelWorkflow", fn)
 
     @classmethod
     async def cancel_workflows_async(
@@ -2920,19 +2958,20 @@ class CRAWLOS:
         """
         with bind_shard_keys({wid: shard_key for wid in workflow_ids}):
             step_ctx = snapshot_step_context(reserve_sleep_id=False)
+            caller = _calling_workflow_id(step_ctx)
             await cls._configure_asyncio_thread_pool()
 
-            def fn() -> None:
+            def fn(c: Optional[sa.Connection]) -> None:
                 crawlos_logger.info(f"Cancelling workflow(s): {workflow_ids}")
                 _get_crawlos_instance()._sys_db.cancel_workflows(
-                    workflow_ids, cancel_children=cancel_children
+                    workflow_ids,
+                    cancel_children=cancel_children,
+                    caller_workflow_id=caller,
+                    conn=c,
                 )
 
             return await asyncio.to_thread(
-                _get_crawlos_instance()._sys_db.call_function_as_step,
-                fn,
-                "CRAWLOS.cancelWorkflow",
-                step_ctx,
+                _write_as_step, step_ctx, "CRAWLOS.cancelWorkflow", fn
             )
 
     @classmethod
@@ -2958,16 +2997,16 @@ class CRAWLOS:
         with bind_shard_keys({workflow_id: shard_key}):
             check_async("update_workflow_attributes")
 
-            def fn() -> None:
+            def fn(c: Optional[sa.Connection]) -> None:
                 crawlos_logger.info(f"Updating attributes of workflow: {workflow_id}")
                 _get_crawlos_instance()._sys_db.update_workflow_attributes(
-                    workflow_id, attributes, merge=merge
+                    workflow_id, attributes, merge=merge, conn=c
                 )
 
-            return _get_crawlos_instance()._sys_db.call_function_as_step(
-                fn,
-                "CRAWLOS.updateWorkflowAttributes",
+            return _write_as_step(
                 snapshot_step_context(reserve_sleep_id=False),
+                "CRAWLOS.updateWorkflowAttributes",
+                fn,
             )
 
     @classmethod
@@ -2994,17 +3033,14 @@ class CRAWLOS:
             step_ctx = snapshot_step_context(reserve_sleep_id=False)
             await cls._configure_asyncio_thread_pool()
 
-            def fn() -> None:
+            def fn(c: Optional[sa.Connection]) -> None:
                 crawlos_logger.info(f"Updating attributes of workflow: {workflow_id}")
                 _get_crawlos_instance()._sys_db.update_workflow_attributes(
-                    workflow_id, attributes, merge=merge
+                    workflow_id, attributes, merge=merge, conn=c
                 )
 
             return await asyncio.to_thread(
-                _get_crawlos_instance()._sys_db.call_function_as_step,
-                fn,
-                "CRAWLOS.updateWorkflowAttributes",
-                step_ctx,
+                _write_as_step, step_ctx, "CRAWLOS.updateWorkflowAttributes", fn
             )
 
     @classmethod
@@ -3015,7 +3051,9 @@ class CRAWLOS:
         delete_children: bool = False,
         shard_key: Optional[str] = None,
     ) -> None:
-        """Delete a workflow and all its associated data by ID."""
+        """Delete a workflow and all its associated data by ID. A workflow cannot
+        delete itself, nor, with delete_children, an ancestor: that raises ValueError.
+        """
         with bind_shard_keys({workflow_id: shard_key}):
             cls.delete_workflows([workflow_id], delete_children=delete_children)
 
@@ -3027,7 +3065,9 @@ class CRAWLOS:
         delete_children: bool = False,
         shard_key: Optional[str] = None,
     ) -> None:
-        """Delete a workflow and all its associated data by ID."""
+        """Delete a workflow and all its associated data by ID. A workflow cannot
+        delete itself, nor, with delete_children, an ancestor: that raises ValueError.
+        """
         with bind_shard_keys({workflow_id: shard_key}):
             await cls.delete_workflows_async(
                 [workflow_id], delete_children=delete_children
@@ -3044,19 +3084,27 @@ class CRAWLOS:
         """Delete multiple workflows and all their associated data by ID.
 
         If delete_children is True, also deletes all child workflows recursively.
+
+        A workflow cannot delete itself: called from a workflow or one of its steps,
+        this raises ValueError if the workflows to delete, or with delete_children
+        their descendants, include the calling workflow.
         """
         with bind_shard_keys({wid: shard_key for wid in workflow_ids}):
             check_async("delete_workflows")
+            step_ctx = snapshot_step_context(reserve_sleep_id=False)
+            caller = _calling_workflow_id(step_ctx)
 
-            def fn() -> None:
+            def fn(c: Optional[sa.Connection]) -> None:
                 crawlos_logger.info(f"Deleting workflow(s): {workflow_ids}")
                 delete_workflow(
-                    _get_crawlos_instance(), workflow_ids, delete_children=delete_children
+                    _get_crawlos_instance(),
+                    workflow_ids,
+                    delete_children=delete_children,
+                    caller_workflow_id=caller,
+                    conn=c,
                 )
 
-            return _get_crawlos_instance()._sys_db.call_function_as_step(
-                fn, "CRAWLOS.deleteWorkflow", snapshot_step_context(reserve_sleep_id=False)
-            )
+            return _write_as_step(step_ctx, "CRAWLOS.deleteWorkflow", fn)
 
     @classmethod
     async def delete_workflows_async(
@@ -3069,22 +3117,28 @@ class CRAWLOS:
         """Delete multiple workflows and all their associated data by ID.
 
         If delete_children is True, also deletes all child workflows recursively.
+
+        A workflow cannot delete itself: called from a workflow or one of its steps,
+        this raises ValueError if the workflows to delete, or with delete_children
+        their descendants, include the calling workflow.
         """
         with bind_shard_keys({wid: shard_key for wid in workflow_ids}):
             step_ctx = snapshot_step_context(reserve_sleep_id=False)
+            caller = _calling_workflow_id(step_ctx)
             await cls._configure_asyncio_thread_pool()
 
-            def fn() -> None:
+            def fn(c: Optional[sa.Connection]) -> None:
                 crawlos_logger.info(f"Deleting workflow(s): {workflow_ids}")
                 delete_workflow(
-                    _get_crawlos_instance(), workflow_ids, delete_children=delete_children
+                    _get_crawlos_instance(),
+                    workflow_ids,
+                    delete_children=delete_children,
+                    caller_workflow_id=caller,
+                    conn=c,
                 )
 
             return await asyncio.to_thread(
-                _get_crawlos_instance()._sys_db.call_function_as_step,
-                fn,
-                "CRAWLOS.deleteWorkflow",
-                step_ctx,
+                _write_as_step, step_ctx, "CRAWLOS.deleteWorkflow", fn
             )
 
     @classmethod
@@ -3112,21 +3166,24 @@ class CRAWLOS:
         queue_partition_key: Optional[str] = None,
         shard_key: Optional[str] = None,
     ) -> WorkflowHandle[Any]:
-        """Resume a workflow by ID."""
+        """Resume a workflow by ID. A workflow cannot resume itself: that raises
+        ValueError."""
         with bind_shard_keys({workflow_id: shard_key}):
             check_async("resume_workflow")
+            step_ctx = snapshot_step_context(reserve_sleep_id=False)
+            caller = _calling_workflow_id(step_ctx)
 
-            def fn() -> None:
+            def fn(c: Optional[sa.Connection]) -> None:
                 crawlos_logger.info(f"Resuming workflow: {workflow_id}")
                 _get_crawlos_instance()._sys_db.resume_workflows(
                     [workflow_id],
                     queue_name=queue_name,
                     queue_partition_key=queue_partition_key,
+                    caller_workflow_id=caller,
+                    conn=c,
                 )
 
-            _get_crawlos_instance()._sys_db.call_function_as_step(
-                fn, "CRAWLOS.resumeWorkflow", snapshot_step_context(reserve_sleep_id=False)
-            )
+            _write_as_step(step_ctx, "CRAWLOS.resumeWorkflow", fn)
             # The resolved key, so the handle also works outside this binding.
             return WorkflowHandlePolling(
                 workflow_id,
@@ -3143,24 +3200,25 @@ class CRAWLOS:
         queue_partition_key: Optional[str] = None,
         shard_key: Optional[str] = None,
     ) -> WorkflowHandleAsync[Any]:
-        """Resume a workflow by ID."""
+        """Resume a workflow by ID. A workflow cannot resume itself: that raises
+        ValueError."""
         with bind_shard_keys({workflow_id: shard_key}):
             step_ctx_res = snapshot_step_context(reserve_sleep_id=False)
+            caller = _calling_workflow_id(step_ctx_res)
             await cls._configure_asyncio_thread_pool()
 
-            def fnres() -> None:
+            def fnres(c: Optional[sa.Connection]) -> None:
                 crawlos_logger.info(f"Resuming workflow: {workflow_id}")
                 _get_crawlos_instance()._sys_db.resume_workflows(
                     [workflow_id],
                     queue_name=queue_name,
                     queue_partition_key=queue_partition_key,
+                    caller_workflow_id=caller,
+                    conn=c,
                 )
 
             await asyncio.to_thread(
-                _get_crawlos_instance()._sys_db.call_function_as_step,
-                fnres,
-                "CRAWLOS.resumeWorkflow",
-                step_ctx_res,
+                _write_as_step, step_ctx_res, "CRAWLOS.resumeWorkflow", fnres
             )
             # The resolved key, so the handle also works outside this binding.
             return WorkflowHandleAsyncPolling(
@@ -3178,21 +3236,25 @@ class CRAWLOS:
         queue_partition_key: Optional[str] = None,
         shard_key: Optional[str] = None,
     ) -> List[WorkflowHandle[Any]]:
-        """Resume multiple workflows by ID."""
+        """Resume multiple workflows by ID. A workflow cannot resume itself: called
+        from a workflow or one of its steps, this raises ValueError if workflow_ids
+        includes the calling workflow."""
         with bind_shard_keys({wid: shard_key for wid in workflow_ids}):
             check_async("resume_workflows")
+            step_ctx = snapshot_step_context(reserve_sleep_id=False)
+            caller = _calling_workflow_id(step_ctx)
 
-            def fn() -> None:
+            def fn(c: Optional[sa.Connection]) -> None:
                 crawlos_logger.info(f"Resuming workflows: {workflow_ids}")
                 _get_crawlos_instance()._sys_db.resume_workflows(
                     workflow_ids,
                     queue_name=queue_name,
                     queue_partition_key=queue_partition_key,
+                    caller_workflow_id=caller,
+                    conn=c,
                 )
 
-            _get_crawlos_instance()._sys_db.call_function_as_step(
-                fn, "CRAWLOS.resumeWorkflow", snapshot_step_context(reserve_sleep_id=False)
-            )
+            _write_as_step(step_ctx, "CRAWLOS.resumeWorkflow", fn)
             return [
                 WorkflowHandlePolling(wfid, _get_crawlos_instance(), shard_key=shard_key)
                 for wfid in workflow_ids
@@ -3207,24 +3269,26 @@ class CRAWLOS:
         queue_partition_key: Optional[str] = None,
         shard_key: Optional[str] = None,
     ) -> List[WorkflowHandleAsync[Any]]:
-        """Resume multiple workflows by ID."""
+        """Resume multiple workflows by ID. A workflow cannot resume itself: called
+        from a workflow or one of its steps, this raises ValueError if workflow_ids
+        includes the calling workflow."""
         with bind_shard_keys({wid: shard_key for wid in workflow_ids}):
             step_ctx_res = snapshot_step_context(reserve_sleep_id=False)
+            caller = _calling_workflow_id(step_ctx_res)
             await cls._configure_asyncio_thread_pool()
 
-            def fnres() -> None:
+            def fnres(c: Optional[sa.Connection]) -> None:
                 crawlos_logger.info(f"Resuming workflows: {workflow_ids}")
                 _get_crawlos_instance()._sys_db.resume_workflows(
                     workflow_ids,
                     queue_name=queue_name,
                     queue_partition_key=queue_partition_key,
+                    caller_workflow_id=caller,
+                    conn=c,
                 )
 
             await asyncio.to_thread(
-                _get_crawlos_instance()._sys_db.call_function_as_step,
-                fnres,
-                "CRAWLOS.resumeWorkflow",
-                step_ctx_res,
+                _write_as_step, step_ctx_res, "CRAWLOS.resumeWorkflow", fnres
             )
 
             return [
@@ -3251,17 +3315,18 @@ class CRAWLOS:
         with bind_shard_keys({workflow_id: shard_key}):
             check_async("set_workflow_delay")
 
-            def fn() -> None:
+            def fn(c: Optional[sa.Connection]) -> None:
                 _get_crawlos_instance()._sys_db.set_workflow_delay(
                     workflow_id,
                     delay_seconds=delay_seconds,
                     delay_until_epoch_ms=delay_until_epoch_ms,
+                    conn=c,
                 )
 
-            _get_crawlos_instance()._sys_db.call_function_as_step(
-                fn,
-                "CRAWLOS.setWorkflowDelay",
+            _write_as_step(
                 snapshot_step_context(reserve_sleep_id=False),
+                "CRAWLOS.setWorkflowDelay",
+                fn,
             )
 
     @classmethod
@@ -3282,18 +3347,16 @@ class CRAWLOS:
             step_ctx = snapshot_step_context(reserve_sleep_id=False)
             await cls._configure_asyncio_thread_pool()
 
-            def fn() -> None:
+            def fn(c: Optional[sa.Connection]) -> None:
                 _get_crawlos_instance()._sys_db.set_workflow_delay(
                     workflow_id,
                     delay_seconds=delay_seconds,
                     delay_until_epoch_ms=delay_until_epoch_ms,
+                    conn=c,
                 )
 
             await asyncio.to_thread(
-                _get_crawlos_instance()._sys_db.call_function_as_step,
-                fn,
-                "CRAWLOS.setWorkflowDelay",
-                step_ctx,
+                _write_as_step, step_ctx, "CRAWLOS.setWorkflowDelay", fn
             )
 
     def _rewind_workflow(
@@ -3305,15 +3368,25 @@ class CRAWLOS:
         queue_name: Optional[str] = None,
         queue_partition_key: Optional[str] = None,
     ) -> None:
-        rewind_workflow(
-            self._sys_db,
-            self._registry.datasources,
+        # The system database is rewound last, so a failed rewind can be retried.
+        self._drop_rewound_datasource_checkpoints(workflow_id, start_step)
+        self._sys_db.rewind_workflow(
             workflow_id,
             start_step,
             application_version=application_version,
             queue_name=queue_name,
             queue_partition_key=queue_partition_key,
-            run_coroutine=self._background_event_loop.submit_coroutine,
+        )
+
+    def _drop_rewound_datasource_checkpoints(
+        self, workflow_id: str, start_step: int
+    ) -> None:
+        drop_rewound_datasource_checkpoints(
+            self._sys_db,
+            self._registry.datasources,
+            workflow_id,
+            start_step,
+            self._background_event_loop.submit_coroutine,
         )
 
     def _rewind_workflows(
@@ -3354,18 +3427,29 @@ class CRAWLOS:
             check_async("rewind_workflow")
             step = 1 if start_step is None else start_step
 
-            def fn() -> None:
+            # Datasource checkpoints live outside the system database, so they are
+            # dropped before the system database rewind's transaction opens.
+            def drop_checkpoints() -> None:
                 crawlos_logger.info(f"Rewinding workflow: {workflow_id} to step {step}")
-                _get_crawlos_instance()._rewind_workflow(
+                _get_crawlos_instance()._drop_rewound_datasource_checkpoints(
+                    workflow_id, step
+                )
+
+            def fn(c: Optional[sa.Connection]) -> None:
+                _get_crawlos_instance()._sys_db.rewind_workflow(
                     workflow_id,
                     step,
                     application_version=application_version,
                     queue_name=queue_name,
                     queue_partition_key=queue_partition_key,
+                    conn=c,
                 )
 
-            _get_crawlos_instance()._sys_db.call_function_as_step(
-                fn, "CRAWLOS.rewindWorkflow", snapshot_step_context(reserve_sleep_id=False)
+            _write_as_step(
+                snapshot_step_context(reserve_sleep_id=False),
+                "CRAWLOS.rewindWorkflow",
+                fn,
+                before=drop_checkpoints,
             )
             # The resolved key, so the handle also works outside this binding.
             return WorkflowHandlePolling(
@@ -3392,21 +3476,30 @@ class CRAWLOS:
             await cls._configure_asyncio_thread_pool()
             step = 1 if start_step is None else start_step
 
-            def fnres() -> None:
+            # Datasource checkpoints live outside the system database, so they are
+            # dropped before the system database rewind's transaction opens.
+            def drop_checkpoints() -> None:
                 crawlos_logger.info(f"Rewinding workflow: {workflow_id} to step {step}")
-                _get_crawlos_instance()._rewind_workflow(
+                _get_crawlos_instance()._drop_rewound_datasource_checkpoints(
+                    workflow_id, step
+                )
+
+            def fnres(c: Optional[sa.Connection]) -> None:
+                _get_crawlos_instance()._sys_db.rewind_workflow(
                     workflow_id,
                     step,
                     application_version=application_version,
                     queue_name=queue_name,
                     queue_partition_key=queue_partition_key,
+                    conn=c,
                 )
 
             await asyncio.to_thread(
-                _get_crawlos_instance()._sys_db.call_function_as_step,
-                fnres,
-                "CRAWLOS.rewindWorkflow",
+                _write_as_step,
                 step_ctx_res,
+                "CRAWLOS.rewindWorkflow",
+                fnres,
+                before=drop_checkpoints,
             )
             # The resolved key, so the handle also works outside this binding.
             return WorkflowHandleAsyncPolling(
@@ -3433,7 +3526,7 @@ class CRAWLOS:
             check_async("fork_workflow")
             forked_workflow_id = take_fork_workflow_id()
 
-            def fn() -> str:
+            def fn(c: Optional[sa.Connection]) -> str:
                 crawlos_logger.info(
                     f"Forking workflow: {workflow_id} from step {start_step}"
                 )
@@ -3447,10 +3540,11 @@ class CRAWLOS:
                     replacement_children=replacement_children,
                     timeout_seconds=timeout_seconds,
                     forked_workflow_id=forked_workflow_id,
+                    conn=c,
                 )
 
-            new_id = _get_crawlos_instance()._sys_db.call_function_as_step(
-                fn, "CRAWLOS.forkWorkflow", snapshot_step_context(reserve_sleep_id=False)
+            new_id = _write_as_step(
+                snapshot_step_context(reserve_sleep_id=False), "CRAWLOS.forkWorkflow", fn
             )
             # A fork lives under its original's shard key, however the caller supplied it.
             fork_key = _get_crawlos_instance()._sys_db._key_hint(workflow_id)
@@ -3476,7 +3570,7 @@ class CRAWLOS:
             forked_workflow_id = take_fork_workflow_id()
             await cls._configure_asyncio_thread_pool()
 
-            def fn() -> str:
+            def fn(c: Optional[sa.Connection]) -> str:
                 crawlos_logger.info(
                     f"Forking workflow: {workflow_id} from step {start_step}"
                 )
@@ -3490,13 +3584,11 @@ class CRAWLOS:
                     replacement_children=replacement_children,
                     timeout_seconds=timeout_seconds,
                     forked_workflow_id=forked_workflow_id,
+                    conn=c,
                 )
 
             new_id = await asyncio.to_thread(
-                _get_crawlos_instance()._sys_db.call_function_as_step,
-                fn,
-                "CRAWLOS.forkWorkflow",
-                step_ctx_res,
+                _write_as_step, step_ctx_res, "CRAWLOS.forkWorkflow", fn
             )
 
             def fnret() -> Optional[WorkflowStatus]:
@@ -3537,17 +3629,26 @@ class CRAWLOS:
         """
         check_async("import_archived_workflow")
 
-        def fn() -> None:
+        # The snapshot is read before the import's transaction opens.
+        insert: List[Callable[[Optional[sa.Connection]], None]] = []
+
+        def read() -> None:
             crawlos = _get_crawlos_instance()
             crawlos_logger.info(f"Importing archived workflow: {workflow_id}")
-            import_archived_workflow(
-                crawlos._sys_db, crawlos._workflow_archive, workflow_id, completed_at
+            insert.append(
+                read_archived_workflow(
+                    crawlos._sys_db, crawlos._workflow_archive, workflow_id, completed_at
+                )
             )
 
-        _get_crawlos_instance()._sys_db.call_function_as_step(
-            fn,
-            "CRAWLOS.importArchivedWorkflow",
+        def fn(c: Optional[sa.Connection]) -> None:
+            insert[-1](c)
+
+        _write_as_step(
             snapshot_step_context(reserve_sleep_id=False),
+            "CRAWLOS.importArchivedWorkflow",
+            fn,
+            before=read,
         )
         return cls.retrieve_workflow(workflow_id)
 
@@ -3574,18 +3675,27 @@ class CRAWLOS:
         step_ctx_status = snapshot_step_context(reserve_sleep_id=False)
         await cls._configure_asyncio_thread_pool()
 
-        def fn() -> None:
+        # The snapshot is read before the import's transaction opens.
+        insert: List[Callable[[Optional[sa.Connection]], None]] = []
+
+        def read() -> None:
             crawlos = _get_crawlos_instance()
             crawlos_logger.info(f"Importing archived workflow: {workflow_id}")
-            import_archived_workflow(
-                crawlos._sys_db, crawlos._workflow_archive, workflow_id, completed_at
+            insert.append(
+                read_archived_workflow(
+                    crawlos._sys_db, crawlos._workflow_archive, workflow_id, completed_at
+                )
             )
 
+        def fn(c: Optional[sa.Connection]) -> None:
+            insert[-1](c)
+
         await asyncio.to_thread(
-            _get_crawlos_instance()._sys_db.call_function_as_step,
-            fn,
-            "CRAWLOS.importArchivedWorkflow",
+            _write_as_step,
             step_ctx_import,
+            "CRAWLOS.importArchivedWorkflow",
+            fn,
+            before=read,
         )
 
         def fnret() -> Optional[WorkflowStatus]:
