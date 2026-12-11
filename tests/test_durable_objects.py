@@ -1,0 +1,992 @@
+import asyncio
+import copy
+import json
+import pickle
+import threading
+import uuid
+from datetime import datetime
+from typing import Any, Dict, List
+
+import pytest
+import sqlalchemy as sa
+from sqlalchemy import event
+from sqlalchemy.exc import DBAPIError
+
+from crawlos import (
+    CRAWLOS,
+    CRAWLOSClient,
+    CRAWLOSConfig,
+    CRAWLOSConfiguredInstance,
+    Debouncer,
+    DurableObject,
+    Serializer,
+    SetEnqueueOptions,
+    SetWorkflowID,
+    WorkflowHandle,
+    WorkflowSerializationFormat,
+)
+from crawlos._error import CRAWLOSException
+from crawlos._registrations import get_func_info
+from crawlos._schemas.system_database import SystemSchema
+from crawlos._serialization import CRAWLOSDefaultSerializer
+from tests.conftest import (
+    explain_with_index_scans_only,
+    reexecute_workflow_by_id,
+    retry_until_success,
+    using_sharding,
+    using_sqlite,
+)
+
+# Durable objects are refused on sharded system databases; the enterprise sharding tests cover that.
+pytestmark = pytest.mark.skipif(
+    using_sharding(), reason="durable objects are refused on sharded system databases"
+)
+
+
+# Module-level, as pickle finds a class by its import path.
+class PickledPeer(DurableObject):
+    def __init__(self) -> None:
+        self.client = object()  # a live dependency: rebuilt by __init__, never pickled
+
+
+# Registered at import, so skipped when sharded: a sharded launch refuses any registered durable object.
+if not using_sharding():
+    CRAWLOS.durable_object("PickledPeer")(PickledPeer)
+
+
+def test_refs_pickle_and_copy(crawlos: CRAWLOS) -> None:
+    peer = PickledPeer.ref("p")
+    for clone in (
+        pickle.loads(pickle.dumps(peer)),
+        copy.copy(peer),
+        copy.deepcopy(peer),
+    ):
+        assert type(clone) is PickledPeer
+        assert (clone.object_name, clone.object_id) == ("PickledPeer", "p")
+        assert clone.client is not peer.client
+        # A copy is the same object, though its live dependencies are rebuilt.
+        assert clone == peer and hash(clone) == hash(peer)
+    assert len({peer, PickledPeer.ref("p"), copy.copy(peer)}) == 1
+    assert peer != PickledPeer.ref("q")
+
+    @CRAWLOS.durable_object("Sender")
+    class Sender(DurableObject):
+        @CRAWLOS.workflow()
+        def send(self, to: PickledPeer) -> PickledPeer:
+            echoed = self.echo(to)  # a ref as a step's result
+            self.state.set("peer", echoed)  # and as a state value
+            stored: PickledPeer = self.state.get("peer")
+            stored.state.set("from", self.object_id)
+            return stored  # and as a workflow's result
+
+        @CRAWLOS.step()
+        def echo(self, ref: PickledPeer) -> PickledPeer:
+            return ref
+
+    # A ref as an argument, deserialized when the workflow is dequeued.
+    queue = CRAWLOS.register_queue("pickled_queue")
+    handle = queue.enqueue(Sender.ref("s").send, peer)
+    result = handle.get_result()
+    assert type(result) is PickledPeer and result.object_id == "p"
+    assert peer.state.get("from") == "s"
+
+    # Recovery deserializes the inputs again and replays the recorded step and read.
+    replayed = reexecute_workflow_by_id(crawlos, handle.workflow_id).get_result()
+    assert type(replayed) is PickledPeer and replayed.object_id == "p"
+    assert replayed == result == peer
+    # Another object type is never equal, even under the same ID.
+    assert Sender.ref("p") != peer
+
+
+def test_object_workflow_runs_on_its_object(crawlos: CRAWLOS) -> None:
+    built: List[str] = []
+
+    @CRAWLOS.durable_object("Counter")
+    class CounterImpl(DurableObject):
+        def __init__(self) -> None:
+            built.append(self.object_id)
+
+        @CRAWLOS.workflow()
+        def increment(self, by: int) -> int:
+            value: int = self.state.get("count", default=0) + by
+            self.state.set("count", value)
+            return value
+
+        @CRAWLOS.workflow(name="counter-read")
+        def read(self) -> int:
+            return int(self.state.get("count", default=0))
+
+    a = CounterImpl.ref("a")
+    assert (a.object_name, a.object_id) == ("Counter", "a")
+    assert built == ["a"]
+
+    wfid = str(uuid.uuid4())
+    with SetWorkflowID(wfid):
+        assert a.increment(2) == 2
+    assert a.increment(3) == 5
+    assert CounterImpl.ref("b").increment(7) == 7
+    assert a.read() == 5
+    assert a.state.get("count") == 5
+
+    status = CRAWLOS.retrieve_workflow(wfid).get_status()
+    # Named by qualname, like every workflow, unless name= says otherwise.
+    assert status.name == CounterImpl.increment.__qualname__
+    assert (status.object_name, status.object_id) == ("Counter", "a")
+    assert status.class_name is None and status.config_name is None
+    # self is rebuilt from the row, never serialized into the inputs.
+    assert status.input is not None and status.input["args"] == (2,)
+    assert CRAWLOS.retrieve_workflow(wfid).get_result() == 2
+
+    names = crawlos._registry.workflow_info_map
+    assert CounterImpl.increment.__qualname__ in names and "counter-read" in names
+
+
+def test_state_operations(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.durable_object("Store")
+    class Store(DurableObject):
+        @CRAWLOS.workflow()
+        def write(self) -> Dict[str, Any]:
+            self.state.set_many({"a": 1, "b": [1, 2]})
+            self.state.set(
+                "p", {"x": 1}, serialization_type=WorkflowSerializationFormat.PORTABLE
+            )
+            self.state.clear("b")
+            self.save_from_step()
+            return self.state.get_many(["a", "b", "p", "s", "missing"])
+
+        @CRAWLOS.step()
+        def save_from_step(self) -> None:
+            self.state.set("s", "from-step")
+
+        @CRAWLOS.workflow()
+        def wipe(self) -> List[str]:
+            self.state.clear_all()
+            return self.state.keys()
+
+    store = Store.ref("one")
+    assert store.write() == {"a": 1, "p": {"x": 1}, "s": "from-step"}
+    assert store.state.keys() == ["a", "p", "s"]
+    assert store.state.get("missing", default="d") == "d"
+
+    # Outside any workflow, plain reads and writes.
+    store.state.set("outside", 3)
+    assert store.state.get("outside") == 3
+    assert Store.ref("two").state.keys() == []
+
+    with crawlos._sys_db.engine.begin() as c:
+        row = c.execute(
+            sa.select(SystemSchema.durable_object_state.c.serialization).where(
+                SystemSchema.durable_object_state.c.key == "p"
+            )
+        ).one()
+    assert row[0] == "portable_json"
+
+    assert store.wipe() == []
+    assert store.state.get_many(["a", "outside"]) == {}
+
+    with pytest.raises(CRAWLOSException):
+        store.state.set("", 1)
+    # A bare string is one key, not a list of characters.
+    with pytest.raises(CRAWLOSException, match="not a single string"):
+        store.state.get_many("ab")
+    # Keys sort in Python's order on every database, whatever its collation.
+    ordered = Store.ref("ordered")
+    ordered.state.set_many({"a": 1, "B": 2, "_": 3})
+    assert ordered.state.keys() == ["B", "_", "a"]
+
+
+def test_replay_returns_recorded_reads(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.durable_object("Replayed")
+    class Replayed(DurableObject):
+        @CRAWLOS.workflow()
+        def bump(self) -> int:
+            value: int = self.state.get("n", default=0) + 1
+            self.state.set("n", value)
+            return value
+
+    obj = Replayed.ref("r")
+    wfid = str(uuid.uuid4())
+    with SetWorkflowID(wfid):
+        assert obj.bump() == 1
+    obj.state.set("n", 100)
+
+    # A replay reads the recorded value and skips the recorded write.
+    assert reexecute_workflow_by_id(crawlos, wfid).get_result() == 1
+    assert obj.state.get("n") == 100
+
+    # Each state call is one recorded step.
+    steps = CRAWLOS.list_workflow_steps(wfid)
+    assert [s["function_name"] for s in steps] == [
+        "CRAWLOS.objectState.get",
+        "CRAWLOS.objectState.set",
+    ]
+
+
+def test_enqueued_workflow_rebuilds_its_object(crawlos: CRAWLOS) -> None:
+    seen: List[str] = []
+
+    @CRAWLOS.durable_object("Greeter")
+    class Greeter(DurableObject):
+        @CRAWLOS.workflow()
+        def greet(self, name: str) -> str:
+            seen.append(self.object_id)
+            return f"{self.object_id} greets {name}"
+
+    queue = CRAWLOS.register_queue("greeter_queue")
+    greeter = Greeter.ref("g1")
+    handle = queue.enqueue(greeter.greet, "ann")
+    assert handle.get_result() == "g1 greets ann"
+    handle = CRAWLOS.enqueue_workflow("greeter_queue", greeter.greet, "bob")
+    assert handle.get_result() == "g1 greets bob"
+    assert CRAWLOS.start_workflow(greeter.greet, "cy").get_result() == "g1 greets cy"
+    assert seen == ["g1", "g1", "g1"]
+
+
+def test_object_rebuild_failure_fails_the_workflow(crawlos: CRAWLOS) -> None:
+    failing = {"on": False}
+
+    @CRAWLOS.durable_object("Flaky")
+    class Flaky(DurableObject):
+        def __init__(self) -> None:
+            if failing["on"]:
+                raise ConnectionError("dependency unavailable")
+
+        @CRAWLOS.workflow()
+        def handle(self, x: int) -> int:
+            return x
+
+    mailbox = CRAWLOS.register_queue("flaky_mailbox", partition_concurrency=1)
+    flaky = Flaky.ref("a")
+
+    # The rebuild at dequeue fails: the workflow fails with the error instead of staying PENDING.
+    failing["on"] = True
+    with SetEnqueueOptions(queue_partition_key="a"):
+        first = mailbox.enqueue(flaky.handle, 1)
+    with pytest.raises(ConnectionError, match="dependency unavailable"):
+        first.get_result()
+    assert first.get_status().status == "ERROR"
+
+    # The object's partition is free again, and a fork re-runs the failed call.
+    failing["on"] = False
+    with SetEnqueueOptions(queue_partition_key="a"):
+        second = mailbox.enqueue(flaky.handle, 2)
+    assert second.get_result() == 2
+    assert CRAWLOS.fork_workflow(first.workflow_id, 0).get_result() == 1
+
+
+def test_object_init_runs_off_the_dispatcher(crawlos: CRAWLOS) -> None:
+    blocking = {"on": False}
+    building, release, fast_ran = (
+        threading.Event(),
+        threading.Event(),
+        threading.Event(),
+    )
+
+    @CRAWLOS.durable_object("SlowInit")
+    class SlowInit(DurableObject):
+        def __init__(self) -> None:
+            if blocking["on"] and self.object_id == "slow":
+                building.set()
+                release.wait(10)
+
+        @CRAWLOS.workflow()
+        def handle(self) -> str:
+            if self.object_id == "fast":
+                fast_ran.set()
+            return self.object_id
+
+    mailbox = CRAWLOS.register_queue("slow_init_mailbox", partition_concurrency=1)
+    slow, fast = SlowInit.ref("slow"), SlowInit.ref("fast")
+    blocking["on"] = True
+
+    # While one object's __init__ is stuck, another object on the same queue still starts.
+    with SetEnqueueOptions(queue_partition_key="slow"):
+        slow_handle = mailbox.enqueue(slow.handle)
+    assert building.wait(10)
+    with SetEnqueueOptions(queue_partition_key="fast"):
+        fast_handle = mailbox.enqueue(fast.handle)
+    assert fast_ran.wait(10)
+    release.set()
+    assert (slow_handle.get_result(), fast_handle.get_result()) == ("slow", "fast")
+
+
+@pytest.mark.asyncio
+async def test_dequeued_object_is_built_on_its_workflows_loop(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.durable_object("LoopBound")
+    class LoopBound(DurableObject):
+        def __init__(self) -> None:
+            try:
+                self.loop: Any = asyncio.get_running_loop()
+            except RuntimeError:
+                self.loop = None
+
+        @CRAWLOS.workflow()
+        async def same_loop(self) -> bool:
+            return self.loop is asyncio.get_running_loop()
+
+    mailbox = await CRAWLOS.register_queue_async(
+        "loop_bound_mailbox", partition_concurrency=1
+    )
+    # Clients an object builds in __init__ belong to the loop its methods run on.
+    with SetEnqueueOptions(queue_partition_key="l"):
+        handle = await mailbox.enqueue_async(LoopBound.ref("l").same_loop)
+    assert await handle.get_result() is True
+
+
+@pytest.mark.asyncio
+async def test_async_object_workflow(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.durable_object("AsyncCounter")
+    class AsyncCounter(DurableObject):
+        @CRAWLOS.workflow()
+        async def increment(self) -> int:
+            value: int = await self.state.get_async("n", default=0) + 1
+            await self.state.set_many_async({"n": value, "touched": True})
+            return value
+
+    obj = AsyncCounter.ref("x")
+    assert await obj.increment() == 1
+    assert await obj.increment() == 2
+    assert await obj.state.get_many_async(["n", "touched"]) == {
+        "n": 2,
+        "touched": True,
+    }
+    assert await obj.state.keys_async() == ["n", "touched"]
+    await obj.state.clear_all_async()
+    assert await obj.state.keys_async() == []
+
+
+def test_partitioned_queue_runs_one_workflow_per_object(crawlos: CRAWLOS) -> None:
+    started: Dict[str, threading.Event] = {
+        k: threading.Event() for k in ["a1", "a2", "b1"]
+    }
+    release = threading.Event()
+
+    @CRAWLOS.durable_object("Agent")
+    class Agent(DurableObject):
+        @CRAWLOS.workflow()
+        def on_message(self, tag: str) -> str:
+            started[tag].set()
+            release.wait()
+            return tag
+
+    mailbox = CRAWLOS.register_queue("agent_mailbox", partition_concurrency=1)
+    a, b = Agent.ref("a"), Agent.ref("b")
+    handles = []
+    for obj, tag in [(a, "a1"), (a, "a2"), (b, "b1")]:
+        with SetEnqueueOptions(queue_partition_key=obj.object_id):
+            handles.append(mailbox.enqueue(obj.on_message, tag))
+
+    # The other object's workflow runs alongside, but a's second waits for its first.
+    assert started["a1"].wait(10) and started["b1"].wait(10)
+    assert handles[1].get_status().status == "ENQUEUED"
+    release.set()
+    assert [h.get_result() for h in handles] == ["a1", "a2", "b1"]
+
+
+def test_registration_rules(crawlos: CRAWLOS) -> None:
+    class Undecorated(DurableObject):
+        pass
+
+    with pytest.raises(CRAWLOSException, match="must be decorated"):
+        Undecorated.ref("x")
+
+    @CRAWLOS.durable_object("Rules")
+    class Rules(DurableObject):
+        @CRAWLOS.workflow()
+        def run(self) -> str:
+            return self.object_id
+
+    with pytest.raises(CRAWLOSException, match="cannot be constructed directly"):
+        Rules()
+    with pytest.raises(CRAWLOSException, match="non-empty string"):
+        Rules.ref("")
+    with pytest.raises(CRAWLOSException, match="ref\\(object_id\\)"):
+        Rules.run(object())  # type: ignore[arg-type]
+
+    with pytest.raises(CRAWLOSException, match="Duplicate registration"):
+
+        @CRAWLOS.durable_object("Rules")
+        class RulesAgain(DurableObject):
+            pass
+
+    with pytest.raises(CRAWLOSException, match="DurableObject subclass"):
+        CRAWLOS.durable_object("NotAnObject")(object)
+
+    with pytest.raises(CRAWLOSException, match="CRAWLOSConfiguredInstance"):
+
+        @CRAWLOS.durable_object("Configured")
+        class Configured(DurableObject, CRAWLOSConfiguredInstance):
+            pass
+
+    # crawlos_class is refused whichever decorator is applied first.
+    with pytest.raises(CRAWLOSException, match="crawlos_class"):
+
+        @CRAWLOS.durable_object("Both")
+        @CRAWLOS.crawlos_class()
+        class Both(DurableObject):
+            pass
+
+    with pytest.raises(CRAWLOSException, match="crawlos_class"):
+
+        @CRAWLOS.crawlos_class()
+        @CRAWLOS.durable_object("BothReversed")
+        class BothReversed(DurableObject):
+            pass
+
+    # default_required_roles is allowed in either order.
+    @CRAWLOS.durable_object("RolesInner")
+    @CRAWLOS.default_required_roles(["admin"])
+    class RolesInner(DurableObject):
+        @CRAWLOS.workflow()
+        def run(self) -> None:
+            pass
+
+    @CRAWLOS.default_required_roles(["admin"])
+    @CRAWLOS.durable_object("RolesOuter")
+    class RolesOuter(DurableObject):
+        @CRAWLOS.workflow()
+        def run(self) -> None:
+            pass
+
+    # Static and class-method workflows are refused; such steps need no object and are allowed.
+    with pytest.raises(CRAWLOSException, match="instance method to be a workflow"):
+
+        @CRAWLOS.durable_object("WithClassMethod")
+        class WithClassMethod(DurableObject):
+            @classmethod
+            @CRAWLOS.workflow()
+            def shared(cls) -> None:
+                pass
+
+    with pytest.raises(CRAWLOSException, match="instance method to be a workflow"):
+
+        @CRAWLOS.durable_object("WithStaticMethod")
+        class WithStaticMethod(DurableObject):
+            @staticmethod
+            @CRAWLOS.workflow()
+            def shared() -> None:
+                pass
+
+    @CRAWLOS.durable_object("WithHelperSteps")
+    class WithHelperSteps(DurableObject):
+        @staticmethod
+        @CRAWLOS.step()
+        def double(x: int) -> int:
+            return 2 * x
+
+        @classmethod
+        @CRAWLOS.step()
+        def label(cls, x: int) -> str:
+            return f"{cls.__name__}:{x}"
+
+        @CRAWLOS.workflow()
+        def run(self, x: int) -> str:
+            return f"{self.label(self.double(x))}@{self.object_id}"
+
+    handle = CRAWLOS.start_workflow(WithHelperSteps.ref("h").run, 3)
+    assert handle.get_result() == "WithHelperSteps:6@h"
+    # Both ran as recorded steps of the object's workflow.
+    assert len(CRAWLOS.list_workflow_steps(handle.workflow_id)) == 2
+
+    # A durable object and a crawlos_class may share a name: separate namespaces.
+    @CRAWLOS.crawlos_class("Rules")
+    class SameNameClass:
+        @staticmethod
+        @CRAWLOS.workflow(name="same-name-class-static")
+        def run() -> None:
+            pass
+
+
+def test_inherited_workflows_need_a_decorated_base(crawlos: CRAWLOS) -> None:
+    class UndecoratedBase(DurableObject):
+        @CRAWLOS.workflow()
+        def run(self) -> str:
+            return self.object_id
+
+    # Its workflow would run without its object, so the subclass is refused.
+    with pytest.raises(CRAWLOSException, match="decorate .*UndecoratedBase with"):
+
+        @CRAWLOS.durable_object("FromUndecorated")
+        class FromUndecorated(UndecoratedBase):
+            pass
+
+    # A static or class-method workflow on an undecorated base is refused like one on the class itself.
+    class StaticBase(DurableObject):
+        @staticmethod
+        @CRAWLOS.workflow()
+        def shared() -> None:
+            pass
+
+    with pytest.raises(CRAWLOSException, match="StaticBase.shared, which must be"):
+
+        @CRAWLOS.durable_object("FromStaticBase")
+        class FromStaticBase(StaticBase):
+            pass
+
+    # A refused class leaves none of its methods marked as object methods.
+    class Refused(DurableObject):
+        @CRAWLOS.workflow()
+        def run(self) -> None:
+            pass
+
+        @staticmethod
+        @CRAWLOS.workflow()
+        def shared() -> None:
+            pass
+
+    with pytest.raises(CRAWLOSException, match="instance method to be a workflow"):
+        CRAWLOS.durable_object("Refused")(Refused)
+    run_info = get_func_info(Refused.run)
+    assert run_info is not None and run_info.durable_object is None
+
+    # Steps need no object, so an undecorated base may define them.
+    class StepsOnly(DurableObject):
+        @CRAWLOS.step()
+        def helper(self) -> str:
+            return self.object_id
+
+    @CRAWLOS.durable_object("AgentBase")
+    class AgentBase(StepsOnly):
+        @CRAWLOS.workflow()
+        def on_message(self, text: str) -> str:
+            return f"{self.object_id}:{self.helper()}:{text}"
+
+    @CRAWLOS.durable_object("SupportAgent")
+    class SupportAgent(AgentBase):
+        pass
+
+    # A decorated base's workflow runs on, and is recorded and recovered as, the subclass.
+    wfid = str(uuid.uuid4())
+    with SetWorkflowID(wfid):
+        assert SupportAgent.ref("c").on_message("hi") == "c:c:hi"
+    status = CRAWLOS.retrieve_workflow(wfid).get_status()
+    assert (status.object_name, status.object_id) == ("SupportAgent", "c")
+    assert reexecute_workflow_by_id(crawlos, wfid).get_result() == "c:c:hi"
+
+
+def test_workflow_id_reuse_on_another_object_conflicts(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.durable_object("Conflicting")
+    class Conflicting(DurableObject):
+        @CRAWLOS.workflow()
+        def run(self) -> str:
+            return self.object_id
+
+    wfid = str(uuid.uuid4())
+    with SetWorkflowID(wfid):
+        assert Conflicting.ref("one").run() == "one"
+    with pytest.raises(Exception, match="different durable object"):
+        with SetWorkflowID(wfid):
+            Conflicting.ref("two").run()
+
+
+def test_client_enqueue_and_list_filters(crawlos: CRAWLOS, client: CRAWLOSClient) -> None:
+    @CRAWLOS.durable_object("Inbox")
+    class Inbox(DurableObject):
+        @CRAWLOS.workflow(name="Inbox.receive")
+        def receive(self, text: str) -> str:
+            self.state.set("last", text)
+            return f"{self.object_id}:{text}"
+
+    @CRAWLOS.durable_object("Outbox")
+    class Outbox(DurableObject):
+        @CRAWLOS.workflow()
+        def send(self) -> None:
+            return None
+
+    CRAWLOS.register_queue("inbox_queue")
+    handle: WorkflowHandle[str] = client.enqueue(
+        {
+            "queue_name": "inbox_queue",
+            "workflow_name": "Inbox.receive",
+            "object_name": "Inbox",
+            "object_id": "i1",
+        },
+        "hello",
+    )
+    assert handle.get_result() == "i1:hello"
+    assert Inbox.ref("i1").state.get("last") == "hello"
+    Inbox.ref("i2").receive("other")
+
+    for bad in [
+        {"object_name": "Inbox"},
+        {"object_name": "Inbox", "object_id": "i1", "class_name": "C"},
+        {"object_name": "Inbox", "object_id": ""},
+    ]:
+        with pytest.raises(CRAWLOSException):
+            client.enqueue(
+                {"queue_name": "inbox_queue", "workflow_name": "Inbox.receive", **bad},  # type: ignore[typeddict-item]
+                "x",
+            )
+
+    one = CRAWLOS.list_workflows(object_name="Inbox", object_id="i1")
+    assert [w.workflow_id for w in one] == [handle.workflow_id]
+    assert len(CRAWLOS.list_workflows(object_name="Inbox")) == 2
+    assert len(client.list_workflows(object_name="Inbox", object_id="i2")) == 1
+    # An object ID alone matches objects of every type.
+    Outbox.ref("i1").send()
+    by_id = CRAWLOS.list_workflows(object_id="i1")
+    assert [w.object_name for w in by_id] == ["Inbox", "Outbox"]
+    assert len(client.list_workflows(object_id=["i1", "i2"])) == 3
+    # An empty list filters nothing.
+    assert len(CRAWLOS.list_workflows(object_name=[], object_id="i1")) == 2
+    assert len(CRAWLOS.list_workflows(object_name="Inbox", object_id=[])) == 2
+
+
+def test_listing_by_object_id_uses_its_index(crawlos: CRAWLOS) -> None:
+    captured: List[Any] = []
+
+    def capture(_c: Any, _cur: Any, statement: str, parameters: Any, *_: Any) -> None:
+        if "object_id IN" in statement:
+            captured.append((statement, parameters))
+
+    event.listen(crawlos._sys_db.engine, "before_cursor_execute", capture)
+    try:
+        CRAWLOS.list_workflows(object_id="i1", load_input=False, load_output=False)
+    finally:
+        event.remove(crawlos._sys_db.engine, "before_cursor_execute", capture)
+    ((statement, parameters),) = captured
+
+    rows = [
+        {
+            "workflow_uuid": f"obj-{i}",
+            "status": "SUCCESS",
+            "name": "Inbox.receive",
+            "created_at": i,
+            "updated_at": i,
+            "priority": 0,
+            "application_name": crawlos._sys_db.app_name,
+            "object_name": "Inbox" if i % 2 else None,
+            "object_id": f"id-{i}" if i % 2 else None,
+        }
+        for i in range(2000)
+    ]
+    with crawlos._sys_db.engine.begin() as conn:
+        conn.execute(sa.insert(crawlos._sys_db.tables.workflow_status), rows)
+    if using_sqlite():
+        with crawlos._sys_db.engine.begin() as conn:
+            conn.exec_driver_sql("ANALYZE")
+            plan = conn.exec_driver_sql(f"EXPLAIN QUERY PLAN {statement}", parameters)
+            details = [str(row[-1]) for row in plan.fetchall()]
+    else:
+        details = explain_with_index_scans_only(
+            crawlos, "workflow_status", statement, parameters
+        )
+    assert any("idx_workflow_status_object_id" in d for d in details), details
+
+
+def test_native_state_read_replays_under_custom_serializer(
+    config: CRAWLOSConfig, cleanup_test_databases: None
+) -> None:
+    # A JSON app serializer can't encode the datetime a natively stored value decodes to.
+    class JsonSerializer(Serializer):
+        def serialize(self, data: Any) -> str:
+            return json.dumps(data)
+
+        def deserialize(self, serialized_data: str) -> Any:
+            return json.loads(serialized_data)
+
+        def name(self) -> str:
+            return "custom_json"
+
+    CRAWLOS.destroy(destroy_registry=True)
+    config["serializer"] = JsonSerializer()
+    crawlos = CRAWLOS(config=config)
+    stamp = datetime(2026, 1, 1, 12, 30)
+    portable = WorkflowSerializationFormat.PORTABLE
+
+    @CRAWLOS.durable_object("Stamp", serialization_type=WorkflowSerializationFormat.NATIVE)
+    class Stamp(DurableObject):
+        @CRAWLOS.workflow()
+        def read(self) -> List[Any]:
+            self.state.set("when", stamp)
+            self.state.set("label", "plain", serialization_type=portable)
+            # Compared here, as the app's serializer can't return a datetime to the caller.
+            return [
+                self.state.get("when") == stamp,
+                self.state.get_many(["when", "label"])
+                == {"when": stamp, "label": "plain"},
+                self.state.get("label"),
+            ]
+
+    CRAWLOS.launch()
+    wfid = str(uuid.uuid4())
+    with SetWorkflowID(wfid):
+        first = CRAWLOS.start_workflow(Stamp.ref("s").read).get_result()
+    assert first == [True, True, "plain"]
+    assert reexecute_workflow_by_id(crawlos, wfid).get_result() == first
+
+    # A read holding a native value is checkpointed natively; one without stays in the app's format.
+    ops = SystemSchema.operation_outputs
+    with crawlos._sys_db.engine.connect() as c:
+        formats = c.execute(
+            sa.select(ops.c.function_name, ops.c.serialization)
+            .where(ops.c.workflow_uuid == wfid)
+            .order_by(ops.c.function_id)
+        ).fetchall()
+    reads = [ser for name, ser in formats if name.startswith("CRAWLOS.objectState.get")]
+    native = CRAWLOSDefaultSerializer.name()
+    assert reads == [native, native, "custom_json"]
+
+
+def test_object_serialization_flag(crawlos: CRAWLOS) -> None:
+    portable = WorkflowSerializationFormat.PORTABLE
+    native = WorkflowSerializationFormat.NATIVE
+
+    @CRAWLOS.durable_object("PortableBox", serialization_type=portable)
+    class PortableBox(DurableObject):
+        @CRAWLOS.workflow()
+        def put(self, value: int) -> int:
+            self.state.set("v", value)
+            self.state.set("n", value, serialization_type=native)
+            return value
+
+        @CRAWLOS.workflow(serialization_type=native)
+        def put_native(self, value: int) -> int:
+            return value
+
+    # A subclass inherits its registered base's format unless it sets its own.
+    @CRAWLOS.durable_object("PortableChild")
+    class PortableChild(PortableBox):
+        pass
+
+    @CRAWLOS.durable_object("NativeChild", serialization_type=native)
+    class NativeChild(PortableBox):
+        pass
+
+    queue = CRAWLOS.register_queue("serialization_flag_queue")
+    assert PortableBox.ref("direct").put(1) == 1
+    assert CRAWLOS.start_workflow(PortableBox.ref("started").put, 2).get_result() == 2
+    assert queue.enqueue(PortableBox.ref("queued").put, 3).get_result() == 3
+    assert PortableBox.ref("own-flag").put_native(4) == 4
+    assert PortableChild.ref("child").put(5) == 5
+    assert NativeChild.ref("native-child").put(6) == 6
+    debouncer = Debouncer.create(PortableBox.put, queue=queue)
+    assert (
+        debouncer.debounce("k", 0.1, PortableBox.ref("debounced"), 7).get_result() == 7
+    )
+    # Outside a workflow too, a write takes the object's format.
+    PortableBox.ref("outside").state.set("v", 8)
+
+    ws, st = SystemSchema.workflow_status, SystemSchema.durable_object_state
+    with crawlos._sys_db.engine.begin() as c:
+        workflows = {
+            row[0]: row[1]
+            for row in c.execute(
+                sa.select(ws.c.object_id, ws.c.serialization).where(
+                    ws.c.object_name.in_(
+                        ["PortableBox", "PortableChild", "NativeChild"]
+                    )
+                )
+            )
+        }
+        state = {
+            (row[0], row[1]): row[2]
+            for row in c.execute(
+                sa.select(st.c.object_id, st.c.key, st.c.serialization)
+            )
+        }
+    native_name = CRAWLOSDefaultSerializer.name()
+    assert workflows == {
+        "direct": "portable_json",
+        "started": "portable_json",
+        "queued": "portable_json",
+        "own-flag": native_name,
+        "child": "portable_json",
+        "native-child": native_name,
+        "debounced": "portable_json",
+    }
+    assert state[("direct", "v")] == "portable_json"
+    assert state[("direct", "n")] == native_name
+    assert state[("child", "v")] == "portable_json"
+    assert state[("native-child", "v")] == native_name
+    assert state[("outside", "v")] == "portable_json"
+    assert PortableBox.ref("direct").state.get("v") == 1
+
+    # A portable object's state can't hold a ref.
+    with pytest.raises(TypeError):
+        PortableBox.ref("refs").state.set("peer", PortableBox.ref("direct"))
+
+    with pytest.raises(CRAWLOSException, match="invalid serialization_type"):
+
+        @CRAWLOS.durable_object("BadFlag", serialization_type="xml")  # type: ignore[arg-type]
+        class BadFlag(DurableObject):
+            pass
+
+
+def test_fork_keeps_the_object(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.durable_object("Forked")
+    class Forked(DurableObject):
+        @CRAWLOS.workflow()
+        def run(self) -> str:
+            self.step()
+            return self.object_id
+
+        @CRAWLOS.step()
+        def step(self) -> None:
+            pass
+
+    wfid = str(uuid.uuid4())
+    with SetWorkflowID(wfid):
+        Forked.ref("f").run()
+    forked = CRAWLOS.fork_workflow(wfid, 2)
+    assert forked.get_result() == "f"
+    status = forked.get_status()
+    assert (status.object_name, status.object_id) == ("Forked", "f")
+
+
+def test_schedule_targets_an_object(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.durable_object("Ticker")
+    class Ticker(DurableObject):
+        @CRAWLOS.workflow()
+        def tick(self, scheduled_at: datetime, context: Any) -> None:
+            self.state.set("context", context)
+
+    CRAWLOS.register_queue("ticker_queue", partition_concurrency=1)
+    ticker = Ticker.ref("t1")
+
+    with pytest.raises(CRAWLOSException, match="must be scheduled on an object"):
+        CRAWLOS.create_schedule(
+            schedule_name="unbound",
+            workflow_fn=Ticker.tick,  # type: ignore[arg-type]
+            schedule="* * * * * *",
+        )
+    with pytest.raises(CRAWLOSException, match="needs a queue_partition_key"):
+        CRAWLOS.create_schedule(
+            schedule_name="no-key",
+            workflow_fn=ticker.tick,
+            schedule="* * * * * *",
+            queue_name="ticker_queue",
+        )
+    with pytest.raises(CRAWLOSException, match="requires a queue_name"):
+        CRAWLOS.create_schedule(
+            schedule_name="no-queue",
+            workflow_fn=ticker.tick,
+            schedule="* * * * * *",
+            queue_partition_key="t1",
+        )
+
+    CRAWLOS.create_schedule(
+        schedule_name="ticker-t1",
+        workflow_fn=ticker.tick,
+        schedule="* * * * * *",
+        context="ctx",
+        queue_name="ticker_queue",
+        queue_partition_key=ticker.object_id,
+    )
+    sched = CRAWLOS.get_schedule("ticker-t1")
+    assert sched is not None
+    assert (sched["object_name"], sched["object_id"], sched["queue_partition_key"]) == (
+        "Ticker",
+        "t1",
+        "t1",
+    )
+
+    def fired() -> None:
+        assert ticker.state.get("context") == "ctx"
+
+    retry_until_success(fired)
+    runs = CRAWLOS.list_workflows(object_name="Ticker", object_id="t1")
+    assert runs and all(w.queue_partition_key == "t1" for w in runs)
+    CRAWLOS.delete_schedule("ticker-t1")
+
+
+@pytest.mark.asyncio
+async def test_async_client_schedules_an_object(crawlos: CRAWLOS, client: CRAWLOSClient) -> None:
+    @CRAWLOS.durable_object("AsyncTicker")
+    class AsyncTicker(DurableObject):
+        @CRAWLOS.workflow(name="AsyncTicker.tick")
+        def tick(self, scheduled_at: datetime, context: Any) -> None:
+            pass
+
+    await CRAWLOS.register_queue_async("async_ticker_queue", partition_concurrency=1)
+    await client.create_schedule_async(
+        schedule_name="async-ticker",
+        workflow_name="AsyncTicker.tick",
+        schedule="0 0 1 1 *",
+        queue_name="async_ticker_queue",
+        object_name="AsyncTicker",
+        object_id="t1",
+        queue_partition_key="t1",
+    )
+    sched = await client.get_schedule_async("async-ticker")
+    assert sched is not None
+    assert (sched["object_name"], sched["object_id"], sched["queue_partition_key"]) == (
+        "AsyncTicker",
+        "t1",
+        "t1",
+    )
+    await client.delete_schedule_async("async-ticker")
+
+
+def test_delete_pattern(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.durable_object("Deletable")
+    class Deletable(DurableObject):
+        @CRAWLOS.workflow()
+        def remember(self, text: str) -> None:
+            self.state.set("text", text)
+
+        @CRAWLOS.workflow()
+        def on_delete(self) -> None:
+            for wf in CRAWLOS.list_workflows(
+                object_name=self.object_name,
+                object_id=self.object_id,
+                status=["ENQUEUED", "DELAYED"],
+            ):
+                CRAWLOS.cancel_workflow(wf.workflow_id)
+            self.state.clear_all()
+
+    CRAWLOS.register_queue("deletable_queue")
+    obj = Deletable.ref("d")
+    obj.remember("kept until deleted")
+    with SetEnqueueOptions(delay_seconds=3600):
+        later = CRAWLOS.enqueue_workflow("deletable_queue", obj.remember, "too late")
+    obj.on_delete()
+    assert obj.state.keys() == []
+    assert later.get_status().status == "CANCELLED"
+
+
+def test_rename_application_moves_state(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.durable_object("Renamed")
+    class Renamed(DurableObject):
+        pass
+
+    Renamed.ref("r").state.set("k", "v")
+    old_name = crawlos._sys_db.app_name
+    assert old_name is not None
+    counts = crawlos._sys_db.rename_application(old_name, "renamed-app")
+    assert counts["object_state"] == 1
+    with crawlos._sys_db.engine.begin() as c:
+        owner = c.execute(
+            sa.select(SystemSchema.durable_object_state.c.application_name)
+        ).scalar_one()
+    assert owner == "renamed-app"
+
+
+def test_sql_enqueue_function_takes_an_object(
+    crawlos: CRAWLOS, skip_with_sqlite: None
+) -> None:
+    @CRAWLOS.durable_object("SqlEnqueued")
+    class SqlEnqueued(DurableObject):
+        @CRAWLOS.workflow(name="SqlEnqueued.run")
+        def run(self, value: str) -> str:
+            return f"{self.object_id}:{value}"
+
+    CRAWLOS.register_queue("sql_queue")
+    schema = crawlos._sys_db.schema
+    with crawlos._sys_db.engine.begin() as c:
+        wfid = c.execute(
+            sa.text(
+                f"SELECT \"{schema}\".enqueue_workflow(workflow_name => 'SqlEnqueued.run', "
+                "queue_name => 'sql_queue', positional_args => ARRAY['\"v\"'::json], "
+                "object_name => 'SqlEnqueued', object_id => 's1')"
+            )
+        ).scalar_one()
+    with pytest.raises(DBAPIError, match="given together"):
+        with crawlos._sys_db.engine.begin() as c:
+            c.execute(
+                sa.text(
+                    f"SELECT \"{schema}\".enqueue_workflow(workflow_name => 'SqlEnqueued.run', "
+                    "queue_name => 'sql_queue', object_name => 'SqlEnqueued')"
+                )
+            )
+    assert CRAWLOS.retrieve_workflow(wfid).get_result() == "s1:v"

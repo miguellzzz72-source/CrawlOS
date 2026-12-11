@@ -24,6 +24,7 @@ from ._crawlos import (
 )
 from ._crawlos_config import CRAWLOSConfig
 from ._debouncer import Debouncer, DebouncerClient
+from ._durable_object import DurableObject, DurableObjectState
 from ._external_storage import ExternalObjectRef, ExternalStore
 from ._kafka_message import KafkaMessage
 from ._queue import Queue
@@ -51,6 +52,8 @@ __all__ = [
     "CRAWLOS",
     "CRAWLOSClient",
     "CRAWLOSConfiguredInstance",
+    "DurableObject",
+    "DurableObjectState",
     "CRAWLOSPortableJSONSerializer",
     "CRAWLOSContextEnsure",
     "CRAWLOSContextSetAuth",

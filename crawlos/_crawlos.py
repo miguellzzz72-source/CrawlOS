@@ -12,6 +12,7 @@ import weakref
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime
 from logging import Logger
+from types import FunctionType
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -90,6 +91,7 @@ from ._core import (
     write_stream,
 )
 from ._datasource import AsyncSQLAlchemyDatasource, SQLAlchemyDatasource
+from ._durable_object import DurableObject, _durable_object_info
 from ._enqueue_options import EnqueueOptions
 from ._migration import get_crawlos_schema_permissions_sql
 from ._pg_driver import create_postgres_engine, postgres_url
@@ -103,9 +105,13 @@ from ._queue import (
 )
 from ._recovery import recover_executor_workflows, startup_recovery_thread
 from ._registrations import (
+    CRAWLOS_CLASS_MARKER_ATTR,
     DEFAULT_MAX_RECOVERY_ATTEMPTS,
+    DURABLE_OBJECT_INFO_ATTR,
+    DURABLE_OBJECT_SERIALIZATION_ATTR,
     CRAWLOSClassInfo,
     CRAWLOSFuncType,
+    DurableObjectInfo,
     ValidateArgsCallable,
     _class_fqn,
     get_crawlos_func_name,
@@ -116,6 +122,7 @@ from ._roles import default_required_roles, required_roles
 from ._scheduler import (
     ScheduledWorkflow,
     backfill_schedule,
+    check_schedule_partition,
     dynamic_scheduler_loop,
     schedule_shard_key,
     trigger_schedule,
@@ -212,6 +219,13 @@ T = TypeVar("T")
 
 _crawlos_global_instance: Optional[CRAWLOS] = None
 _crawlos_global_registry: Optional[CRAWLOSRegistry] = None
+
+
+def _refuse_durable_objects_if_sharded(crawlos: "CRAWLOS") -> None:
+    if crawlos._sys_db.sharded:
+        raise CRAWLOSInitializationError(
+            "Durable objects are not supported on a sharded system database"
+        )
 
 
 def _get_crawlos_instance() -> CRAWLOS:
@@ -339,6 +353,8 @@ class CRAWLOSRegistry:
         self.workflow_info_map: dict[str, Callable[..., Any]] = {}
         self.class_info_map: dict[str, type] = {}
         self.instance_info_map: dict[str, object] = {}
+        # Durable object classes by object name; their own namespace, separate from class_info_map.
+        self.durable_object_map: dict[str, type] = {}
         # CRAWLOS's own in-memory queues (the internal queue, the Kafka queues).
         # User queues are database-backed and live in the queues table.
         self.internal_queue_map: dict[str, Queue] = {}
@@ -412,6 +428,118 @@ class CRAWLOSRegistry:
         ci = get_or_create_class_info(cls, class_name)
         self.register_class(cls, ci)
         return cls
+
+    def register_durable_object(
+        self,
+        cls: Type[T],
+        name: str,
+        serialization_type: Optional[WorkflowSerializationFormat] = None,
+    ) -> Type[T]:
+        if not isinstance(name, str) or name == "":
+            raise CRAWLOSException("A durable object name must be a non-empty string")
+        if serialization_type is not None:
+            try:
+                serialization_type = WorkflowSerializationFormat(serialization_type)
+            except ValueError:
+                raise CRAWLOSException(
+                    f"Durable object {name} has an invalid serialization_type {serialization_type!r}"
+                ) from None
+        if not (isinstance(cls, type) and issubclass(cls, DurableObject)):
+            raise CRAWLOSException(
+                f"@CRAWLOS.durable_object can only decorate a DurableObject subclass, not {cls!r}"
+            )
+        if issubclass(cls, CRAWLOSConfiguredInstance):
+            raise CRAWLOSException(
+                f"Durable object {name} cannot also be a CRAWLOSConfiguredInstance"
+            )
+        if CRAWLOS_CLASS_MARKER_ATTR in cls.__dict__:
+            raise CRAWLOSException(
+                f"Durable object {name} cannot also be decorated with @CRAWLOS.crawlos_class"
+            )
+        if _durable_object_info(cls) is not None:
+            raise CRAWLOSException(
+                f"Class {cls.__qualname__} is already registered as a durable object"
+            )
+        if name in self.durable_object_map:
+            raise CRAWLOSException(f"Duplicate registration of durable object '{name}'")
+
+        def is_static_workflow(attribute: Any) -> bool:
+            return isinstance(
+                attribute, (staticmethod, classmethod)
+            ) and self._is_workflow(attribute.__func__)
+
+        # Every check runs before any tagging, so a refused class leaves no method marked as an object method.
+        # An undecorated base's workflows would run without their object; steps need none.
+        for base in cls.__mro__[1:]:
+            if base is DurableObject or _durable_object_info(base) is not None:
+                continue
+            for attr_name, attribute in base.__dict__.items():
+                if isinstance(attribute, FunctionType) and self._is_workflow(attribute):
+                    raise CRAWLOSException(
+                        f"Durable object {name} inherits workflow {base.__qualname__}.{attr_name} "
+                        f"from a class that is not a durable object: decorate {base.__qualname__} "
+                        "with @CRAWLOS.durable_object(...) too"
+                    )
+                if is_static_workflow(attribute):
+                    raise CRAWLOSException(
+                        f"Durable object {name} inherits workflow {base.__qualname__}.{attr_name}, "
+                        "which must be an instance method to be a workflow"
+                    )
+        # Static and class-method steps need no object; such workflows would run without theirs.
+        for attr_name, attribute in cls.__dict__.items():
+            # A consumer runs its workflow without an object, so it would drop every message.
+            func_name = getattr(attribute, "crawlos_function_name", None)
+            consumers = [
+                reg
+                for reg in self.kafka_registrations
+                if isinstance(attribute, FunctionType) and reg.func_name == func_name
+            ]
+            if consumers:
+                # The method's decorators already registered, and maybe started, its consumers: stop them too.
+                for reg in consumers:
+                    reg.stop_event.set()
+                    self.kafka_registrations.remove(reg)
+                raise CRAWLOSException(
+                    f"Durable object {name} method {attr_name} is a Kafka consumer, which would run it "
+                    "without its object; consume with a plain workflow that calls the object"
+                )
+            if is_static_workflow(attribute):
+                raise CRAWLOSException(
+                    f"Durable object {name} method {attr_name} must be an instance "
+                    "method to be a workflow"
+                )
+        if self.crawlos is not None and self.crawlos._launched:
+            _refuse_durable_objects_if_sharded(self.crawlos)
+
+        info = DurableObjectInfo(object_name=name)
+        # Unset inherits the nearest registered base's format.
+        if (
+            serialization_type is not None
+            and serialization_type != WorkflowSerializationFormat.DEFAULT
+        ):
+            setattr(cls, DURABLE_OBJECT_SERIALIZATION_ATTR, serialization_type)
+        for attribute in cls.__dict__.values():
+            if not isinstance(attribute, FunctionType):
+                continue
+            fi = get_func_info(attribute)
+            if fi is None:
+                continue
+            fi.durable_object = info
+            fi.func_type = CRAWLOSFuncType.Instance
+        setattr(cls, DURABLE_OBJECT_INFO_ATTR, info)
+        self.durable_object_map[name] = cls
+        return cls
+
+    def _is_workflow(self, func: Callable[..., Any]) -> bool:
+        """Whether func, or a function it wraps, is a registered workflow; steps register under <temp>. names."""
+        name = getattr(func, "crawlos_function_name", None)
+        registered = self.workflow_info_map.get(name) if name is not None else None
+        wrapped: Any = func
+        while wrapped is not None:
+            if wrapped is registered:
+                return True
+            wrapped = getattr(wrapped, "__wrapped__", None)
+        return False
 
     def register_poller(
         self, evt: threading.Event, func: Callable[..., Any], *args: Any, **kwargs: Any
@@ -522,6 +650,36 @@ class ScheduleInput(TypedDict, total=False):
     queue_name: Optional[str]
     # Shard key the schedule's workflows run under; required on a sharded system database.
     shard_key: Optional[str]
+    # Partition key the schedule's runs are enqueued under; requires queue_name.
+    queue_partition_key: Optional[str]
+
+
+def _schedule_target(
+    crawlos: "CRAWLOS", workflow_fn: Callable[..., Any]
+) -> Tuple[str, Optional[str], Optional[str], Optional[str]]:
+    """A scheduled function's workflow name, class name, and durable object name and ID."""
+    workflow_name = get_crawlos_func_name(workflow_fn)
+    if workflow_name not in crawlos._registry.workflow_info_map:
+        raise CRAWLOSException(f"Workflow function '{workflow_name}' is not registered")
+    fi = get_func_info(workflow_fn)
+    if fi is not None and fi.durable_object is not None:
+        target = getattr(workflow_fn, "__self__", None)
+        if not isinstance(target, DurableObject):
+            raise CRAWLOSException(
+                f"Durable object method '{workflow_name}' must be scheduled on an object, "
+                "as Cls.ref(object_id).method"
+            )
+        return workflow_name, None, target.object_name, target.object_id
+    if fi and fi.func_type == CRAWLOSFuncType.Instance:
+        raise CRAWLOSException(
+            "Configured instance methods cannot be used as scheduled workflows"
+        )
+    workflow_class_name = (
+        fi.class_info.registered_name
+        if fi and fi.class_info and fi.func_type == CRAWLOSFuncType.Class
+        else None
+    )
+    return workflow_name, workflow_class_name, None, None
 
 
 def _reserved_step_ids(crawlos_step_options: Optional[StepOptions]) -> int:
@@ -1055,6 +1213,9 @@ class CRAWLOS:
                     f"Latest version is '{latest['version_name']}'."
                 )
 
+            if self._registry.durable_object_map:
+                _refuse_durable_objects_if_sharded(self)
+
             # Kafka consumers name their queue, so it is only resolvable now that every queue is registered; check here so a rejected consumer fails launch before any consumer or queue thread starts.
             if self._registry.kafka_registrations:
                 from ._kafka import configure_kafka_queues, validate_kafka_consumers
@@ -1235,7 +1396,7 @@ class CRAWLOS:
                 # Hint the user to open the URL to register and set up Conductor
                 app_name = self._config["name"]
                 conductor_registration_url = (
-                    f"https://console.crawlos.dev/self-host?appname={app_name}"
+                    f"https://console.crawlos.dev/conductor/applications/{app_name}"
                 )
                 crawlos_logger.info(
                     f"To view and manage workflows, connect to CRAWLOS Conductor at: {conductor_registration_url}"
@@ -1394,8 +1555,8 @@ class CRAWLOS:
             Setting any ``partition_*`` limit makes the queue partitioned, so every
             enqueue must specify a ``queue_partition_key``, while
             ``global_concurrency``, ``worker_concurrency``, and ``limiter`` continue
-            to apply to the queue as a whole. Deduplication is not supported on
-            partitioned queues.
+            to apply to the queue as a whole. Deduplication IDs are unique across
+            the whole queue, including all of its partitions.
         :param limiter: Rate limit configuration of the form
             ``{"limit": int, "period": float}``. At most ``limit`` workflows
             from the queue will start within any rolling window of ``period``
@@ -1728,11 +1889,33 @@ class CRAWLOS:
         """
 
         def register_class(cls: Type[T]) -> Type[T]:
+            if _durable_object_info(cls) is not None:
+                raise CRAWLOSException(
+                    f"Durable object {cls.__qualname__} cannot also be decorated with @CRAWLOS.crawlos_class"
+                )
             # Register the class with the CRAWLOS registry
             _get_or_create_crawlos_registry().create_class_info(cls, class_name)
+            setattr(cls, CRAWLOS_CLASS_MARKER_ATTR, True)
             return cls
 
         return register_class
+
+    @classmethod
+    def durable_object(
+        cls,
+        name: str,
+        *,
+        serialization_type: Optional[WorkflowSerializationFormat] = None,
+    ) -> Callable[[Type[T]], Type[T]]:
+        """Register a DurableObject subclass as the durable object ``name``, whose instances
+        come from ``ref(object_id)``."""
+
+        def register(target: Type[T]) -> Type[T]:
+            return _get_or_create_crawlos_registry().register_durable_object(
+                target, name, serialization_type
+            )
+
+        return register
 
     @classmethod
     def default_required_roles(cls, roles: List[str]) -> Callable[[Type[T]], Type[T]]:
@@ -3745,6 +3928,8 @@ class CRAWLOS:
         application_name: Optional[str | list[str]] = None,
         shard_key: Optional[str | list[str]] = None,
         parent_shard_key: Optional[str | list[str]] = None,
+        object_name: Optional[str | list[str]] = None,
+        object_id: Optional[str | list[str]] = None,
     ) -> List[WorkflowStatus]:
         check_async("list_workflows")
 
@@ -3780,6 +3965,8 @@ class CRAWLOS:
                 application_name=application_name,
                 shard_key=shard_key,
                 parent_shard_key=parent_shard_key,
+                object_name=object_name,
+                object_id=object_id,
             )
 
         return _get_crawlos_instance()._sys_db.call_function_as_step(
@@ -3820,6 +4007,8 @@ class CRAWLOS:
         application_name: Optional[str | list[str]] = None,
         shard_key: Optional[str | list[str]] = None,
         parent_shard_key: Optional[str | list[str]] = None,
+        object_name: Optional[str | list[str]] = None,
+        object_id: Optional[str | list[str]] = None,
     ) -> List[WorkflowStatus]:
         step_ctx = snapshot_step_context(reserve_sleep_id=False)
         await cls._configure_asyncio_thread_pool()
@@ -3856,6 +4045,8 @@ class CRAWLOS:
                 application_name=application_name,
                 shard_key=shard_key,
                 parent_shard_key=parent_shard_key,
+                object_name=object_name,
+                object_id=object_id,
             )
 
         return await asyncio.to_thread(
@@ -3896,6 +4087,8 @@ class CRAWLOS:
         application_name: Optional[str | list[str]] = None,
         shard_key: Optional[str | list[str]] = None,
         parent_shard_key: Optional[str | list[str]] = None,
+        object_name: Optional[str | list[str]] = None,
+        object_id: Optional[str | list[str]] = None,
     ) -> List[WorkflowStatus]:
         check_async("list_queued_workflows")
 
@@ -3929,6 +4122,8 @@ class CRAWLOS:
                 application_name=application_name,
                 shard_key=shard_key,
                 parent_shard_key=parent_shard_key,
+                object_name=object_name,
+                object_id=object_id,
             )
 
         return _get_crawlos_instance()._sys_db.call_function_as_step(
@@ -3968,6 +4163,8 @@ class CRAWLOS:
         application_name: Optional[str | list[str]] = None,
         shard_key: Optional[str | list[str]] = None,
         parent_shard_key: Optional[str | list[str]] = None,
+        object_name: Optional[str | list[str]] = None,
+        object_id: Optional[str | list[str]] = None,
     ) -> List[WorkflowStatus]:
         step_ctx = snapshot_step_context(reserve_sleep_id=False)
         await cls._configure_asyncio_thread_pool()
@@ -4002,6 +4199,8 @@ class CRAWLOS:
                 application_name=application_name,
                 shard_key=shard_key,
                 parent_shard_key=parent_shard_key,
+                object_name=object_name,
+                object_id=object_id,
             )
 
         return await asyncio.to_thread(
@@ -4075,6 +4274,7 @@ class CRAWLOS:
         cron_timezone: Optional[str] = None,
         queue_name: Optional[str] = None,
         shard_key: Optional[str] = None,
+        queue_partition_key: Optional[str] = None,
     ) -> None:
         """
         Create a cron schedule that periodically invokes a workflow function.
@@ -4091,6 +4291,7 @@ class CRAWLOS:
             automatic_backfill: If ``True``, on startup the scheduler will automatically backfill missed executions since the last time the schedule fired. Defaults to ``False``.
             cron_timezone: IANA timezone name (e.g. ``"America/New_York"``) in which to evaluate the cron expression. Defaults to ``None`` (UTC).
             queue_name: Optional name of a declared queue to enqueue scheduled workflows to. If ``None``, uses the internal queue. Defaults to ``None``.
+            queue_partition_key: Partition key to enqueue scheduled workflows under; requires ``queue_name``.
 
         Raises:
             CRAWLOSException: If the cron expression is invalid, the workflow is not registered, the queue is not declared, or a schedule with the same name already exists
@@ -4104,6 +4305,7 @@ class CRAWLOS:
             cron_timezone=cron_timezone,
             queue_name=queue_name,
             shard_key=shard_key,
+            queue_partition_key=queue_partition_key,
         )
         cls._create_schedule(snapshot_step_context(reserve_sleep_id=False), sched)
 
@@ -4119,27 +4321,17 @@ class CRAWLOS:
         cron_timezone: Optional[str],
         queue_name: Optional[str],
         shard_key: Optional[str],
+        queue_partition_key: Optional[str] = None,
     ) -> WorkflowSchedule:
         """Validate a schedule against the code and build its row. Reads no database
         state, so the checks give the same answer when a workflow replays."""
         if not croniter.is_valid(schedule, second_at_beginning=True):
             raise CRAWLOSException(f"Invalid cron schedule: '{schedule}'")
         crawlos = _get_crawlos_instance()
-        workflow_name = get_crawlos_func_name(workflow_fn)
-        if workflow_name not in crawlos._registry.workflow_info_map:
-            raise CRAWLOSException(
-                f"Workflow function '{workflow_name}' is not registered"
-            )
-        fi = get_func_info(workflow_fn)
-        if fi and fi.func_type == CRAWLOSFuncType.Instance:
-            raise CRAWLOSException(
-                "Configured instance methods cannot be used as scheduled workflows"
-            )
-        workflow_class_name = (
-            fi.class_info.registered_name
-            if fi and fi.class_info and fi.func_type == CRAWLOSFuncType.Class
-            else None
+        workflow_name, workflow_class_name, object_name, object_id = _schedule_target(
+            crawlos, workflow_fn
         )
+        check_schedule_partition(None, queue_name, queue_partition_key)
         if cron_timezone is not None:
             try:
                 ZoneInfo(cron_timezone)
@@ -4159,6 +4351,9 @@ class CRAWLOS:
             queue_name=queue_name,
             application_name=GlobalParams.app_name,
             shard_key=shard_key,
+            object_name=object_name,
+            object_id=object_id,
+            queue_partition_key=queue_partition_key,
         )
 
     @classmethod
@@ -4171,14 +4366,21 @@ class CRAWLOS:
         def create(c: sa.Connection) -> None:
             # The queue check reads the database, so in a workflow it runs inside the step:
             # a replay returns the recorded outcome even if the queue was since deleted.
-            if (
-                queue_name is not None
-                and queue_name not in crawlos._registry.internal_queue_map
-                and crawlos._sys_db.get_queue(queue_name, conn=c) is None
-            ):
+            queue = (
+                (
+                    crawlos._registry.internal_queue_map.get(queue_name)
+                    or crawlos._sys_db.get_queue(queue_name, conn=c)
+                )
+                if queue_name is not None
+                else None
+            )
+            if queue_name is not None and queue is None:
                 raise CRAWLOSException(
                     f"Queue '{queue_name}' is not declared. Please create the queue before using it in a schedule."
                 )
+            check_schedule_partition(
+                queue, queue_name, sched.get("queue_partition_key")
+            )
             crawlos._sys_db.create_schedule(sched, conn=c)
 
         if step_ctx and step_ctx.is_workflow():
@@ -4319,6 +4521,7 @@ class CRAWLOS:
         cron_timezone: Optional[str] = None,
         queue_name: Optional[str] = None,
         shard_key: Optional[str] = None,
+        queue_partition_key: Optional[str] = None,
     ) -> None:
         """Async version of :meth:`create_schedule`."""
         sched = cls._build_schedule(
@@ -4330,6 +4533,7 @@ class CRAWLOS:
             cron_timezone=cron_timezone,
             queue_name=queue_name,
             shard_key=shard_key,
+            queue_partition_key=queue_partition_key,
         )
         # Take the step ID on the event loop, so concurrent tasks number their steps in call order.
         step_ctx = snapshot_step_context(reserve_sleep_id=False)
@@ -4467,31 +4671,24 @@ class CRAWLOS:
                     ZoneInfo(cron_timezone)
                 except Exception:
                     raise CRAWLOSException(f"Invalid timezone: '{cron_timezone}'")
-            workflow_fn = entry["workflow_fn"]
-            workflow_name = get_crawlos_func_name(workflow_fn)
-            if workflow_name not in crawlos._registry.workflow_info_map:
-                raise CRAWLOSException(
-                    f"Workflow function '{workflow_name}' is not registered"
-                )
-            fi = get_func_info(workflow_fn)
-            if fi and fi.func_type == CRAWLOSFuncType.Instance:
-                raise CRAWLOSException(
-                    "Configured instance methods cannot be used as scheduled workflows"
-                )
-            workflow_class_name = (
-                fi.class_info.registered_name
-                if fi and fi.class_info and fi.func_type == CRAWLOSFuncType.Class
-                else None
+            workflow_name, workflow_class_name, object_name, object_id = (
+                _schedule_target(crawlos, entry["workflow_fn"])
             )
             entry_queue_name = entry.get("queue_name")
-            if (
-                entry_queue_name is not None
-                and entry_queue_name not in crawlos._registry.internal_queue_map
-                and crawlos._sys_db.get_queue(entry_queue_name) is None
-            ):
+            entry_partition_key = entry.get("queue_partition_key")
+            entry_queue = (
+                (
+                    crawlos._registry.internal_queue_map.get(entry_queue_name)
+                    or crawlos._sys_db.get_queue(entry_queue_name)
+                )
+                if entry_queue_name is not None
+                else None
+            )
+            if entry_queue_name is not None and entry_queue is None:
                 raise CRAWLOSException(
                     f"Queue '{entry_queue_name}' is not declared. Please create the queue before using it in a schedule."
                 )
+            check_schedule_partition(entry_queue, entry_queue_name, entry_partition_key)
             to_apply.append(
                 WorkflowSchedule(
                     schedule_id=generate_uuid(),
@@ -4507,6 +4704,9 @@ class CRAWLOS:
                     queue_name=entry_queue_name,
                     application_name=GlobalParams.app_name,
                     shard_key=entry.get("shard_key"),
+                    object_name=object_name,
+                    object_id=object_id,
+                    queue_partition_key=entry_partition_key,
                 )
             )
         with crawlos._sys_db.engine.begin() as c:

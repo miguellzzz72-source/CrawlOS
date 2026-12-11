@@ -11,7 +11,14 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import OperationalError
 
-from crawlos import CRAWLOS, CRAWLOSClient, CRAWLOSConfig, CRAWLOSConfiguredInstance, _scheduler
+from crawlos import (
+    CRAWLOS,
+    ClientScheduleInput,
+    CRAWLOSClient,
+    CRAWLOSConfig,
+    CRAWLOSConfiguredInstance,
+    _scheduler,
+)
 from crawlos._error import CRAWLOSException
 from crawlos._scheduler import _ScheduleEntry, dynamic_scheduler_loop
 from crawlos._serialization import CRAWLOSPortableJSONSerializer, DefaultSerializer
@@ -524,6 +531,9 @@ def test_schedule_entry_signature() -> None:
         "queue_name": None,
         "application_name": "app-a",
         "shard_key": None,
+        "object_name": None,
+        "object_id": None,
+        "queue_partition_key": None,
     }
     sig = _ScheduleEntry.compute_signature(base)
 
@@ -547,6 +557,9 @@ def test_schedule_entry_signature() -> None:
         ("cron_timezone", "America/Los_Angeles"),
         ("queue_name", "q"),
         ("shard_key", "tenant-a"),
+        ("object_name", "Agent"),
+        ("object_id", "agent-1"),
+        ("queue_partition_key", "agent-1"),
     ]:
         assert _ScheduleEntry.compute_signature({**base, field: value}) != sig  # type: ignore[misc]
 
@@ -1114,6 +1127,44 @@ def test_client_schedule_crud(client: CRAWLOSClient) -> None:
     client.delete_schedule("client-schedule")
     assert client.get_schedule("client-schedule") is None
     assert len(client.list_schedules()) == 0
+
+
+def test_client_schedules_need_a_partition_key_on_a_partitioned_queue(
+    client: CRAWLOSClient,
+) -> None:
+    # A partitioned queue never dequeues a run with no partition key, so the client refuses it, as CRAWLOS does.
+    CRAWLOS.register_queue("client_partitioned", partition_concurrency=1)
+    CRAWLOS.register_queue("client_plain")
+    unkeyed: ClientScheduleInput = {
+        "schedule_name": "client-partitioned",
+        "workflow_name": "wf.a",
+        "schedule": "0 0 * * *",
+        "queue_name": "client_partitioned",
+    }
+    with pytest.raises(CRAWLOSException, match="needs a queue_partition_key"):
+        client.create_schedule(
+            schedule_name="client-partitioned",
+            workflow_name="wf.a",
+            schedule="0 0 * * *",
+            queue_name="client_partitioned",
+        )
+    with pytest.raises(CRAWLOSException, match="needs a queue_partition_key"):
+        client.apply_schedules([unkeyed])
+    assert client.list_schedules() == []
+
+    client.create_schedule(
+        schedule_name="client-partitioned",
+        workflow_name="wf.a",
+        schedule="0 0 * * *",
+        queue_name="client_partitioned",
+        queue_partition_key="p",
+    )
+    client.apply_schedules(
+        [{**unkeyed, "schedule_name": "client-plain", "queue_name": "client_plain"}]
+    )
+    by_name = {s["schedule_name"]: s for s in client.list_schedules()}
+    assert by_name["client-partitioned"]["queue_partition_key"] == "p"
+    assert by_name["client-plain"]["queue_partition_key"] is None
 
 
 def test_client_apply_schedules(client: CRAWLOSClient) -> None:
