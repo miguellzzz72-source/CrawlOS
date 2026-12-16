@@ -4277,7 +4277,9 @@ def test_zero_timeout_recv_replays_earlier_layout(crawlos: CRAWLOS) -> None:
             "error": None,
             "serialization": CRAWLOSPortableJSON.name(),
             "child_workflow_id": None,
-        }
+        },
+        # Written as the running execution, which still owns the workflow.
+        owner_xid=crawlos._sys_db.get_workflow_owner(wfid),
     )
     CRAWLOS.send(wfid, "hello", "data")
     CRAWLOS.send(wfid, None, "go")
