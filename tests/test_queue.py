@@ -33,6 +33,7 @@ from crawlos import (
     SetWorkflowID,
     SetWorkflowTimeout,
     WorkflowHandle,
+    _core,
 )
 from crawlos._context import assert_current_crawlos_context, get_workflow_start_options
 from crawlos._core import prepare_enqueued_workflow
@@ -43,7 +44,10 @@ from crawlos._error import (
     CRAWLOSException,
     CRAWLOSQueueDeduplicatedError,
 )
-from crawlos._queue import _INTERNAL_QUEUE_CONSTRUCTION, queue_worker_thread
+from crawlos._queue import (
+    _INTERNAL_QUEUE_CONSTRUCTION,
+    queue_worker_thread,
+)
 from crawlos._schemas.system_database import SystemSchema
 from crawlos._shard_keys import scoped_shard_key
 from crawlos._sys_db import DequeueStopReason, WorkflowStatusString
@@ -81,6 +85,41 @@ def unpolled_queue(name: str, **kwargs: Any) -> Queue:
     return Queue(
         name, database_backed_queue=True, token=_INTERNAL_QUEUE_CONSTRUCTION, **kwargs
     )
+
+
+def result_within_30s(handle: WorkflowHandle[Any]) -> Any:
+    """get_result that fails, rather than hangs, if the workflow does not succeed in 30s."""
+
+    def succeeded() -> None:
+        assert handle.get_status().status == WorkflowStatusString.SUCCESS.value
+
+    retry_until_success(succeeded, interval=0.05, max_attempts=600)
+    return handle.get_result()
+
+
+def count_polls(
+    crawlos: CRAWLOS, monkeypatch: pytest.MonkeyPatch, queue_name: str
+) -> Callable[[int], None]:
+    """Counts polls of queue_name, as each reads the worker's load once.
+    Returns a function that waits for n polls begun after it is called."""
+    polls = threading.Semaphore(0)
+    real_count = crawlos._active_workflows_set.count_for_queue
+
+    def counting(name: str) -> int:
+        count = real_count(name)
+        if name == queue_name:
+            polls.release()
+        return count
+
+    monkeypatch.setattr(crawlos._active_workflows_set, "count_for_queue", counting)
+
+    def wait_for_polls(n: int) -> None:
+        while polls.acquire(blocking=False):
+            pass
+        for _ in range(n):
+            assert polls.acquire(timeout=30)
+
+    return wait_for_polls
 
 
 def test_simple_queue(crawlos: CRAWLOS) -> None:
@@ -1283,6 +1322,242 @@ def test_one_at_a_time_with_worker_concurrency(crawlos: CRAWLOS) -> None:
     assert flag
     assert wf_counter == 1, f"wf_counter={wf_counter}"
     assert queue_entries_are_cleaned_up(crawlos)
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+def test_worker_concurrency_counts_claims_not_yet_running(
+    config: CRAWLOSConfig,
+    cleanup_test_databases: None,
+    monkeypatch: pytest.MonkeyPatch,
+    is_async: bool,
+) -> None:
+    """A claimed workflow holds its worker slot before a thread or the event loop gets
+    to it, so later polls cannot claim past worker_concurrency."""
+    CRAWLOS.destroy(destroy_registry=True)
+    config["max_executor_threads"] = 2
+    crawlos = CRAWLOS(config=config)
+
+    start, finish = threading.Event(), threading.Event()
+    lock = threading.Lock()
+    running, peak = 0, 0
+
+    def enter() -> None:
+        nonlocal running, peak
+        with lock:
+            running += 1
+            peak = max(peak, running)
+
+    def leave() -> None:
+        nonlocal running
+        with lock:
+            running -= 1
+
+    @CRAWLOS.workflow()
+    def blocker() -> None:
+        start.wait()
+
+    @CRAWLOS.workflow()
+    def sync_wf() -> None:
+        enter()
+        finish.wait()
+        leave()
+
+    @CRAWLOS.workflow()
+    async def async_wf() -> None:
+        enter()
+        while not finish.is_set():
+            await asyncio.sleep(0.01)
+        leave()
+
+    real_execute = _core._execute_dequeued_async
+
+    async def execute_late(*args: Any, **kwargs: Any) -> Any:
+        while not start.is_set():
+            await asyncio.sleep(0.01)
+        return await real_execute(*args, **kwargs)
+
+    monkeypatch.setattr(_core, "_execute_dequeued_async", execute_late)
+
+    real_count = crawlos._active_workflows_set.count_for_queue
+    wait_for_polls = count_polls(crawlos, monkeypatch, "limited")
+
+    # The load a poll would read right after each registration.
+    loads: List[int] = []
+    real_add = crawlos._active_workflows_set.add
+
+    def recording_add(*args: Any, **kwargs: Any) -> Any:
+        entry = real_add(*args, **kwargs)
+        loads.append(real_count("limited"))
+        return entry
+
+    monkeypatch.setattr(crawlos._active_workflows_set, "add", recording_add)
+
+    def claimed() -> int:
+        return len(
+            CRAWLOS.list_workflows(
+                queue_name="limited", status=WorkflowStatusString.PENDING.value
+            )
+        )
+
+    def one_claimed() -> None:
+        assert claimed() >= 1
+
+    def one_running() -> None:
+        assert running >= 1
+
+    try:
+        CRAWLOS.launch()
+        CRAWLOS.register_queue("limited", worker_concurrency=1, polling_interval_sec=0.01)
+        # Occupy both pool threads, so a claimed sync workflow waits for one.
+        for _ in range(2):
+            CRAWLOS.start_workflow(blocker)
+        workflow = async_wf if is_async else sync_wf
+        handles = [CRAWLOS.enqueue_workflow("limited", workflow) for _ in range(5)]
+
+        # The third read follows at least one whole poll made after the first claim.
+        retry_until_success(one_claimed)
+        wait_for_polls(3)
+        assert claimed() == 1
+
+        start.set()
+        retry_until_success(one_running)
+        wait_for_polls(3)
+        assert claimed() == 1
+
+        # Each slot is released in turn, so the queue drains one at a time.
+        finish.set()
+        for handle in handles:
+            result_within_30s(handle)
+        assert peak == 1
+        assert max(loads) == 1
+        assert queue_entries_are_cleaned_up(crawlos)
+
+        # A result can be read before its execution releases the slot.
+        def drained() -> None:
+            assert real_count("limited") == 0
+
+        retry_until_success(drained, interval=0.05, max_attempts=200)
+    finally:
+        start.set()
+        finish.set()
+        CRAWLOS.destroy(destroy_registry=True)
+
+
+def test_failed_async_handoff_releases_worker_slot(
+    crawlos: CRAWLOS, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A claimed workflow the event loop never gets gives its slot back."""
+
+    @CRAWLOS.workflow()
+    async def workflow() -> str:
+        return "ran"
+
+    event_loop = crawlos._background_event_loop
+    real_submit = event_loop.submit_coroutine
+    refused = threading.Event()
+
+    def refuse_once(coro: Any) -> Any:
+        if coro.__name__ == "start_workflow_task" and not refused.is_set():
+            coro.close()
+            refused.set()
+            raise RuntimeError("Event loop not started")
+        return real_submit(coro)
+
+    monkeypatch.setattr(event_loop, "submit_coroutine", refuse_once)
+
+    CRAWLOS.register_queue("one_slot", worker_concurrency=1, polling_interval_sec=0.05)
+    stranded = CRAWLOS.enqueue_workflow("one_slot", workflow)
+    assert refused.wait(30)
+    handle: WorkflowHandle[Any] = CRAWLOS.enqueue_workflow("one_slot", workflow)
+    assert result_within_30s(handle) == "ran"
+    assert stranded.get_status().status == WorkflowStatusString.PENDING.value
+
+
+@pytest.mark.parametrize("runs_before_submit_fails", [False, True])
+def test_failed_submit_keeps_worker_slot(
+    config: CRAWLOSConfig,
+    cleanup_test_databases: None,
+    monkeypatch: pytest.MonkeyPatch,
+    runs_before_submit_fails: bool,
+) -> None:
+    """ThreadPoolExecutor.submit queues its item before starting a thread for it, so if
+    no thread can start it raises, yet a live thread still runs the item. The workflow
+    holds its slot throughout, whether it starts before or after submit raises."""
+    CRAWLOS.destroy(destroy_registry=True)
+    config["max_executor_threads"] = 1
+    crawlos = CRAWLOS(config=config)
+    free_pool, started, finish = (threading.Event() for _ in range(3))
+    lock = threading.Lock()
+    running, peak = 0, 0
+
+    @CRAWLOS.workflow()
+    def blocker() -> None:
+        free_pool.wait()
+
+    @CRAWLOS.workflow()
+    def queued() -> None:
+        nonlocal running, peak
+        with lock:
+            running += 1
+            peak = max(peak, running)
+        started.set()
+        finish.wait()
+        with lock:
+            running -= 1
+
+    try:
+        CRAWLOS.launch()
+        executor = crawlos._executor
+        real_submit = executor.submit
+        failed = threading.Event()
+
+        def no_new_thread() -> None:
+            if runs_before_submit_fails:
+                free_pool.set()
+                assert started.wait(30)
+            raise RuntimeError("can't start new thread")
+
+        def submit(fn: Any, *args: Any, **kwargs: Any) -> Any:
+            if fn is not _core._execute_dequeued_wthread or failed.is_set():
+                return real_submit(fn, *args, **kwargs)
+            with monkeypatch.context() as m:
+                m.setattr(executor, "_adjust_thread_count", no_new_thread)
+                try:
+                    return real_submit(fn, *args, **kwargs)
+                finally:
+                    failed.set()
+
+        # Occupy the only pool thread.
+        CRAWLOS.start_workflow(blocker)
+        monkeypatch.setattr(executor, "submit", submit)
+        wait_for_polls = count_polls(crawlos, monkeypatch, "one_slot")
+        CRAWLOS.register_queue("one_slot", worker_concurrency=1, polling_interval_sec=0.01)
+        first = CRAWLOS.enqueue_workflow("one_slot", queued)
+        second = CRAWLOS.enqueue_workflow("one_slot", queued)
+        assert failed.wait(30)
+
+        # Polls made while the first is queued, then while it runs, leave the second alone.
+        wait_for_polls(3)
+        assert second.get_status().status == WorkflowStatusString.ENQUEUED.value
+        free_pool.set()
+        assert started.wait(30)
+        wait_for_polls(3)
+        assert second.get_status().status == WorkflowStatusString.ENQUEUED.value
+
+        finish.set()
+        result_within_30s(first)
+        result_within_30s(second)
+        assert peak == 1
+
+        # A result can be read before its execution releases the slot.
+        def drained() -> None:
+            assert crawlos._active_workflows_set.count_for_queue("one_slot") == 0
+
+        retry_until_success(drained, interval=0.05, max_attempts=200)
+    finally:
+        free_pool.set()
+        finish.set()
+        CRAWLOS.destroy(destroy_registry=True)
 
 
 # Declare a workflow globally (we need it to be registered across process under a known name)
@@ -5851,3 +6126,150 @@ def test_queue_stops_visiting_scopes_once_the_worker_is_full() -> None:
     assert not worker.is_alive()
     assert len(claimed_scopes) == 2
     assert len(set(claimed_scopes)) == 2
+
+
+def test_wake_queue(crawlos: CRAWLOS, skip_with_sharding: None) -> None:
+    @CRAWLOS.workflow()
+    def queued(x: int) -> int:
+        return x
+
+    @CRAWLOS.workflow()
+    def waker(x: int) -> int:
+        handle = CRAWLOS.enqueue_workflow("sleepy", queued, x)
+        CRAWLOS.wake_queue("sleepy")
+        return handle.get_result()
+
+    # Only a wake can dequeue from this queue during the test.
+    CRAWLOS.register_queue("sleepy", polling_interval_sec=3600)
+    for x in range(3):
+        handle = CRAWLOS.enqueue_workflow("sleepy", queued, x)
+        assert handle.get_status().status == WorkflowStatusString.ENQUEUED.value
+        CRAWLOS.wake_queue("sleepy")
+        assert result_within_30s(handle) == x
+
+    # From a workflow, a wake is not a step.
+    parent = CRAWLOS.start_workflow(waker, 7)
+    assert result_within_30s(parent) == 7
+    steps = CRAWLOS.list_workflow_steps(parent.workflow_id)
+    assert [step["function_name"] for step in steps] == [
+        queued.__qualname__,
+        "CRAWLOS.getResult",
+    ]
+
+    # A worker waiting out its interval still stops at once.
+    start = time.time()
+    CRAWLOS.destroy(destroy_registry=True)
+    assert time.time() - start < 8
+
+
+def test_wakes_during_a_poll_cause_one_more(
+    crawlos: CRAWLOS, monkeypatch: pytest.MonkeyPatch, skip_with_sharding: None
+) -> None:
+    @CRAWLOS.workflow()
+    def queued() -> str:
+        return "ran"
+
+    class RecordingEvent(threading.Event):
+        """Records whether it was already set as each wait began."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.set_at_wait: List[bool] = []
+
+        def wait(self, timeout: Optional[float] = None) -> bool:
+            self.set_at_wait.append(self.is_set())
+            return super().wait(timeout)
+
+    polls = 0
+    polled, resume = threading.Event(), threading.Event()
+    real_poll = crawlos._sys_db.poll_queue
+
+    def slow_poll(queue: Queue, *args: Any, **kwargs: Any) -> Any:
+        nonlocal polls
+        result = real_poll(queue, *args, **kwargs)
+        if queue.name == "sleepy":
+            polls += 1
+            if polls == 1:
+                # This poll has read the queue, and found it empty.
+                polled.set()
+                assert resume.wait(30)
+        return result
+
+    monkeypatch.setattr(crawlos._sys_db, "poll_queue", slow_poll)
+    # The worker started for the queue takes this event.
+    wake_event = RecordingEvent()
+    crawlos._queue_wake_events["sleepy"] = wake_event
+    CRAWLOS.register_queue("sleepy", polling_interval_sec=3600)
+    CRAWLOS.wake_queue("sleepy")
+    try:
+        assert polled.wait(30)
+        handle = CRAWLOS.enqueue_workflow("sleepy", queued)
+        for _ in range(10):
+            CRAWLOS.wake_queue("sleepy")
+    finally:
+        resume.set()
+    assert result_within_30s(handle) == "ran"
+
+    # After the second poll the worker waits again, with no wake left to end that wait.
+    def waiting_again() -> None:
+        assert len(wake_event.set_at_wait) >= 3
+
+    retry_until_success(waiting_again, interval=0.05, max_attempts=200)
+    assert wake_event.set_at_wait[1:] == [True, False]
+    assert polls == 2
+
+
+def test_wake_queue_requires_a_listening_process(
+    config: CRAWLOSConfig, cleanup_test_databases: None, skip_with_sharding: None
+) -> None:
+    CRAWLOS.destroy(destroy_registry=True)
+    CRAWLOS(config=config)
+    CRAWLOS.listen_queues(["heard"])
+    with pytest.raises(CRAWLOSException, match="before CRAWLOS is launched"):
+        CRAWLOS.wake_queue("heard")
+    try:
+        CRAWLOS.launch()
+        CRAWLOS.wake_queue("heard")
+        with pytest.raises(CRAWLOSException, match="does not listen to queue unheard"):
+            CRAWLOS.wake_queue("unheard")
+    finally:
+        CRAWLOS.destroy(destroy_registry=True)
+
+
+def test_wake_queue_refused_when_sharded(
+    crawlos: CRAWLOS, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(crawlos._sys_db, "sharded", True)
+    with pytest.raises(CRAWLOSException, match="not supported on a sharded"):
+        CRAWLOS.wake_queue("any")
+    assert crawlos._queue_wake_events.get("any") is None
+
+
+def test_destroy_wakes_queue_workers_without_the_queue_manager(
+    crawlos: CRAWLOS, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    CRAWLOS.register_queue("sleepy", polling_interval_sec=3600)
+
+    def sleepy_worker() -> threading.Thread:
+        return next(t for t in threading.enumerate() if t.name == "queue-worker-sleepy")
+
+    worker = retry_until_success(sleepy_worker, interval=0.05, max_attempts=200)
+
+    # The queue manager stuck listing queues, as in a database outage.
+    listing, unstick = threading.Event(), threading.Event()
+
+    def stuck_list_queues(*args: Any, **kwargs: Any) -> List[Queue]:
+        listing.set()
+        unstick.wait(30)
+        return []
+
+    monkeypatch.setattr(crawlos._sys_db, "list_queues", stuck_list_queues)
+    assert listing.wait(30)
+    destroyer = threading.Thread(target=CRAWLOS.destroy)
+    destroyer.start()
+    try:
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+    finally:
+        unstick.set()
+        destroyer.join(timeout=30)
