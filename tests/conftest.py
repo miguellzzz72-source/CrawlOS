@@ -53,7 +53,7 @@ from crawlos._context import (
     get_local_crawlos_context,
 )
 from crawlos._core import execute_dequeued_workflow
-from crawlos._pg_driver import create_postgres_engine
+from crawlos._postgres_driver import create_postgres_engine
 from crawlos._schemas.system_database import SystemSchema
 from crawlos._sys_db import SystemDatabase
 from crawlos._sys_db_postgres import PostgresSystemDatabase

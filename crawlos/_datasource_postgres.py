@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from crawlos._datasource import AsyncSQLAlchemyDatasource, SQLAlchemyDatasource
 
 from ._datasource_migration import migrate_datasource, verify_datasource_migrations
-from ._pg_driver import (
+from ._postgres_driver import (
     create_async_postgres_engine,
     create_postgres_engine,
     postgres_url,

@@ -14,7 +14,7 @@ import requests
 import sqlalchemy as sa
 import yaml
 
-from crawlos._crawlos_config import CRAWLOSConfig
+from crawlos._config import CRAWLOSConfig
 from tests.conftest import retry_until_success, using_sharding, using_sqlite
 
 pytestmark = pytest.mark.skipif(
@@ -88,7 +88,7 @@ def test_package(
             )
 
             # Next, verify a simple CRAWLOS-only script runs
-            subprocess.check_call(["python3", "tests/script_crawlos_only.py"], env=venv)
+            subprocess.check_call(["python3", "tests/script_minimal.py"], env=venv)
 
             # Install FastAPI into the virtual environment; FastAPI 0.165.1 fails every request under OpenTelemetry 1.46.
             subprocess.check_call(
@@ -175,7 +175,7 @@ def test_db_starter_migrate_and_app_agree_on_system_database(
     CRAWLOSConfig, so the two must resolve the same system database whether or not
     CRAWLOS_SYSTEM_DATABASE_URL is set. They diverged once: migrate fell back to
     SQLite while the app used a hardcoded localhost Postgres URL."""
-    from crawlos._crawlos_config import process_config, translate_crawlos_config_to_config_file
+    from crawlos._config import process_config, translate_crawlos_config_to_config_file
     from crawlos.cli._template_init import copy_template, get_templates_directory
     from crawlos.cli.cli import _resolve_db_url
 

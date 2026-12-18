@@ -1252,7 +1252,7 @@ def test_queue_workflow_in_recovered_workflow(
 
     # Run the script as a subprocess to get a workflow stuck
     process = subprocess.run(
-        ["python", "tests/queuedworkflow.py", str(sqlite_path)],
+        ["python", "tests/queued_workflow.py", str(sqlite_path)],
         cwd=os.getcwd(),
         env=env,
         capture_output=True,
@@ -1265,7 +1265,7 @@ def test_queue_workflow_in_recovered_workflow(
 
     # Run script again without crash
     process = subprocess.run(
-        ["python", "tests/queuedworkflow.py", str(sqlite_path)],
+        ["python", "tests/queued_workflow.py", str(sqlite_path)],
         cwd=os.getcwd(),
         env=os.environ,
         capture_output=True,

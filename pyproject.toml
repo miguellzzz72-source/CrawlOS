@@ -68,11 +68,11 @@ distribution = true
 [tool.pdm.build]
 # version/ is the build-time version hook, so it belongs in the sdist only.
 includes = ["crawlos/"]
-source-includes = ["tests/", "version/"]
+source-includes = ["tests/", "build_version/"]
 
 [tool.pdm.version]
 source = "scm"
-version_format = "version:format_version"
+version_format = "build_version:format_version"
 
 [tool.black]
 line-length = 88

@@ -42,7 +42,7 @@ from crawlos._error import (
     CRAWLOSInitializationError,
     CRAWLOSWorkflowConflictIDError,
 )
-from crawlos._pg_driver import create_postgres_engine
+from crawlos._postgres_driver import create_postgres_engine
 from crawlos._schemas.system_database import SystemSchema
 from crawlos._serialization import deserialize_value
 from crawlos._sys_db import WorkflowStatusString

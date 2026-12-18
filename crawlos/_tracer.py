@@ -6,7 +6,7 @@ if TYPE_CHECKING:
 
 from crawlos._utils import GlobalParams
 
-from ._crawlos_config import ConfigFile
+from ._config import ConfigFile
 from ._logger import crawlos_logger
 
 if TYPE_CHECKING:

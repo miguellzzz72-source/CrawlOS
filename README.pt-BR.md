@@ -234,7 +234,7 @@ runtimeConfig:
     - "python main.py"
 ```
 
-Variáveis de ambiente em `${...}` são substituídas na leitura do arquivo. O schema completo está em [`crawlos-config.schema.json`](./crawlos/crawlos-config.schema.json).
+Variáveis de ambiente em `${...}` são substituídas na leitura do arquivo. O schema completo está em [`config.schema.json`](./crawlos/config.schema.json).
 
 ## Comparações
 

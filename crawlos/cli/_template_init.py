@@ -3,7 +3,7 @@ import shutil
 import typing
 from os import path
 
-from crawlos._crawlos_config import _app_name_to_db_name
+from crawlos._config import _app_name_to_db_name
 
 
 def get_templates_directory() -> str:

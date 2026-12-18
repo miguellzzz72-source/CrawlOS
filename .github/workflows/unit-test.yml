@@ -104,7 +104,7 @@ jobs:
 
       # Pyright is used by Pylance, so verify it works with CRAWLOS application code.
     - name: Check Types With Pyright
-      run: pdm run pyright tests -p pyrightconfig.test.json
+      run: pdm run pyright tests -p pyrightconfig.tests.json
       working-directory: ./
 
       # A user of pg8000 may exclude psycopg, so nothing on that driver may need it.

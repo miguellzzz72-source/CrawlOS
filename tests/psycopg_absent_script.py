@@ -1,7 +1,7 @@
 """Run workflows on SQLite with psycopg unimportable.
 
 A user may exclude psycopg from their install, so importing crawlos must never need it. Run as
-a subprocess by tests/test_pg_driver.py::test_crawlos_runs_without_psycopg: the blocker has to
+a subprocess by tests/test_postgres_driver.py::test_crawlos_runs_without_psycopg: the blocker has to
 be installed before crawlos is imported.
 
 Usage: python psycopg_absent_script.py <sqlite_path>

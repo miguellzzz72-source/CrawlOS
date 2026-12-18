@@ -34,7 +34,7 @@ class WF:
 
 def main() -> None:
     if len(sys.argv) < 2:
-        print("Usage: queuedworkflow sqlite_path")
+        print("Usage: queued_workflow sqlite_path")
         os._exit(1)
     config = default_config(Path(sys.argv[1]))
     CRAWLOS(

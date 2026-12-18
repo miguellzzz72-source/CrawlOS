@@ -19,14 +19,14 @@ from crawlos.cli.migration import (
 )
 
 from .._client import CRAWLOSClient
-from .._crawlos_config import _app_name_to_db_name, _is_valid_app_name, load_config
-from .._docker_pg_helper import start_docker_pg, stop_docker_pg
+from .._config import _app_name_to_db_name, _is_valid_app_name, load_config
+from .._postgres_docker import start_docker_pg, stop_docker_pg
 from .._error import CRAWLOSInitializationError
 from .._logger import crawlos_logger, init_logger
 from .._sys_db import DEFAULT_RENAME_BATCH_SIZE, SystemDatabase
 from .._sys_db_postgres import PostgresSystemDatabase
 from .._utils import GlobalParams
-from ..cli._github_init import create_template_from_github
+from ..cli._github_template import create_template_from_github
 from ._template_init import copy_template, get_project_name, get_templates_directory
 
 

@@ -58,7 +58,7 @@ from ._context import (
     get_local_crawlos_context,
     validate_workflow_attributes,
 )
-from ._crawlos_config import (
+from ._config import (
     _validate_idle_transaction_timeout_sec,
     _validate_observability_query_timeout_sec,
 )
@@ -80,7 +80,7 @@ from ._error import (
 )
 from ._logger import crawlos_logger
 from ._outcome import NoResult
-from ._pg_driver import prepare_engine
+from ._postgres_driver import prepare_engine
 from ._schemas import SCHEMA_PLACEHOLDER
 from ._schemas.system_database import SystemSchema
 from ._serialization import (
@@ -8593,7 +8593,7 @@ class SystemDatabase(ABC):
     ) -> ApplicationRowCounts:
         """Give ``new_name`` ownership of rows ``old_name`` holds, of unclaimed rows, or
         of both. The renamed application must be stopped, or its dequeues race this."""
-        from ._crawlos_config import _is_valid_app_name
+        from ._config import _is_valid_app_name
 
         if old_name is not None and not old_name:
             raise CRAWLOSException("The application's previous name cannot be empty.")

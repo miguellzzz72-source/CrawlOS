@@ -17,7 +17,7 @@ from crawlos import CRAWLOS, CRAWLOSConfiguredInstance, SetWorkflowID
 # Private API used because this is a test
 from crawlos._context import CRAWLOSContextEnsure, assert_current_crawlos_context
 from crawlos._crawlos import _get_or_create_crawlos_registry
-from crawlos._crawlos_config import CRAWLOSConfig
+from crawlos._config import CRAWLOSConfig
 from crawlos._error import CRAWLOSException
 from tests.conftest import queue_entries_are_cleaned_up, set_workflow_status
 
@@ -403,18 +403,18 @@ def test_duplicate_reg(crawlos: CRAWLOS) -> None:
 
     # There should be no collision when the duplicate class names are in
     # different modules if they're specified with different names.
-    from tests import dupname_classdefs1, dupname_classdefsa
+    from tests import dupname_classdefs_a, dupname_classdefs_b
 
     # Two instances of the same class may be registered if they have different
     # instance_name.
     # Duplicate instance registration error still occurs with identical class
     # name and instance_name.
-    alice = dupname_classdefs1.CRAWLOSTestRegDup("alice")
-    bob = dupname_classdefsa.CRAWLOSTestRegDup("bob")
-    bob2 = dupname_classdefs1.CRAWLOSTestRegDup("bob")
+    alice = dupname_classdefs_a.CRAWLOSTestRegDup("alice")
+    bob = dupname_classdefs_b.CRAWLOSTestRegDup("bob")
+    bob2 = dupname_classdefs_a.CRAWLOSTestRegDup("bob")
 
     with pytest.raises(Exception) as exc_info:
-        bob2 = dupname_classdefs1.CRAWLOSTestRegDup("bob")
+        bob2 = dupname_classdefs_a.CRAWLOSTestRegDup("bob")
 
     assert (
         "Duplicate instance registration for class 'AnotherCRAWLOSTestRegDup' instance 'bob'"
@@ -1025,14 +1025,14 @@ def test_duplicate_workflow_name_across_modules(crawlos: CRAWLOS) -> None:
     genuinely different functions cannot both claim one."""
     # Imported fresh so the decorators run against this test's registry
     # regardless of what an earlier test already pulled into sys.modules.
-    _fresh_import("tests.dupname_workflows1")
+    _fresh_import("tests.dupname_workflows_a")
 
     with pytest.raises(CRAWLOSException) as exc_info:
-        _fresh_import("tests.dupname_workflowsa")
+        _fresh_import("tests.dupname_workflows_b")
 
     assert "duplicated_workflow_name" in str(exc_info.value)
-    assert "dupname_workflows1.py" in str(exc_info.value)
-    assert "dupname_workflowsa.py" in str(exc_info.value)
+    assert "dupname_workflows_a.py" in str(exc_info.value)
+    assert "dupname_workflows_b.py" in str(exc_info.value)
 
     # The first registration is the one that survives -- the guarantee the durable
     # name depends on, and the reason the raise precedes the registry writes.
@@ -1050,11 +1050,11 @@ def test_same_file_imported_under_two_names_warns(
     caplog.set_level(logging.WARNING, "crawlos")
     monkeypatch.setattr(logging.getLogger("crawlos"), "propagate", True)
     try:
-        first = _fresh_import("tests.dupname_workflows1")
+        first = _fresh_import("tests.dupname_workflows_a")
         # The same file, reached again as a top-level module: a second, distinct
         # sys.modules entry built from one source file.
         monkeypatch.syspath_prepend(os.path.dirname(__file__))
-        second = _fresh_import("dupname_workflows1")
+        second = _fresh_import("dupname_workflows_a")
 
         assert second is not first
         # Identity would wrongly reject this; the shared code origin is what makes
@@ -1065,7 +1065,7 @@ def test_same_file_imported_under_two_names_warns(
             in caplog.text
         )
     finally:
-        sys.modules.pop("dupname_workflows1", None)
+        sys.modules.pop("dupname_workflows_a", None)
 
 
 def test_module_reload_warns(
@@ -1076,7 +1076,7 @@ def test_module_reload_warns(
     caplog.set_level(logging.WARNING, "crawlos")
     monkeypatch.setattr(logging.getLogger("crawlos"), "propagate", True)
 
-    module = _fresh_import("tests.dupname_workflows1")
+    module = _fresh_import("tests.dupname_workflows_a")
     importlib.reload(module)
 
     assert (

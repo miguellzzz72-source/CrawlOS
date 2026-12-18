@@ -25,7 +25,7 @@ from sqlalchemy.exc import DBAPIError, OperationalError, StatementError
 
 from crawlos import CRAWLOS, CRAWLOSConfig, SetWorkflowID, SQLAlchemyDatasource
 from crawlos._error import CRAWLOSInitializationError
-from crawlos._pg_driver import (
+from crawlos._postgres_driver import (
     PG8000,
     PSYCOPG,
     close_listener,
@@ -218,7 +218,7 @@ def test_pg8000_connect_failures_are_retriable(mode: str) -> None:
 def test_pg8000_connecting_always_times_out(
     connect_args: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("crawlos._pg_driver.PG8000_CONNECT_TIMEOUT_SEC", 1.0)
+    monkeypatch.setattr("crawlos._postgres_driver.PG8000_CONNECT_TIMEOUT_SEC", 1.0)
     with _broken_server("hang") as port:
         url = sa.make_url(f"{PG8000}://u:p@127.0.0.1:{port}/d")
         engine = create_postgres_engine(url, connect_args=connect_args)

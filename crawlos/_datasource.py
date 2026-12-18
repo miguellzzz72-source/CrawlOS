@@ -37,7 +37,7 @@ from crawlos._context import (
 )
 from crawlos._datasource_migration import migrate_datasource_database
 from crawlos._error import CRAWLOSException, CRAWLOSWorkflowConflictIDError
-from crawlos._pg_driver import prepare_engine
+from crawlos._postgres_driver import prepare_engine
 from crawlos._schemas.datasource_database import datasource_outputs_table
 from crawlos._serialization import (
     CRAWLOSDefaultSerializer,

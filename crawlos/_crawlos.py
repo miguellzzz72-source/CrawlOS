@@ -57,7 +57,7 @@ from crawlos._workflow_commands import (
     take_fork_workflow_id,
 )
 
-from ._classproperty import classproperty
+from ._class_property import classproperty
 from ._core import (
     DEFAULT_MAX_RETRY_INTERVAL_SECONDS,
     DEFAULT_POLLING_INTERVAL,
@@ -94,7 +94,7 @@ from ._datasource import AsyncSQLAlchemyDatasource, SQLAlchemyDatasource
 from ._durable_object import DurableObject, _durable_object_info
 from ._enqueue_options import EnqueueOptions
 from ._migration import get_crawlos_schema_permissions_sql
-from ._pg_driver import create_postgres_engine, postgres_url
+from ._postgres_driver import create_postgres_engine, postgres_url
 from ._queue import (
     _INTERNAL_QUEUE_CONSTRUCTION,
     Queue,
@@ -103,7 +103,7 @@ from ._queue import (
     log_queue,
     queue_thread,
 )
-from ._recovery import recover_executor_workflows, startup_recovery_thread
+from ._workflow_recovery import recover_executor_workflows, startup_recovery_thread
 from ._registrations import (
     CRAWLOS_CLASS_MARKER_ATTR,
     DEFAULT_MAX_RECOVERY_ATTEMPTS,
@@ -166,7 +166,7 @@ from ._context import (
     set_current_authentication,
     snapshot_step_context,
 )
-from ._crawlos_config import (
+from ._config import (
     ConfigFile,
     CRAWLOSConfig,
     overwrite_config,

@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Any, Optional
 from crawlos._utils import GlobalParams
 
 if TYPE_CHECKING:
-    from ._crawlos_config import ConfigFile
+    from ._config import ConfigFile
 
 crawlos_logger = logging.getLogger("crawlos")
 _otlp_handler: Optional[logging.Handler] = None

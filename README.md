@@ -234,7 +234,7 @@ runtimeConfig:
     - "python main.py"
 ```
 
-Environment variables in `${...}` are substituted at load time. The full schema is in [`crawlos-config.schema.json`](./crawlos/crawlos-config.schema.json).
+Environment variables in `${...}` are substituted at load time. The full schema is in [`config.schema.json`](./crawlos/config.schema.json).
 
 ## Compared with other systems
 

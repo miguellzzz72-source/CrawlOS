@@ -64,7 +64,7 @@ if TYPE_CHECKING:
 from croniter import croniter
 
 from crawlos import _enterprise
-from crawlos._crawlos_config import is_valid_database_url
+from crawlos._config import is_valid_database_url
 from crawlos._enterprise import ExternalStorage, ExternalStorageFactory
 from crawlos._error import (
     CRAWLOSException,

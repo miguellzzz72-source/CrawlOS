@@ -36,7 +36,7 @@ from crawlos import (
     WorkflowHandleAsync,
 )
 from crawlos._context import OTEL_CARRIER_ATTRIBUTE
-from crawlos._crawlos_config import CRAWLOSConfig
+from crawlos._config import CRAWLOSConfig
 from crawlos._error import CRAWLOSNonExistentWorkflowError, CRAWLOSNotAuthorizedError
 from crawlos._schemas.system_database import SystemSchema
 

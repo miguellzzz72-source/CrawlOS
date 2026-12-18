@@ -22,7 +22,7 @@ from ._crawlos import (
     WorkflowHandle,
     WorkflowHandleAsync,
 )
-from ._crawlos_config import CRAWLOSConfig
+from ._config import CRAWLOSConfig
 from ._debouncer import Debouncer, DebouncerClient
 from ._durable_object import DurableObject, DurableObjectState
 from ._external_storage import ExternalObjectRef, ExternalStore

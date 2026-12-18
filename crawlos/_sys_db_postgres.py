@@ -27,7 +27,7 @@ from crawlos._migration import (
 from ._datasource_migration import DATASOURCE_MIGRATIONS_TABLE
 from ._error import CRAWLOSException, CRAWLOSInitializationError
 from ._logger import crawlos_logger
-from ._pg_driver import (
+from ._postgres_driver import (
     close_listener,
     create_postgres_engine,
     listen,

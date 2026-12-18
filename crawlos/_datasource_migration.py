@@ -6,7 +6,7 @@ import sqlalchemy as sa
 from ._error import CRAWLOSException, CRAWLOSInitializationError
 from ._logger import crawlos_logger
 from ._migration import get_sqlite_timestamp_expr
-from ._pg_driver import create_postgres_engine, postgres_url
+from ._postgres_driver import create_postgres_engine, postgres_url
 from ._utils import quote_identifier
 
 # Separate from the system database's crawlos_migrations, since a datasource may share its schema.

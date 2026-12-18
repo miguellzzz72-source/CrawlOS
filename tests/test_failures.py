@@ -14,7 +14,7 @@ from crawlos import _outcome as crawlos_outcome
 from crawlos._client import CRAWLOSClient
 from crawlos._context import CRAWLOSContext, _set_local_crawlos_context, get_local_crawlos_context
 from crawlos._crawlos import WorkflowHandle
-from crawlos._crawlos_config import CRAWLOSConfig
+from crawlos._config import CRAWLOSConfig
 from crawlos._error import (
     CRAWLOSAwaitedWorkflowCancelledError,
     CRAWLOSAwaitedWorkflowMaxRecoveryAttemptsExceeded,

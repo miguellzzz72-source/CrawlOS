@@ -18,7 +18,7 @@ from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from crawlos import CRAWLOS
 from crawlos._logger import crawlos_logger
-from crawlos._pg_driver import create_async_postgres_engine, create_postgres_engine
+from crawlos._postgres_driver import create_async_postgres_engine, create_postgres_engine
 from crawlos._serialization import DefaultSerializer
 from crawlos._sys_db import OperationResultInternal, SystemDatabase, db_retry
 from crawlos._utils import retriable_postgres_exception

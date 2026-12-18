@@ -15,7 +15,7 @@ from sqlalchemy.exc import DBAPIError, InternalError, OperationalError
 
 # Public API
 from crawlos import CRAWLOS, CRAWLOSClient, SetWorkflowID
-from crawlos._crawlos_config import (
+from crawlos._config import (
     ConfigFile,
     CRAWLOSConfig,
     configure_db_engine_parameters,

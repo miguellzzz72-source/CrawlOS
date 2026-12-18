@@ -9,7 +9,7 @@ import pytest
 import sqlalchemy as sa
 
 from crawlos import CRAWLOS, CRAWLOSConfig
-from crawlos._docker_pg_helper import start_docker_pg, stop_docker_pg
+from crawlos._postgres_docker import start_docker_pg, stop_docker_pg
 
 
 @pytest.fixture()
