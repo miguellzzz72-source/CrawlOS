@@ -1285,6 +1285,40 @@ class CRAWLOSClient:
             ),
         )
 
+    def approve(
+        self,
+        workflow_id: str,
+        topic: str = "approval",
+        *,
+        approver: Optional[str] = None,
+        note: Optional[str] = None,
+        shard_key: Optional[str] = None,
+    ) -> None:
+        """Approve a workflow waiting in ``CRAWLOS.await_approval(topic)``."""
+        self.send(
+            workflow_id,
+            {"approved": True, "approver": approver, "note": note},
+            topic,
+            shard_key=shard_key,
+        )
+
+    def reject(
+        self,
+        workflow_id: str,
+        topic: str = "approval",
+        *,
+        approver: Optional[str] = None,
+        note: Optional[str] = None,
+        shard_key: Optional[str] = None,
+    ) -> None:
+        """Reject a workflow waiting in ``CRAWLOS.await_approval(topic)``."""
+        self.send(
+            workflow_id,
+            {"approved": False, "approver": approver, "note": note},
+            topic,
+            shard_key=shard_key,
+        )
+
     def send_in_transaction(
         self,
         conn_or_session: Union[sa.Connection, Session],

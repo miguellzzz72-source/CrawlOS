@@ -2,7 +2,7 @@
 
 # CRAWLOS
 
-**Execução durável em Python. Sem orquestrador, sem broker de mensagens, sem infraestrutura extra.**
+**Execução durável para agentes de IA e workflows em Python. Sem orquestrador, sem broker de mensagens, sem infraestrutura extra.**
 
 [![Testes](https://github.com/miguellzzz72-source/CrawlOS/actions/workflows/unit-test.yml/badge.svg)](https://github.com/miguellzzz72-source/CrawlOS/actions/workflows/unit-test.yml)
 ![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
@@ -18,21 +18,26 @@
 
 ## O que é o CRAWLOS?
 
-CRAWLOS é uma biblioteca Python que torna funções comuns **reiniciáveis**. Você marca uma função como workflow e seus efeitos colaterais como steps. O CRAWLOS registra cada step em um banco de dados e, após uma falha, reaplica o workflow a partir do último step concluído — em vez de executar tudo de novo.
+CRAWLOS é a **camada de execução durável para agentes de IA e workflows em Python**. As tool calls do seu agente viram steps com checkpoint: se o processo morrer no meio da execução, o agente retoma do último passo concluído em vez de repetir efeitos colaterais — sem pagamento duplicado, sem e-mail duplicado, sem token cobrado duas vezes.
 
-A única infraestrutura necessária é um banco: **Postgres** em produção, **SQLite** para testar localmente. Não há servidor de orquestração, cluster de workers ou serviço de filas separado para implantar.
+Agentes não são o único caso de uso: qualquer função Python pode ficar reiniciável com os mesmos primitivos. A única infraestrutura necessária é um banco: **Postgres** em produção, **SQLite** para testar localmente. Não há servidor de orquestração, cluster de workers ou serviço de filas separado para implantar.
 
-> Quando um processo morre no meio de um pagamento, o difícil não é repetir a requisição — é saber quais requisições já deram certo. O CRAWLOS dá essa memória ao seu programa.
+> Seu agente pode cair no meio. O CRAWLOS garante que ele continua de onde parou — sem repetir tool call, sem cobrar duas vezes, sem operar um orquestrador.
 
 ## Por que CRAWLOS?
 
+- **Feito para agentes que tocam sistemas reais.** Tool calls duráveis, orçamento por execução, aprovação humana e replay de execuções são primitivos de primeira classe, não cola.
+- **Agnóstico de framework.** Funciona com LangGraph, OpenAI Agents SDK, PydanticAI ou Python puro. O CRAWLOS é a camada de execução embaixo do seu agente, não mais um framework.
 - **Confiabilidade sem rearquitetura.** Adicione dois decorators ao código Python existente; workflows continuam sendo funções comuns.
 - **Um primitivo durável para várias necessidades.** Workflows, filas, agendamentos, esperas, notificações e eventos exatamente-uma-vez usam o mesmo log de checkpoints.
-- **Seus dados ficam no seu banco.** O estado dos workflows está em tabelas que você pode consultar com SQL e gerenciar pela API `CRAWLOSClient`.
 - **Pouca superfície operacional.** `pip install`, uma URL de banco e `CRAWLOS.launch()` — é todo o runtime.
 
 ## Recursos
 
+- [x] **Tool calls duráveis** — `@CRAWLOS.tool()` grava cada chamada uma vez por execução; replays reutilizam o resultado registrado.
+- [x] **Orçamentos duráveis** — limite tokens, custo e tool calls por execução; ao estourar, levanta `CRAWLOSBudgetExceededError`.
+- [x] **Human-in-the-loop** — `CRAWLOS.await_approval()` pausa até `CRAWLOSClient.approve()` / `reject()`; no timeout pode negar ou falhar.
+- [x] **Time travel** — faça fork de uma execução a partir de qualquer step para reaplicá-la depois de um fix.
 - [x] **Workflows e steps duráveis** — recuperação automática a partir do último step concluído após qualquer falha ou reinício.
 - [x] **Filas duráveis** — tarefas em background com limites de concorrência, rate limit, timeouts, deduplicação e prioridades.
 - [x] **Processamento de eventos exatamente-uma-vez** — use o ID do evento como chave de idempotência para iniciar um workflow uma única vez.
@@ -40,6 +45,34 @@ A única infraestrutura necessária é um banco: **Postgres** em produção, **S
 - [x] **Notificações** — `send()` / `recv()` com durabilidade e timeout para esperar por sistemas externos.
 - [x] **Gerenciamento programático** — liste, inspecione, cancele, retome e faça fork de execuções pelo código ou pela CLI.
 - [x] **Async, validação e observabilidade** — workflows assíncronos, validação com Pydantic, OpenTelemetry, consumidores Kafka e Durable Objects.
+
+## Agentes duráveis
+
+Três primitivos transformam um workflow em uma execução de agente confiável em produção:
+
+```python
+from crawlos import CRAWLOS
+
+@CRAWLOS.tool()
+def issue_refund(order_id: str, amount: float) -> str:
+    return f"refund-{order_id}"
+
+@CRAWLOS.workflow()
+def refund_agent(order_id: str) -> str:
+    CRAWLOS.set_budget(max_tool_calls=5, max_cost_usd=0.10, max_tokens=4000)
+    order = lookup_order(order_id)
+    CRAWLOS.record_usage(tokens=120, cost_usd=0.002)
+    if not CRAWLOS.await_approval(f"refund-{order_id}", timeout_seconds=3600):
+        return "rejected"
+    return issue_refund(order_id, order["amount"])
+```
+
+- **Tools duráveis:** cada chamada é gravada; se o processo cair depois da chamada, ela não executa de novo.
+- **Budget guard:** `set_budget(...)` e `record_usage(...)` persistem o uso e param a execução no limite.
+- **Aprovações:** `await_approval(topic)` espera de forma durável; resolva de qualquer lugar com `CRAWLOSClient.approve(workflow_id, topic)` ou `reject(...)`.
+- **Time travel:** `crawlos workflow fork <id> --step N` reinicia uma execução a partir de um step escolhido depois de publicar um fix.
+
+Exemplos executáveis (SQLite, sem API keys): [`examples/`](./examples/README.md).
 
 ## Início rápido
 

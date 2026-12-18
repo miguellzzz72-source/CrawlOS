@@ -1,0 +1,47 @@
+# Durable agent examples
+
+These examples show CrawlOS as the execution layer under an AI agent: every
+tool call is checkpointed, every run has a durable budget, and human approval
+is a first-class workflow step. They use SQLite and a fake "LLM" so they run
+with no API keys.
+
+## Run
+
+```bash
+python examples/support_refund_agent.py
+python examples/sales_proposal_agent.py
+python examples/form_automation_agent.py
+```
+
+## Crash recovery demo
+
+The refund agent can kill its own process right after the first tool call.
+Run it twice with the same SQLite database:
+
+```bash
+CRAWLOS_DEMO_CRASH=1 python examples/support_refund_agent.py
+python examples/support_refund_agent.py
+```
+
+The first run prints `[tool] looking up order ...` and dies. The second run
+recovers the workflow, does **not** call `lookup_order` again, asks for
+approval, issues the refund once and prints the result.
+
+## The primitives
+
+```python
+@CRAWLOS.tool()
+def charge(amount: int) -> str: ...
+
+@CRAWLOS.workflow()
+def refund_agent(order_id: str) -> str:
+    CRAWLOS.set_budget(max_tool_calls=5, max_cost_usd=0.10)
+    order = lookup_order(order_id)
+    CRAWLOS.record_usage(tokens=120, cost_usd=0.002)
+    if not CRAWLOS.await_approval(f"refund-{order_id}", timeout_seconds=60):
+        return "rejected"
+    return charge(order["amount"])
+```
+
+Approvals can be sent from anywhere with `CRAWLOSClient.approve(workflow_id, topic)`
+or `CRAWLOSClient.reject(workflow_id, topic)`.

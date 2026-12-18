@@ -1908,6 +1908,93 @@ class CRAWLOS:
         )
 
     @classmethod
+    def tool(
+        cls,
+        *,
+        name: Optional[str] = None,
+        retries_allowed: bool = False,
+        interval_seconds: float = 1.0,
+        max_attempts: int = 3,
+        backoff_rate: float = 2.0,
+        max_interval_seconds: float = DEFAULT_MAX_RETRY_INTERVAL_SECONDS,
+        should_retry: Optional[
+            Callable[[BaseException], Union[bool, Awaitable[bool]]]
+        ] = None,
+        timeout_seconds: Optional[float] = None,
+    ) -> Callable[[Callable[P, R]], Callable[P, R]]:
+        """Decorate a function as a durable agent tool.
+
+        A tool is a step with agent-oriented semantics: each call is checkpointed
+        once per workflow run, survives crashes, and counts against the run's
+        ``max_tool_calls`` budget when one is configured with ``set_budget``.
+        """
+        from ._agent import make_tool_decorator
+
+        return make_tool_decorator(
+            cls,
+            name=name,
+            retries_allowed=retries_allowed,
+            interval_seconds=interval_seconds,
+            max_attempts=max_attempts,
+            backoff_rate=backoff_rate,
+            max_interval_seconds=max_interval_seconds,
+            should_retry=should_retry,
+            timeout_seconds=timeout_seconds,
+        )
+
+    @classmethod
+    def set_budget(
+        cls,
+        *,
+        max_tokens: Optional[int] = None,
+        max_cost_usd: Optional[float] = None,
+        max_tool_calls: Optional[int] = None,
+    ) -> None:
+        """Set a durable budget for the current workflow run (call from the workflow body)."""
+        from ._agent import set_budget
+
+        set_budget(
+            max_tokens=max_tokens,
+            max_cost_usd=max_cost_usd,
+            max_tool_calls=max_tool_calls,
+        )
+
+    @classmethod
+    def record_usage(
+        cls,
+        *,
+        tokens: int = 0,
+        cost_usd: float = 0.0,
+        tool_calls: int = 0,
+    ) -> Dict[str, Any]:
+        """Record usage against the current run's budget and enforce its limits."""
+        from ._agent import record_usage
+
+        return record_usage(tokens=tokens, cost_usd=cost_usd, tool_calls=tool_calls)
+
+    @classmethod
+    def get_budget(cls) -> Dict[str, Any]:
+        """Return the current run's budget limits, usage and exceedance, if any."""
+        from ._agent import get_budget
+
+        return get_budget()
+
+    @classmethod
+    def await_approval(
+        cls,
+        topic: str,
+        *,
+        timeout_seconds: float = 60.0,
+        on_timeout: str = "deny",
+    ) -> bool:
+        """Pause the workflow until a human approves or rejects the request."""
+        from ._agent import await_approval
+
+        return await_approval(
+            topic, timeout_seconds=timeout_seconds, on_timeout=on_timeout
+        )
+
+    @classmethod
     def crawlos_class(
         cls, class_name: Optional[str] = None
     ) -> Callable[[Type[T]], Type[T]]:

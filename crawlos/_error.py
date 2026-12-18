@@ -76,6 +76,8 @@ class CRAWLOSErrorCode(Enum):
     ExternalStoreFailed = 33
     WorkflowArchiveNotConfigured = 34
     UnserializableStepError = 35
+    BudgetExceeded = 36
+    ApprovalTimeout = 37
 
 
 #######################################
@@ -527,6 +529,56 @@ class CRAWLOSExternalStoreError(CRAWLOSException):
             self.__class__,
             (self.store_id, self.key, self.operation, self.detail),
         )
+
+
+class CRAWLOSBudgetExceededError(CRAWLOSException):
+    """Exception raised when a workflow run crosses its durable budget."""
+
+    def __init__(
+        self,
+        workflow_id: str,
+        limit_name: str,
+        limit: float,
+        usage: dict[str, Any],
+        limits: dict[str, Any],
+    ):
+        self.workflow_id = workflow_id
+        self.limit_name = limit_name
+        self.limit = limit
+        self.usage = usage
+        self.limits = limits
+        super().__init__(
+            f"Workflow {workflow_id} exceeded its {limit_name} budget of {limit} "
+            f"(usage: {usage})",
+            crawlos_error_code=CRAWLOSErrorCode.BudgetExceeded.value,
+        )
+
+    def __reduce__(self) -> Any:
+        return (
+            self.__class__,
+            (
+                self.workflow_id,
+                self.limit_name,
+                self.limit,
+                self.usage,
+                self.limits,
+            ),
+        )
+
+
+class CRAWLOSApprovalTimeoutError(CRAWLOSException):
+    """Exception raised when a workflow waits for a human approval and none arrives."""
+
+    def __init__(self, topic: str, timeout_seconds: float):
+        self.topic = topic
+        self.timeout_seconds = timeout_seconds
+        super().__init__(
+            f"Timed out after {timeout_seconds:g}s waiting for approval on topic {topic!r}",
+            crawlos_error_code=CRAWLOSErrorCode.ApprovalTimeout.value,
+        )
+
+    def __reduce__(self) -> Any:
+        return (self.__class__, (self.topic, self.timeout_seconds))
 
 
 #######################################

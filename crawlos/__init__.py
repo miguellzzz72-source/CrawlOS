@@ -1,5 +1,6 @@
 from . import _error as error
 from ._client import CRAWLOSClient, EnqueueOptions
+from ._error import CRAWLOSApprovalTimeoutError, CRAWLOSBudgetExceededError
 from ._context import (
     CRAWLOSContextEnsure,
     CRAWLOSContextSetAuth,
@@ -51,6 +52,8 @@ __all__ = [
     "CRAWLOSConfig",
     "CRAWLOS",
     "CRAWLOSClient",
+    "CRAWLOSApprovalTimeoutError",
+    "CRAWLOSBudgetExceededError",
     "CRAWLOSConfiguredInstance",
     "DurableObject",
     "DurableObjectState",
