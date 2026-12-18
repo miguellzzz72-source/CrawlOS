@@ -5503,18 +5503,31 @@ class SystemDatabase(ABC):
         return self.app_name
 
     def _object_state_where(
-        self, object_name: str, object_id: str
+        self,
+        object_name: str,
+        object_id: str,
+        application_name: Optional[str] = None,
     ) -> List[sa.ColumnElement[bool]]:
         """One durable object's state rows, scoped to this application."""
         t = self.tables.durable_object_state
+        owner = (
+            application_name
+            if application_name is not None
+            else self._object_state_owner()
+        )
         return [
-            t.c.application_name == self._object_state_owner(),
+            t.c.application_name == owner,
             t.c.object_name == object_name,
             t.c.object_id == object_id,
         ]
 
     def _read_object_state_txn(
-        self, c: sa.Connection, object_name: str, object_id: str, keys: List[str]
+        self,
+        c: sa.Connection,
+        object_name: str,
+        object_id: str,
+        keys: List[str],
+        application_name: Optional[str] = None,
     ) -> Tuple[Dict[str, Any], bool]:
         """The values stored under keys, read in one statement, and whether any is stored natively."""
         if not keys:
@@ -5522,7 +5535,7 @@ class SystemDatabase(ABC):
         t = self.tables.durable_object_state
         rows = c.execute(
             sa.select(t.c.key, t.c.value, t.c.serialization).where(
-                *self._object_state_where(object_name, object_id),
+                *self._object_state_where(object_name, object_id, application_name),
                 t.c.key.in_(keys),
             )
         ).fetchall()
@@ -5532,26 +5545,47 @@ class SystemDatabase(ABC):
         return values, any(row[2] == CRAWLOSDefaultSerializer.name() for row in rows)
 
     def _read_object_state_keys_txn(
-        self, c: sa.Connection, object_name: str, object_id: str
+        self,
+        c: sa.Connection,
+        object_name: str,
+        object_id: str,
+        application_name: Optional[str] = None,
     ) -> List[str]:
         t = self.tables.durable_object_state
         rows = c.execute(
-            sa.select(t.c.key).where(*self._object_state_where(object_name, object_id))
+            sa.select(t.c.key).where(
+                *self._object_state_where(object_name, object_id, application_name)
+            )
         ).fetchall()
         # Sorted in Python, so the order doesn't depend on the database's collation.
         return sorted(row[0] for row in rows)
 
     @db_retry()
     def get_object_state(
-        self, object_name: str, object_id: str, keys: List[str]
+        self,
+        object_name: str,
+        object_id: str,
+        keys: List[str],
+        *,
+        application_name: Optional[str] = None,
     ) -> Dict[str, Any]:
         with self.engine.begin() as c:
-            return self._read_object_state_txn(c, object_name, object_id, keys)[0]
+            return self._read_object_state_txn(
+                c, object_name, object_id, keys, application_name
+            )[0]
 
     @db_retry()
-    def get_object_state_keys(self, object_name: str, object_id: str) -> List[str]:
+    def get_object_state_keys(
+        self,
+        object_name: str,
+        object_id: str,
+        *,
+        application_name: Optional[str] = None,
+    ) -> List[str]:
         with self.engine.begin() as c:
-            return self._read_object_state_keys_txn(c, object_name, object_id)
+            return self._read_object_state_keys_txn(
+                c, object_name, object_id, application_name
+            )
 
     def get_object_state_from_workflow(
         self,

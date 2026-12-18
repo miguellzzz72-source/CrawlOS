@@ -351,6 +351,8 @@ RegisteredJob = Tuple[
 class CRAWLOSRegistry:
     def __init__(self) -> None:
         self.workflow_info_map: dict[str, Callable[..., Any]] = {}
+        self.workflow_budget_map: dict[str, Dict[str, Any]] = {}
+        self.tool_info_map: dict[str, Any] = {}
         self.class_info_map: dict[str, type] = {}
         self.instance_info_map: dict[str, object] = {}
         # Durable object classes by object name; their own namespace, separate from class_info_map.
@@ -1838,8 +1840,14 @@ class CRAWLOS:
         serialization_type: Optional[WorkflowSerializationFormat] = None,
         validate_args: Optional["ValidateArgsCallable"] = None,
         auto_upgrade: Optional[bool] = None,
+        budget: Optional[Dict[str, Any]] = None,
     ) -> Callable[[Callable[P, R]], Callable[P, R]]:
-        """Decorate a function for use as a CRAWLOS workflow."""
+        """Decorate a function for use as a CRAWLOS workflow.
+
+        ``budget`` is an optional per-run default such as
+        ``{"max_tokens": 4000, "max_cost_usd": 0.10, "max_tool_calls": 5}``.
+        It can be overridden inside the workflow with ``CRAWLOS.set_budget()``.
+        """
         return decorate_workflow(
             _get_or_create_crawlos_registry(),
             name,
@@ -1847,6 +1855,7 @@ class CRAWLOS:
             serialization_type=serialization_type,
             validate_args=validate_args,
             auto_upgrade=auto_upgrade,
+            budget=budget,
         )
 
     @classmethod
@@ -1912,6 +1921,8 @@ class CRAWLOS:
         cls,
         *,
         name: Optional[str] = None,
+        description: Optional[str] = None,
+        parameters: Optional[Dict[str, Any]] = None,
         retries_allowed: bool = False,
         interval_seconds: float = 1.0,
         max_attempts: int = 3,
@@ -1925,14 +1936,18 @@ class CRAWLOS:
         """Decorate a function as a durable agent tool.
 
         A tool is a step with agent-oriented semantics: each call is checkpointed
-        once per workflow run, survives crashes, and counts against the run's
-        ``max_tool_calls`` budget when one is configured with ``set_budget``.
+        once per workflow run, survives crashes, counts against the run's
+        ``max_tool_calls`` budget when one is configured, and exposes metadata
+        for LLM function calling through ``CRAWLOS.tool_schemas()``.
         """
         from ._agent import make_tool_decorator
 
         return make_tool_decorator(
+            _get_or_create_crawlos_registry(),
             cls,
             name=name,
+            description=description,
+            parameters=parameters,
             retries_allowed=retries_allowed,
             interval_seconds=interval_seconds,
             max_attempts=max_attempts,
@@ -1940,6 +1955,40 @@ class CRAWLOS:
             max_interval_seconds=max_interval_seconds,
             should_retry=should_retry,
             timeout_seconds=timeout_seconds,
+        )
+
+    @classmethod
+    def list_tools(cls) -> List[Dict[str, Any]]:
+        """Return metadata for every registered tool."""
+        from ._agent import list_tools
+
+        return list_tools(_get_or_create_crawlos_registry())
+
+    @classmethod
+    def tool_schemas(cls, style: str = "openai") -> List[Dict[str, Any]]:
+        """Export registered tools as OpenAI or Anthropic function-calling schemas."""
+        from ._agent import tool_schemas
+
+        return tool_schemas(_get_or_create_crawlos_registry(), style=style)
+
+    @classmethod
+    def call_tool(
+        cls, name: str, arguments: Optional[Dict[str, Any]] = None
+    ) -> Any:
+        """Dispatch a model-requested tool call by name."""
+        from ._agent import call_tool
+
+        return call_tool(_get_or_create_crawlos_registry(), name, arguments)
+
+    @classmethod
+    async def call_tool_async(
+        cls, name: str, arguments: Optional[Dict[str, Any]] = None
+    ) -> Any:
+        """Async version of :meth:`call_tool`."""
+        from ._agent import call_tool_async
+
+        return await call_tool_async(
+            _get_or_create_crawlos_registry(), name, arguments
         )
 
     @classmethod
@@ -1986,12 +2035,18 @@ class CRAWLOS:
         *,
         timeout_seconds: float = 60.0,
         on_timeout: str = "deny",
+        prompt: Optional[str] = None,
+        details: Optional[Dict[str, Any]] = None,
     ) -> bool:
         """Pause the workflow until a human approves or rejects the request."""
         from ._agent import await_approval
 
         return await_approval(
-            topic, timeout_seconds=timeout_seconds, on_timeout=on_timeout
+            topic,
+            timeout_seconds=timeout_seconds,
+            on_timeout=on_timeout,
+            prompt=prompt,
+            details=details,
         )
 
     @classmethod

@@ -11,7 +11,13 @@ with no API keys.
 python examples/support_refund_agent.py
 python examples/sales_proposal_agent.py
 python examples/form_automation_agent.py
+python examples/llm_agent_loop.py
 ```
+
+`llm_agent_loop.py` is the model-agnostic pattern: the fake LLM returns
+`{"name": ..., "arguments": ...}`, the workflow dispatches it through
+`CRAWLOS.call_tool(...)`, and `CRAWLOS.tool_schemas("openai")` (or
+`"anthropic"`) gives the tool definitions to send to the model.
 
 ## Crash recovery demo
 

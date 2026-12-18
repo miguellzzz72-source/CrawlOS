@@ -53,23 +53,38 @@ Três primitivos transformam um workflow em uma execução de agente confiável 
 ```python
 from crawlos import CRAWLOS
 
-@CRAWLOS.tool()
+@CRAWLOS.tool(
+    description="Look up an order by ID",
+    parameters={
+        "type": "object",
+        "properties": {"order_id": {"type": "string"}},
+        "required": ["order_id"],
+    },
+)
+def lookup_order(order_id: str) -> dict:
+    return {"order_id": order_id, "amount": 149.90}
+
+@CRAWLOS.tool(description="Issue a refund for an order")
 def issue_refund(order_id: str, amount: float) -> str:
     return f"refund-{order_id}"
 
-@CRAWLOS.workflow()
+@CRAWLOS.workflow(budget={"max_tool_calls": 5, "max_cost_usd": 0.10, "max_tokens": 4000})
 def refund_agent(order_id: str) -> str:
-    CRAWLOS.set_budget(max_tool_calls=5, max_cost_usd=0.10, max_tokens=4000)
-    order = lookup_order(order_id)
+    order = CRAWLOS.call_tool("lookup_order", {"order_id": order_id})
     CRAWLOS.record_usage(tokens=120, cost_usd=0.002)
-    if not CRAWLOS.await_approval(f"refund-{order_id}", timeout_seconds=3600):
+    if not CRAWLOS.await_approval(
+        f"refund-{order_id}", timeout_seconds=3600, prompt="Approve refund?"
+    ):
         return "rejected"
-    return issue_refund(order_id, order["amount"])
+    return CRAWLOS.call_tool(
+        "issue_refund", {"order_id": order_id, "amount": order["amount"]}
+    )
 ```
 
-- **Tools duráveis:** cada chamada é gravada; se o processo cair depois da chamada, ela não executa de novo.
-- **Budget guard:** `set_budget(...)` e `record_usage(...)` persistem o uso e param a execução no limite.
-- **Aprovações:** `await_approval(topic)` espera de forma durável; resolva de qualquer lugar com `CRAWLOSClient.approve(workflow_id, topic)` ou `reject(...)`.
+- **Tools duráveis:** cada chamada é gravada; se o processo cair depois da chamada, ela não executa de novo. `CRAWLOS.call_tool(name, arguments)` despacha chamadas pedidas pelo modelo pelo nome.
+- **Schemas de tool:** `@CRAWLOS.tool(description=..., parameters=...)` e `CRAWLOS.tool_schemas("openai" | "anthropic")` entregam as definições de função para o modelo.
+- **Budget guard:** defina um padrão por execução com `@CRAWLOS.workflow(budget={...})` ou sobrescreva com `CRAWLOS.set_budget(...)`; `record_usage(...)` persiste o uso e para a execução no limite. Inspecione com `CRAWLOSClient.get_budget(id)` ou `crawlos workflow budget <id>`.
+- **Aprovações:** `await_approval(topic, prompt=..., details=...)` registra um pedido pendente e espera de forma durável; resolva com `CRAWLOSClient.approve(workflow_id, topic)` / `reject(...)` e inspecione com `CRAWLOSClient.list_approvals(id)` ou `crawlos workflow approvals <id>`.
 - **Time travel:** `crawlos workflow fork <id> --step N` reinicia uma execução a partir de um step escolhido depois de publicar um fix.
 
 Exemplos executáveis (SQLite, sem API keys): [`examples/`](./examples/README.md).

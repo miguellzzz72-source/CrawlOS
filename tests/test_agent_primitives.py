@@ -137,3 +137,96 @@ def test_approval_timeout_raises(crawlos: CRAWLOS) -> None:
 
     with pytest.raises(CRAWLOSApprovalTimeoutError):
         CRAWLOS.start_workflow(approve_me).get_result()
+
+
+def test_tool_schemas_and_call_tool(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.tool(
+        name="refund",
+        description="Issue a refund for an order",
+        parameters={
+            "type": "object",
+            "properties": {"order_id": {"type": "string"}},
+            "required": ["order_id"],
+        },
+    )
+    def issue_refund(order_id: str) -> str:
+        return f"refund-{order_id}"
+
+    @CRAWLOS.workflow()
+    def agent() -> str:
+        return CRAWLOS.call_tool("refund", {"order_id": "42"})
+
+    assert CRAWLOS.start_workflow(agent).get_result() == "refund-42"
+
+    tools = {tool["name"]: tool for tool in CRAWLOS.list_tools()}
+    assert tools["refund"]["description"] == "Issue a refund for an order"
+    assert tools["refund"]["parameters"]["required"] == ["order_id"]
+
+    openai = {s["function"]["name"]: s for s in CRAWLOS.tool_schemas("openai")}
+    assert openai["refund"]["type"] == "function"
+    assert openai["refund"]["function"]["parameters"]["required"] == ["order_id"]
+
+    anthropic = {s["name"]: s for s in CRAWLOS.tool_schemas("anthropic")}
+    assert anthropic["refund"]["input_schema"]["required"] == ["order_id"]
+
+    with pytest.raises(CRAWLOSException):
+        CRAWLOS.call_tool("missing-tool", {})
+
+
+def test_workflow_decorator_budget(crawlos: CRAWLOS) -> None:
+    @CRAWLOS.tool()
+    def ping() -> str:
+        return "pong"
+
+    @CRAWLOS.workflow(budget={"max_tool_calls": 1, "max_cost_usd": 0.5})
+    def run() -> None:
+        ping()
+        ping()
+
+    with pytest.raises(CRAWLOSBudgetExceededError) as exc_info:
+        CRAWLOS.start_workflow(run).get_result()
+    assert exc_info.value.limit_name == "max_tool_calls"
+
+    with pytest.raises(CRAWLOSException):
+        CRAWLOS.workflow(budget={"unknown": 1})
+
+
+def test_client_reads_budget(crawlos: CRAWLOS, client: CRAWLOSClient) -> None:
+    @CRAWLOS.workflow(budget={"max_tool_calls": 5})
+    def run() -> str:
+        CRAWLOS.record_usage(tokens=50, cost_usd=0.01)
+        return "ok"
+
+    handle = CRAWLOS.start_workflow(run)
+    assert handle.get_result() == "ok"
+    budget = client.get_budget(handle.workflow_id)
+    assert budget["limits"]["max_tool_calls"] == 5
+    assert budget["usage"] == {"tokens": 50, "cost_usd": 0.01, "tool_calls": 0}
+    assert budget["exceeded"] is None
+
+
+def test_client_reads_approval_state(
+    crawlos: CRAWLOS, client: CRAWLOSClient
+) -> None:
+    @CRAWLOS.workflow()
+    def approve_me() -> str:
+        approved = CRAWLOS.await_approval(
+            "approval", prompt="refund $149", details={"amount": 149}
+        )
+        return "approved" if approved else "rejected"
+
+    handle = CRAWLOS.start_workflow(approve_me)
+    client.approve(handle.workflow_id, approver="joao", note="ok")
+    assert handle.get_result() == "approved"
+
+    approval = client.get_approval(handle.workflow_id, "approval")
+    assert approval is not None
+    assert approval["status"] == "approved"
+    assert approval["approved"] is True
+    assert approval["approver"] == "joao"
+    assert approval["note"] == "ok"
+    assert approval["prompt"] == "refund $149"
+    assert approval["details"] == {"amount": 149}
+
+    approvals = client.list_approvals(handle.workflow_id)
+    assert [a["topic"] for a in approvals] == ["approval"]

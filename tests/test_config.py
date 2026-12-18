@@ -1054,7 +1054,7 @@ def cloud_env(mocker, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CRAWLOS__OTLP_TRACES_ENDPOINT", "thetracesendpoint")
     monkeypatch.setenv("CRAWLOS__OTLP_LOGS_ENDPOINT", "thelogsendpoint")
     mocker.patch(
-        "crawlos._crawlos_config.load_config",
+        "crawlos._config.load_config",
         side_effect=AssertionError("overwrite_config must not read crawlos-config.yaml"),
     )
 

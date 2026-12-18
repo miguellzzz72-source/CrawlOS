@@ -739,6 +739,54 @@ def fork(
     print(json.dumps(status.__dict__, cls=DefaultEncoder))
 
 
+@workflow.command(help="Show the durable budget for a workflow")
+@click.argument("workflow_id")
+@click.option(
+    "--sys-db-url", "-s", "system_database_url", help="Your CRAWLOS system database URL"
+)
+@click.option(
+    "--schema",
+    default="crawlos",
+    help='Schema name for CRAWLOS system tables. Defaults to "crawlos".',
+)
+def budget(
+    workflow_id: str,
+    system_database_url: Optional[str],
+    schema: Optional[str],
+) -> None:
+    system_database_url = _get_db_url(system_database_url=system_database_url)
+    client = CRAWLOSClient(
+        system_database_url=system_database_url,
+        crawlos_system_schema=schema,
+    )
+    print(json.dumps(client.get_budget(workflow_id), cls=DefaultEncoder))
+    client.destroy()
+
+
+@workflow.command(help="List approval requests recorded for a workflow")
+@click.argument("workflow_id")
+@click.option(
+    "--sys-db-url", "-s", "system_database_url", help="Your CRAWLOS system database URL"
+)
+@click.option(
+    "--schema",
+    default="crawlos",
+    help='Schema name for CRAWLOS system tables. Defaults to "crawlos".',
+)
+def approvals(
+    workflow_id: str,
+    system_database_url: Optional[str],
+    schema: Optional[str],
+) -> None:
+    system_database_url = _get_db_url(system_database_url=system_database_url)
+    client = CRAWLOSClient(
+        system_database_url=system_database_url,
+        crawlos_system_schema=schema,
+    )
+    print(json.dumps(client.list_approvals(workflow_id), cls=DefaultEncoder))
+    client.destroy()
+
+
 @queue.command(name="list", help="List enqueued functions for your application")
 @click.option(
     "--sys-db-url", "-s", "system_database_url", help="Your CRAWLOS system database URL"

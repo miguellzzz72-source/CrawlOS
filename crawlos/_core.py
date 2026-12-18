@@ -22,6 +22,7 @@ from typing import (
     Callable,
     Coroutine,
     Deque,
+    Dict,
     Generator,
     Generic,
     List,
@@ -1007,6 +1008,11 @@ def _get_wf_invoke_func(
                 ),
             )
         try:
+            budget = crawlos._registry.workflow_budget_map.get(status["name"])
+            if budget is not None:
+                from ._agent import apply_workflow_budget
+
+                apply_workflow_budget(budget)
             if inspect.iscoroutinefunction(func):
                 output = crawlos._background_event_loop.submit_coroutine(
                     cast(Coroutine[Any, Any, R], func())
@@ -2455,9 +2461,14 @@ def decorate_workflow(
     serialization_type: Optional[WorkflowSerializationFormat] = None,
     validate_args: Optional["ValidateArgsCallable"] = None,
     auto_upgrade: Optional[bool] = None,
+    budget: Optional[Dict[str, Any]] = None,
 ) -> Callable[[Callable[P, R]], Callable[P, R]]:
     if serialization_type is None:
         serialization_type = WorkflowSerializationFormat.DEFAULT
+    if budget is not None:
+        from ._agent import validate_budget_config
+
+        validate_budget_config(budget)
 
     def _workflow_decorator(func: Callable[P, R]) -> Callable[P, R]:
         resolved_validate_args = validate_args
@@ -2479,6 +2490,10 @@ def decorate_workflow(
             auto_upgrade=auto_upgrade,
         )
         func_name = name if name is not None else func.__qualname__
+        if budget is not None:
+            reg.workflow_budget_map[func_name] = dict(budget)
+        else:
+            reg.workflow_budget_map.pop(func_name, None)
         set_crawlos_func_name(func, func_name)
         set_crawlos_func_name(wrapped_func, func_name)
         reg.register_wf_function(func_name, wrapped_func)

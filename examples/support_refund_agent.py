@@ -46,7 +46,10 @@ def refund_agent(order_id: str) -> str:
     CRAWLOS.record_usage(tokens=120, cost_usd=0.002)
 
     if os.environ.get("CRAWLOS_DEMO_CRASH") == "1":
-        print("[demo] crashing the process right after the first tool call...", flush=True)
+        print(
+            "[demo] crashing the process right after the first tool call...",
+            flush=True,
+        )
         os._exit(1)
 
     if order["amount"] > 100:

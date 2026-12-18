@@ -1319,6 +1319,64 @@ class CRAWLOSClient:
             shard_key=shard_key,
         )
 
+    def _workflow_object_state_app_name(self, workflow_id: str) -> Optional[str]:
+        """Application that owns a workflow, so a client without one can read its state."""
+        if self._sys_db.app_name is not None:
+            return self._sys_db.app_name
+        status = self._sys_db.get_workflow_status(workflow_id)
+        if status is None:
+            return None
+        return status.get("application_name")
+
+    def get_budget(self, workflow_id: str) -> Dict[str, Any]:
+        """Return the durable budget state recorded for a workflow run."""
+        app_name = self._workflow_object_state_app_name(workflow_id)
+        if app_name is None:
+            return {"limits": None, "usage": None, "exceeded": None}
+        stored = self._sys_db.get_object_state(
+            "CRAWLOS.budget",
+            workflow_id,
+            ["limits", "usage", "exceeded"],
+            application_name=app_name,
+        )
+        return {
+            "limits": stored.get("limits"),
+            "usage": stored.get("usage"),
+            "exceeded": stored.get("exceeded"),
+        }
+
+    def get_approval(
+        self, workflow_id: str, topic: str
+    ) -> Optional[Dict[str, Any]]:
+        """Return the approval state for ``topic`` on a workflow, if any."""
+        app_name = self._workflow_object_state_app_name(workflow_id)
+        if app_name is None:
+            return None
+        key = f"approval:{topic}"
+        stored = self._sys_db.get_object_state(
+            "CRAWLOS.approval", workflow_id, [key], application_name=app_name
+        )
+        return stored.get(key)
+
+    def list_approvals(self, workflow_id: str) -> List[Dict[str, Any]]:
+        """Return every approval request recorded for a workflow."""
+        app_name = self._workflow_object_state_app_name(workflow_id)
+        if app_name is None:
+            return []
+        keys = [
+            key
+            for key in self._sys_db.get_object_state_keys(
+                "CRAWLOS.approval", workflow_id, application_name=app_name
+            )
+            if key.startswith("approval:")
+        ]
+        if not keys:
+            return []
+        stored = self._sys_db.get_object_state(
+            "CRAWLOS.approval", workflow_id, keys, application_name=app_name
+        )
+        return sorted(stored.values(), key=lambda a: str(a.get("topic", "")))
+
     def send_in_transaction(
         self,
         conn_or_session: Union[sa.Connection, Session],
