@@ -1332,18 +1332,64 @@ class CRAWLOSClient:
         """Return the durable budget state recorded for a workflow run."""
         app_name = self._workflow_object_state_app_name(workflow_id)
         if app_name is None:
-            return {"limits": None, "usage": None, "exceeded": None}
+            return {
+                "limits": None,
+                "usage": None,
+                "exceeded": None,
+                "started_at_epoch_ms": None,
+                "source": None,
+            }
         stored = self._sys_db.get_object_state(
             "CRAWLOS.budget",
             workflow_id,
-            ["limits", "usage", "exceeded"],
+            [
+                "limits",
+                "usage",
+                "exceeded",
+                "started_at_epoch_ms",
+                "limits_source",
+            ],
             application_name=app_name,
         )
         return {
             "limits": stored.get("limits"),
             "usage": stored.get("usage"),
             "exceeded": stored.get("exceeded"),
+            "started_at_epoch_ms": stored.get("started_at_epoch_ms"),
+            "source": stored.get("limits_source"),
         }
+
+    def extend_budget(
+        self,
+        workflow_id: str,
+        *,
+        add: Optional[Dict[str, Any]] = None,
+        limits: Optional[Dict[str, Any]] = None,
+        approver: Optional[str] = None,
+        note: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Give a budget-paused workflow more room by sending it new limits.
+
+        ``add`` increments numeric limits (e.g. ``{"max_cost_usd": 0.25}``);
+        ``limits`` replaces them. The run resumes as soon as it is waiting for
+        the new budget; if it is not paused yet, the message is delivered when
+        it pauses. Returns the merged limits sent.
+        """
+        from ._agent import _BUDGET_TOPIC, merge_budget_limits
+
+        current = self.get_budget(workflow_id).get("limits")
+        merged = merge_budget_limits(current, limits=limits, add=add)
+        self.send(
+            workflow_id,
+            {
+                "action": "resume_budget",
+                "limits": merged,
+                "approver": approver,
+                "note": note,
+            },
+            topic=_BUDGET_TOPIC,
+        )
+        return merged
 
     def get_approval(
         self, workflow_id: str, topic: str

@@ -1008,17 +1008,18 @@ def _get_wf_invoke_func(
                 ),
             )
         try:
-            budget = crawlos._registry.workflow_budget_map.get(status["name"])
-            if budget is not None:
-                from ._agent import apply_workflow_budget
+            from ._agent import _budget_scope_guard
 
-                apply_workflow_budget(budget)
-            if inspect.iscoroutinefunction(func):
-                output = crawlos._background_event_loop.submit_coroutine(
-                    cast(Coroutine[Any, Any, R], func())
-                )
-            else:
-                output = func()
+            with _budget_scope_guard():
+                if inspect.iscoroutinefunction(func):
+                    output = cast(
+                        R,
+                        crawlos._background_event_loop.submit_coroutine(
+                            cast(Coroutine[Any, Any, R], func())
+                        ),
+                    )
+                else:
+                    output = func()
 
             serval, _serialization = serialize_value_as(
                 output, status["serialization"], crawlos._serializer
@@ -2270,10 +2271,20 @@ def workflow_wrapper(
             newwfctx, queue=None
         )
 
+        if inspect.iscoroutinefunction(func):
+            from ._agent import _budget_scope_guard
+
+            async def run_async_body() -> R:
+                # Guard the parent's budget scope when this workflow is awaited
+                # directly from inside another async workflow (same task/context).
+                with _budget_scope_guard():
+                    return await func(*args, **kwargs)
+
+            body_func: Callable[[], Any] = run_async_body
+        else:
+            body_func = functools.partial(func, *args, **kwargs)
         wfOutcome = Outcome[R].make(
-            _dropping_datasource_checkpoints(
-                crawlos, functools.partial(func, *args, **kwargs)
-            )
+            _dropping_datasource_checkpoints(crawlos, body_func)
         )
 
         workflow_id = None
@@ -2481,20 +2492,22 @@ def decorate_workflow(
                 from ._validation import make_pydantic_args_validator
 
                 resolved_validate_args = make_pydantic_args_validator(func)
+        body_func: Callable[..., Any] = func
+        if budget is not None:
+            from ._agent import wrap_workflow_body_with_budget
+
+            body_func = wrap_workflow_body_with_budget(func, budget)
         wrapped_func = workflow_wrapper(
             reg,
-            func,
+            body_func,
             max_recovery_attempts,
             serialization_type=serialization_type,
             validate_args=resolved_validate_args,
             auto_upgrade=auto_upgrade,
         )
         func_name = name if name is not None else func.__qualname__
-        if budget is not None:
-            reg.workflow_budget_map[func_name] = dict(budget)
-        else:
-            reg.workflow_budget_map.pop(func_name, None)
         set_crawlos_func_name(func, func_name)
+        set_crawlos_func_name(body_func, func_name)
         set_crawlos_func_name(wrapped_func, func_name)
         reg.register_wf_function(func_name, wrapped_func)
         return wrapped_func
@@ -2951,6 +2964,9 @@ def invoke_step(
     timeout_seconds: Optional[float] = None,
     durable_retries: bool = False,
 ) -> R | Coroutine[Any, Any, R]:
+    # Pin the logical call ID before any durable-retry attempt IDs are handed out, so
+    # everything running for this call can derive the same stable idempotency key.
+    step_ctx.logical_function_id = step_ctx.function_id
     if durable_retries and not retries_allowed:
         raise CRAWLOSException(
             f"Step {step_name} sets durable_retries without retries_allowed. "

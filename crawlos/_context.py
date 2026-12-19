@@ -205,6 +205,10 @@ class CRAWLOSContext:
         self.owner_xid: Optional[str] = None
 
         self.curr_step_function_id: int = -1
+        # The step ID of the logical call this execution belongs to. It equals function_id
+        # for ordinary steps; with durable retries it stays at the first attempt's ID so
+        # callers (e.g. agent tools) can derive one stable idempotency key per logical call.
+        self.logical_function_id: Optional[int] = None
         # Checkpointed stream reads that have reserved a step but not yet recorded it.
         self.active_stream_reads: int = 0
         self.sync_ds_session: Optional[Session] = None
@@ -260,6 +264,7 @@ class CRAWLOSContext:
         rv.owner_xid = self.owner_xid
         rv.workflow_deadline_epoch_ms = self.workflow_deadline_epoch_ms
         rv.function_id = function_id
+        rv.logical_function_id = self.logical_function_id
         return rv
 
     @staticmethod

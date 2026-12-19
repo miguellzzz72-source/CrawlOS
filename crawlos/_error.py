@@ -541,15 +541,17 @@ class CRAWLOSBudgetExceededError(CRAWLOSException):
         limit: float,
         usage: dict[str, Any],
         limits: dict[str, Any],
+        policy: str = "fail",
     ):
         self.workflow_id = workflow_id
         self.limit_name = limit_name
         self.limit = limit
         self.usage = usage
         self.limits = limits
+        self.policy = policy
         super().__init__(
             f"Workflow {workflow_id} exceeded its {limit_name} budget of {limit} "
-            f"(usage: {usage})",
+            f"(usage: {usage}, policy: {policy})",
             crawlos_error_code=CRAWLOSErrorCode.BudgetExceeded.value,
         )
 
@@ -562,6 +564,7 @@ class CRAWLOSBudgetExceededError(CRAWLOSException):
                 self.limit,
                 self.usage,
                 self.limits,
+                self.policy,
             ),
         )
 

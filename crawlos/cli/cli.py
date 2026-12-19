@@ -739,8 +739,37 @@ def fork(
     print(json.dumps(status.__dict__, cls=DefaultEncoder))
 
 
-@workflow.command(help="Show the durable budget for a workflow")
+def _parse_budget_value(raw: str) -> Any:
+    try:
+        return int(raw)
+    except ValueError:
+        try:
+            return float(raw)
+        except ValueError:
+            raise click.BadParameter(f"{raw!r} is not a number")
+
+
+@workflow.command(
+    help="Show the durable budget for a workflow, or extend it with --extend"
+)
 @click.argument("workflow_id")
+@click.option(
+    "--extend",
+    "extend",
+    multiple=True,
+    metavar="KEY=VALUE",
+    help="Resume a budget-paused run with more room, e.g. --extend max_cost_usd=0.25. Repeatable.",
+)
+@click.option(
+    "--approver",
+    default=None,
+    help="Who approved the extra budget (recorded with the resumed run).",
+)
+@click.option(
+    "--note",
+    default=None,
+    help="Why the budget was extended (recorded with the resumed run).",
+)
 @click.option(
     "--sys-db-url", "-s", "system_database_url", help="Your CRAWLOS system database URL"
 )
@@ -751,6 +780,9 @@ def fork(
 )
 def budget(
     workflow_id: str,
+    extend: typing.Tuple[str, ...],
+    approver: Optional[str],
+    note: Optional[str],
     system_database_url: Optional[str],
     schema: Optional[str],
 ) -> None:
@@ -759,8 +791,20 @@ def budget(
         system_database_url=system_database_url,
         crawlos_system_schema=schema,
     )
-    print(json.dumps(client.get_budget(workflow_id), cls=DefaultEncoder))
-    client.destroy()
+    try:
+        if extend:
+            add: typing.Dict[str, Any] = {}
+            for item in extend:
+                name, sep, raw = item.partition("=")
+                if not sep or not name.strip():
+                    raise click.BadParameter(
+                        f"expected KEY=VALUE, got {item!r}", param_hint="--extend"
+                    )
+                add[name.strip()] = _parse_budget_value(raw.strip())
+            client.extend_budget(workflow_id, add=add, approver=approver, note=note)
+        print(json.dumps(client.get_budget(workflow_id), cls=DefaultEncoder))
+    finally:
+        client.destroy()
 
 
 @workflow.command(help="List approval requests recorded for a workflow")

@@ -351,7 +351,6 @@ RegisteredJob = Tuple[
 class CRAWLOSRegistry:
     def __init__(self) -> None:
         self.workflow_info_map: dict[str, Callable[..., Any]] = {}
-        self.workflow_budget_map: dict[str, Dict[str, Any]] = {}
         self.tool_info_map: dict[str, Any] = {}
         self.class_info_map: dict[str, type] = {}
         self.instance_info_map: dict[str, object] = {}
@@ -1932,6 +1931,7 @@ class CRAWLOS:
             Callable[[BaseException], Union[bool, Awaitable[bool]]]
         ] = None,
         timeout_seconds: Optional[float] = None,
+        durable_retries: bool = False,
     ) -> Callable[[Callable[P, R]], Callable[P, R]]:
         """Decorate a function as a durable agent tool.
 
@@ -1955,6 +1955,7 @@ class CRAWLOS:
             max_interval_seconds=max_interval_seconds,
             should_retry=should_retry,
             timeout_seconds=timeout_seconds,
+            durable_retries=durable_retries,
         )
 
     @classmethod
@@ -1998,6 +1999,9 @@ class CRAWLOS:
         max_tokens: Optional[int] = None,
         max_cost_usd: Optional[float] = None,
         max_tool_calls: Optional[int] = None,
+        max_duration_seconds: Optional[float] = None,
+        on_exceed: Optional[str] = None,
+        pause_timeout_seconds: Optional[float] = None,
     ) -> None:
         """Set a durable budget for the current workflow run (call from the workflow body)."""
         from ._agent import set_budget
@@ -2006,6 +2010,32 @@ class CRAWLOS:
             max_tokens=max_tokens,
             max_cost_usd=max_cost_usd,
             max_tool_calls=max_tool_calls,
+            max_duration_seconds=max_duration_seconds,
+            on_exceed=on_exceed,
+            pause_timeout_seconds=pause_timeout_seconds,
+        )
+
+    @classmethod
+    async def set_budget_async(
+        cls,
+        *,
+        max_tokens: Optional[int] = None,
+        max_cost_usd: Optional[float] = None,
+        max_tool_calls: Optional[int] = None,
+        max_duration_seconds: Optional[float] = None,
+        on_exceed: Optional[str] = None,
+        pause_timeout_seconds: Optional[float] = None,
+    ) -> None:
+        """Async version of :meth:`set_budget`, for async workflow bodies."""
+        from ._agent import set_budget_async
+
+        await set_budget_async(
+            max_tokens=max_tokens,
+            max_cost_usd=max_cost_usd,
+            max_tool_calls=max_tool_calls,
+            max_duration_seconds=max_duration_seconds,
+            on_exceed=on_exceed,
+            pause_timeout_seconds=pause_timeout_seconds,
         )
 
     @classmethod
@@ -2022,11 +2052,75 @@ class CRAWLOS:
         return record_usage(tokens=tokens, cost_usd=cost_usd, tool_calls=tool_calls)
 
     @classmethod
+    async def record_usage_async(
+        cls,
+        *,
+        tokens: int = 0,
+        cost_usd: float = 0.0,
+        tool_calls: int = 0,
+    ) -> Dict[str, Any]:
+        """Async version of :meth:`record_usage`, safe in async workflow bodies."""
+        from ._agent import record_usage_async
+
+        return await record_usage_async(
+            tokens=tokens, cost_usd=cost_usd, tool_calls=tool_calls
+        )
+
+    @classmethod
+    def record_llm_usage(
+        cls,
+        response: Any,
+        *,
+        provider: str = "auto",
+        input_cost_per_1m: Optional[float] = None,
+        output_cost_per_1m: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Record token usage from an LLM response and enforce the run's budget.
+
+        Reads ``usage`` from an OpenAI/Anthropic SDK response object or a plain dict.
+        Pass per-million-token prices to also account cost; otherwise cost_usd is 0.
+        """
+        from ._agent import record_llm_usage
+
+        return record_llm_usage(
+            response,
+            provider=provider,
+            input_cost_per_1m=input_cost_per_1m,
+            output_cost_per_1m=output_cost_per_1m,
+        )
+
+    @classmethod
+    async def record_llm_usage_async(
+        cls,
+        response: Any,
+        *,
+        provider: str = "auto",
+        input_cost_per_1m: Optional[float] = None,
+        output_cost_per_1m: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Async version of :meth:`record_llm_usage`, for async workflow bodies."""
+        from ._agent import record_llm_usage_async
+
+        return await record_llm_usage_async(
+            response,
+            provider=provider,
+            input_cost_per_1m=input_cost_per_1m,
+            output_cost_per_1m=output_cost_per_1m,
+        )
+
+    @classmethod
     def get_budget(cls) -> Dict[str, Any]:
         """Return the current run's budget limits, usage and exceedance, if any."""
         from ._agent import get_budget
 
         return get_budget()
+
+    @classmethod
+    async def get_budget_async(cls) -> Dict[str, Any]:
+        """Async version of :meth:`get_budget`, for async workflow bodies."""
+        from ._agent import get_budget_async
+
+        return await get_budget_async()
 
     @classmethod
     def await_approval(
@@ -5119,6 +5213,29 @@ class CRAWLOS:
             return ctx.step_status
         else:
             return None
+
+    @classproperty
+    def tool_call_id(cls) -> Optional[str]:
+        """A stable ID for the current tool (or step) call: ``"<workflow_id>:<step_id>"``.
+
+        The ID is identical across replays and across durable-retry attempts of the same
+        logical call, which makes it the right value to send as a provider idempotency
+        key. Returns None outside a step.
+        """
+        ctx = get_local_crawlos_context()
+        if ctx is None or not ctx.is_step():
+            return None
+        logical_id = (
+            ctx.logical_function_id
+            if ctx.logical_function_id is not None
+            else ctx.function_id
+        )
+        return f"{ctx.workflow_id}:{logical_id}"
+
+    @classproperty
+    def idempotency_key(cls) -> Optional[str]:
+        """Alias for :attr:`tool_call_id`, for use as a provider idempotency key."""
+        return cls.tool_call_id
 
     @classproperty
     def span(cls) -> Optional["Span"]:
