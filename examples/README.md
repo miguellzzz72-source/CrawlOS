@@ -12,7 +12,14 @@ python examples/support_refund_agent.py
 python examples/sales_proposal_agent.py
 python examples/form_automation_agent.py
 python examples/llm_agent_loop.py
+python examples/exactly_once_demo.py
 ```
+
+`exactly_once_demo.py` runs itself twice in child processes: the first run
+charges a fake payment provider and then dies before the tool call is
+checkpointed; the second recovers the workflow, the tool body runs again with
+the same `CRAWLOS.idempotency_key`, and the provider deduplicates it so the
+ledger ends with two attempts and one real charge.
 
 `llm_agent_loop.py` is the model-agnostic pattern: the fake LLM returns
 `{"name": ..., "arguments": ...}`, the workflow dispatches it through

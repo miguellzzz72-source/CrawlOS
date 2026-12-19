@@ -34,8 +34,8 @@ Agents are not the only user: any Python function can be made restartable with t
 
 ## Features
 
-- [x] **Durable tool calls** — `@CRAWLOS.tool()` checkpoints every call once per run; replays reuse the recorded result.
-- [x] **Durable budgets** — cap tokens, cost and tool calls per run; crossing a limit raises `CRAWLOSBudgetExceededError`.
+- [x] **Durable tool calls** - `@CRAWLOS.tool()` checkpoints every call once per run; replays reuse the recorded result, and `CRAWLOS.idempotency_key` gives each call a stable provider idempotency key, including across `durable_retries=True` attempts.
+- [x] **Durable budgets** - cap tokens, cost, tool calls and wall-clock duration per run, with `on_exceed="fail"`, `"pause"` (resume via `CRAWLOSClient.extend_budget`) or `"cancel"`.
 - [x] **Human-in-the-loop** — `CRAWLOS.await_approval()` pauses until `CRAWLOSClient.approve()` / `reject()`; timeouts can deny or fail.
 - [x] **Time travel** — fork a run from any step to replay it after a fix.
 - [x] **Durable workflows and steps** — automatic recovery from the last completed step after any failure or restart.
@@ -81,9 +81,9 @@ def refund_agent(order_id: str) -> str:
     )
 ```
 
-- **Durable tools:** each call is checkpointed; a crash after the call does not execute it again. `CRAWLOS.call_tool(name, arguments)` dispatches model-requested calls by name.
+- **Durable tools:** each call is checkpointed; a crash after the call does not execute it again. `CRAWLOS.call_tool(name, arguments)` dispatches model-requested calls by name. Inside a tool or step, `CRAWLOS.tool_call_id` (alias `CRAWLOS.idempotency_key`) is a stable `"<workflow_id>:<step_id>"` key to pass to external providers; it survives replays and `@CRAWLOS.tool(durable_retries=True)` retries.
 - **Tool schemas:** `@CRAWLOS.tool(description=..., parameters=...)` plus `CRAWLOS.tool_schemas("openai" | "anthropic")` gives your model the function definitions.
-- **Budget guard:** set a per-run default with `@CRAWLOS.workflow(budget={...})` or override it with `CRAWLOS.set_budget(...)`; `record_usage(...)` persists usage and stops the run at the limit. Inspect it with `CRAWLOSClient.get_budget(id)` or `crawlos workflow budget <id>`.
+- **Budget guard:** set a per-run default with `@CRAWLOS.workflow(budget={...})` or override it with `CRAWLOS.set_budget(...)`; `record_usage(...)` and every tool call persist usage and enforce `max_tokens`, `max_cost_usd`, `max_tool_calls` and `max_duration_seconds` (using a replay-safe clock). `on_exceed` selects `"fail"` (default, raises `CRAWLOSBudgetExceededError`), `"pause"` (wait durably up to `pause_timeout_seconds` for an operator) or `"cancel"` (cancel the workflow). `CRAWLOS.record_llm_usage(response, input_cost_per_1m=..., output_cost_per_1m=...)` extracts token usage from OpenAI/Anthropic responses. Resume a paused run with `CRAWLOSClient.extend_budget(id, add={"max_cost_usd": 0.25}, approver="...", note="...")` or `crawlos workflow budget <id> --extend max_cost_usd=0.25 --approver ... --note ...`; inspect it with `CRAWLOSClient.get_budget(id)` or `crawlos workflow budget <id>`. Async workflow bodies use the `_async` variants (`set_budget_async`, `record_usage_async`, `record_llm_usage_async`, `get_budget_async`) and must define tools as `async def` and `await` them; calling a sync tool or sync budget API there raises a clear error instead of blocking the event loop. A `pause` request raised from inside a step (rather than the workflow body) cannot wait durably and fails the run.
 - **Approvals:** `await_approval(topic, prompt=..., details=...)` records a pending request and waits durably; resolve it with `CRAWLOSClient.approve(workflow_id, topic)` / `reject(...)` and inspect it with `CRAWLOSClient.list_approvals(id)` or `crawlos workflow approvals <id>`.
 - **Time travel:** `crawlos workflow fork <id> --step N` restarts a run from a chosen step after deploying a fix.
 

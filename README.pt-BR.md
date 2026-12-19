@@ -34,8 +34,8 @@ Agentes não são o único caso de uso: qualquer função Python pode ficar rein
 
 ## Recursos
 
-- [x] **Tool calls duráveis** — `@CRAWLOS.tool()` grava cada chamada uma vez por execução; replays reutilizam o resultado registrado.
-- [x] **Orçamentos duráveis** — limite tokens, custo e tool calls por execução; ao estourar, levanta `CRAWLOSBudgetExceededError`.
+- [x] **Tool calls duráveis** — `@CRAWLOS.tool()` grava cada chamada uma vez por execução; replays reutilizam o resultado registrado, e `CRAWLOS.idempotency_key` dá a cada chamada uma chave de idempotência estável para o provedor, inclusive entre tentativas com `durable_retries=True`.
+- [x] **Orçamentos duráveis** — limite tokens, custo, tool calls e duração por execução, com `on_exceed="fail"`, `"pause"` (retome com `CRAWLOSClient.extend_budget`) ou `"cancel"`.
 - [x] **Human-in-the-loop** — `CRAWLOS.await_approval()` pausa até `CRAWLOSClient.approve()` / `reject()`; no timeout pode negar ou falhar.
 - [x] **Time travel** — faça fork de uma execução a partir de qualquer step para reaplicá-la depois de um fix.
 - [x] **Workflows e steps duráveis** — recuperação automática a partir do último step concluído após qualquer falha ou reinício.
@@ -81,9 +81,9 @@ def refund_agent(order_id: str) -> str:
     )
 ```
 
-- **Tools duráveis:** cada chamada é gravada; se o processo cair depois da chamada, ela não executa de novo. `CRAWLOS.call_tool(name, arguments)` despacha chamadas pedidas pelo modelo pelo nome.
+- **Tools duráveis:** cada chamada é gravada; se o processo cair depois da chamada, ela não executa de novo. `CRAWLOS.call_tool(name, arguments)` despacha chamadas pedidas pelo modelo pelo nome. Dentro de um tool ou step, `CRAWLOS.tool_call_id` (alias `CRAWLOS.idempotency_key`) é uma chave estável `"<workflow_id>:<step_id>"` para enviar a provedores externos; ela sobrevive a replays e a tentativas com `@CRAWLOS.tool(durable_retries=True)`.
 - **Schemas de tool:** `@CRAWLOS.tool(description=..., parameters=...)` e `CRAWLOS.tool_schemas("openai" | "anthropic")` entregam as definições de função para o modelo.
-- **Budget guard:** defina um padrão por execução com `@CRAWLOS.workflow(budget={...})` ou sobrescreva com `CRAWLOS.set_budget(...)`; `record_usage(...)` persiste o uso e para a execução no limite. Inspecione com `CRAWLOSClient.get_budget(id)` ou `crawlos workflow budget <id>`.
+- **Budget guard:** defina um padrão por execução com `@CRAWLOS.workflow(budget={...})` ou sobrescreva com `CRAWLOS.set_budget(...)`; `record_usage(...)` e cada chamada de tool persistem o uso e aplicam `max_tokens`, `max_cost_usd`, `max_tool_calls` e `max_duration_seconds` (com relógio seguro para replay). `on_exceed` escolhe `"fail"` (padrão, levanta `CRAWLOSBudgetExceededError`), `"pause"` (espera de forma durável até `pause_timeout_seconds` por um operador) ou `"cancel"` (cancela o workflow). `CRAWLOS.record_llm_usage(response, input_cost_per_1m=..., output_cost_per_1m=...)` extrai o uso de tokens de respostas OpenAI/Anthropic. Retome uma execução pausada com `CRAWLOSClient.extend_budget(id, add={"max_cost_usd": 0.25}, approver="...", note="...")` ou `crawlos workflow budget <id> --extend max_cost_usd=0.25 --approver ... --note ...`; inspecione com `CRAWLOSClient.get_budget(id)` ou `crawlos workflow budget <id>`. Corpos de workflow async usam as variantes `_async` (`set_budget_async`, `record_usage_async`, `record_llm_usage_async`, `get_budget_async`) e precisam definir tools como `async def` e usar `await`; chamar uma tool síncrona ou a API de budget síncrona ali levanta um erro claro em vez de bloquear o event loop. Um pedido `pause` disparado de dentro de um step (e não do corpo do workflow) não consegue esperar de forma durável e falha a execução.
 - **Aprovações:** `await_approval(topic, prompt=..., details=...)` registra um pedido pendente e espera de forma durável; resolva com `CRAWLOSClient.approve(workflow_id, topic)` / `reject(...)` e inspecione com `CRAWLOSClient.list_approvals(id)` ou `crawlos workflow approvals <id>`.
 - **Time travel:** `crawlos workflow fork <id> --step N` reinicia uma execução a partir de um step escolhido depois de publicar um fix.
 
