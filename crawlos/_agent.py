@@ -152,13 +152,15 @@ def _validate_budget(
     on_exceed: Optional[str],
     pause_timeout_seconds: Optional[float],
 ) -> dict[str, Any]:
-    raw = {
+    raw: Dict[str, Any] = {
         "max_tokens": max_tokens,
         "max_cost_usd": max_cost_usd,
         "max_tool_calls": max_tool_calls,
         "max_duration_seconds": max_duration_seconds,
     }
-    limits = {name: value for name, value in raw.items() if value is not None}
+    limits: Dict[str, Any] = {
+        name: value for name, value in raw.items() if value is not None
+    }
     if not limits:
         raise CRAWLOSException(
             "Budget requires at least one of max_tokens, max_cost_usd, "

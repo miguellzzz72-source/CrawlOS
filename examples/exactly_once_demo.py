@@ -34,6 +34,7 @@ def _charge_provider(ledger: Path, key: str, amount: float) -> Dict[str, Any]:
         else {"attempts": 0, "charges": {}}
     )
     data["attempts"] += 1
+    charge: Dict[str, Any]
     if key in data["charges"]:
         print(f"[provider] duplicate request for {key}; returning original charge")
         charge = data["charges"][key]
@@ -46,7 +47,7 @@ def _charge_provider(ledger: Path, key: str, amount: float) -> Dict[str, Any]:
 
 
 def run_child() -> int:
-    from crawlos import CRAWLOS, SetWorkflowID
+    from crawlos import CRAWLOS, SetWorkflowID, WorkflowHandle
 
     demo_dir = Path(os.environ["CRAWLOS_DEMO_DIR"])
     db_path = demo_dir / "crawl.sqlite"
@@ -89,7 +90,7 @@ def run_child() -> int:
             with SetWorkflowID(WORKFLOW_ID):
                 CRAWLOS.start_workflow(pay_agent, "order-42")
             return 1
-        handle = CRAWLOS.retrieve_workflow(WORKFLOW_ID)
+        handle: WorkflowHandle[Any] = CRAWLOS.retrieve_workflow(WORKFLOW_ID)
         print(f"[demo] recovered result: {handle.get_result()}")
         return 0
     finally:

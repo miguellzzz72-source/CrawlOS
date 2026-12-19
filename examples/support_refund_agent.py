@@ -10,8 +10,9 @@ Crash-recovery demo (run twice):
 
 import os
 import time
+from typing import Any
 
-from crawlos import CRAWLOS, CRAWLOSClient, SetWorkflowID
+from crawlos import CRAWLOS, CRAWLOSClient, SetWorkflowID, WorkflowHandle
 
 APP_NAME = "support-refund-agent"
 DB_PATH = os.path.abspath("support_refund_agent.sqlite")
@@ -21,7 +22,7 @@ CRAWLOS(config={"name": APP_NAME, "system_database_url": SYSTEM_DB_URL})
 
 
 @CRAWLOS.tool()
-def lookup_order(order_id: str) -> dict:
+def lookup_order(order_id: str) -> dict[str, Any]:
     print(f"[tool] looking up order {order_id}", flush=True)
     return {"order_id": order_id, "customer": "Ana", "amount": 149.90}
 
@@ -80,6 +81,7 @@ if __name__ == "__main__":
     else:
         # If the previous run crashed, launch() already recovered this workflow;
         # otherwise start it now. Either way we just wait for the result.
+        handle: WorkflowHandle[str]
         try:
             handle = CRAWLOS.retrieve_workflow(workflow_id)
         except Exception:

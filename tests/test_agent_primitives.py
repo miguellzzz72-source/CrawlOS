@@ -2,7 +2,7 @@
 
 import asyncio
 import time
-from typing import Any, List
+from typing import Any, Dict, List, cast
 
 import pytest
 
@@ -103,7 +103,7 @@ def test_budget_validation() -> None:
     with pytest.raises(CRAWLOSException):
         CRAWLOS.set_budget(max_tokens=0)
     with pytest.raises(CRAWLOSException):
-        CRAWLOS.set_budget(max_tokens=True)  # type: ignore[arg-type]
+        CRAWLOS.set_budget(max_tokens=True)
 
 
 def test_approval_approved(crawlos: CRAWLOS, client: CRAWLOSClient) -> None:
@@ -159,7 +159,7 @@ def test_tool_schemas_and_call_tool(crawlos: CRAWLOS) -> None:
         return f"refund-{order_id}"
 
     @CRAWLOS.workflow()
-    def agent() -> str:
+    def agent() -> Any:
         return CRAWLOS.call_tool("refund", {"order_id": "42"})
 
     assert CRAWLOS.start_workflow(agent).get_result() == "refund-42"
@@ -438,9 +438,9 @@ def test_duration_budget_and_replay_determinism(crawlos: CRAWLOS) -> None:
     time.sleep(1.1)
     assert reexecute_workflow_by_id(crawlos, handle.workflow_id).get_result() == "done"
 
-    handle = CRAWLOS.start_workflow(too_slow)
+    slow_handle = CRAWLOS.start_workflow(too_slow)
     with pytest.raises(CRAWLOSBudgetExceededError) as exc_info:
-        handle.get_result()
+        slow_handle.get_result()
     assert exc_info.value.limit_name == "max_duration_seconds"
     assert exc_info.value.usage["tokens"] == 2
 
@@ -530,7 +530,9 @@ async def test_async_budget_apis_and_decorator_budget(
 
     # The sync start path must also apply the decorator budget inside the async body.
     calls.clear()
-    budget = CRAWLOS.start_workflow(decorated).get_result()
+    budget = cast(
+        Dict[str, Any], CRAWLOS.start_workflow(decorated).get_result()
+    )
     assert calls == [1, 2]
     assert budget["usage"]["tool_calls"] == 2
     assert budget["source"] == "decorator"
@@ -752,7 +754,7 @@ async def test_sync_budget_apis_and_sync_tool_in_async_body_fail_clearly(
         return "unreachable"
 
     @CRAWLOS.workflow()
-    async def misuse() -> list:
+    async def misuse() -> List[Any]:
         await CRAWLOS.set_budget_async(max_tokens=10, max_tool_calls=5)
         messages = []
         for name, call in (

@@ -29,7 +29,7 @@ CRAWLOS(config={"name": APP_NAME, "system_database_url": SYSTEM_DB_URL})
         "required": ["order_id"],
     },
 )
-def lookup_order(order_id: str) -> dict:
+def lookup_order(order_id: str) -> dict[str, Any]:
     print(f"[tool] lookup_order({order_id!r})")
     return {"order_id": order_id, "amount": 149.90}
 

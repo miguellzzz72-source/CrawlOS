@@ -5,6 +5,7 @@ Run it:
 """
 
 import os
+from typing import Any
 
 from crawlos import CRAWLOS
 
@@ -16,7 +17,7 @@ CRAWLOS(config={"name": APP_NAME, "system_database_url": SYSTEM_DB_URL})
 
 
 @CRAWLOS.tool()
-def enrich_lead(lead_id: str) -> dict:
+def enrich_lead(lead_id: str) -> dict[str, Any]:
     print(f"[tool] enriching lead {lead_id}")
     return {"lead_id": lead_id, "company": "Acme", "email": "buyer@acme.test"}
 

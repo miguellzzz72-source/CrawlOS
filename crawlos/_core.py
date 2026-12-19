@@ -1012,11 +1012,8 @@ def _get_wf_invoke_func(
 
             with _budget_scope_guard():
                 if inspect.iscoroutinefunction(func):
-                    output = cast(
-                        R,
-                        crawlos._background_event_loop.submit_coroutine(
-                            cast(Coroutine[Any, Any, R], func())
-                        ),
+                    output = crawlos._background_event_loop.submit_coroutine(
+                        cast(Coroutine[Any, Any, R], func())
                     )
                 else:
                     output = func()
@@ -2278,7 +2275,7 @@ def workflow_wrapper(
                 # Guard the parent's budget scope when this workflow is awaited
                 # directly from inside another async workflow (same task/context).
                 with _budget_scope_guard():
-                    return await func(*args, **kwargs)
+                    return cast(R, await func(*args, **kwargs))
 
             body_func: Callable[[], Any] = run_async_body
         else:

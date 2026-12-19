@@ -38,7 +38,10 @@ def format_version(git_version: SCMVersion) -> str:
 
 
 def guess_next_version(version_number: str) -> str:
-    major, minor, patch = map(int, version_number.split("."))
+    # pdm-backend falls back to a two-part "0.0" when the repository has no tags.
+    parts = [int(part) for part in version_number.split(".")]
+    parts.extend([0] * (3 - len(parts)))
+    major, minor, _patch = parts[:3]
     # The nearest tag may be a patch; previews of the next minor still start at .0.
     minor += 1
     return f"{major}.{minor}.0"
