@@ -31,14 +31,15 @@ _BUDGET_TOPIC = "__crawlos_budget__"
 _DEFAULT_PAUSE_TIMEOUT_SECONDS = 7 * 24 * 60 * 60
 _CLOCK_KEY = "clock_ms"
 
-# The budget active in this execution context: (workflow_id, limits). Set by
-# set_budget()/apply_workflow_budget() in the workflow body, so record_usage() can
-# skip a database round-trip when no budget was configured for this run. Tagging
-# the workflow id keeps a parent's or a previous run's budget from leaking into
-# another workflow that runs on the same thread/task without a budget of its own.
-_budget_scope: contextvars.ContextVar[Optional[tuple[str, dict[str, Any]]]] = (
-    contextvars.ContextVar("crawlos_budget_scope", default=None)
-)
+# The budget active in this execution context: (budget_id, workflow_id, limits).
+# Set by set_budget()/apply_workflow_budget()/_apply_inherited_budget() in the
+# workflow body, so record_usage() can skip a database round-trip when no budget
+# was configured for this run. budget_id is the shared budget's object ID (the
+# root workflow's ID); workflow_id tags the scope so a parent's or previous run's
+# budget does not leak into another workflow that runs on the same thread/task.
+_budget_scope: contextvars.ContextVar[
+    Optional[tuple[str, str, dict[str, Any]]]
+] = contextvars.ContextVar("crawlos_budget_scope", default=None)
 
 _BUDGET_FIELDS = (
     "max_tokens",
@@ -88,12 +89,18 @@ def _ensure_sync_allowed(operation: str, async_alternative: str) -> None:
         )
 
 
-def _set_budget_scope(workflow_id: str, limits: dict[str, Any]) -> None:
-    _budget_scope.set((workflow_id, dict(limits)))
+def _set_budget_scope(budget_id: str, workflow_id: str, limits: dict[str, Any]) -> None:
+    _budget_scope.set((budget_id, workflow_id, dict(limits)))
+    from ._context import get_local_crawlos_context
+
+    ctx = get_local_crawlos_context()
+    if ctx is not None and ctx.workflow_id == workflow_id:
+        ctx.budget_id = budget_id
+        ctx.budget_limits = dict(limits)
 
 
-def _active_budget_limits() -> Optional[dict[str, Any]]:
-    """The budget configured for the workflow currently executing, if any."""
+def _active_budget_scope() -> Optional[tuple[str, dict[str, Any]]]:
+    """The (budget_id, limits) active for the workflow currently executing, if any."""
     scope = _budget_scope.get()
     if scope is None:
         return None
@@ -102,8 +109,27 @@ def _active_budget_limits() -> Optional[dict[str, Any]]:
     workflow_id = CRAWLOS.workflow_id
     if workflow_id is None:
         return None
-    scoped_id, limits = scope
-    return limits if scoped_id == workflow_id else None
+    budget_id, scoped_id, limits = scope
+    return (budget_id, limits) if scoped_id == workflow_id else None
+
+
+def _active_budget_limits() -> Optional[dict[str, Any]]:
+    """The budget configured for the workflow currently executing, if any."""
+    scope = _active_budget_scope()
+    return scope[1] if scope is not None else None
+
+
+def _current_budget_id(workflow_id: str) -> str:
+    """The budget object ID this workflow participates in (its root, or itself)."""
+    scope = _active_budget_scope()
+    if scope is not None:
+        return scope[0]
+    from ._context import get_local_crawlos_context
+
+    ctx = get_local_crawlos_context()
+    if ctx is not None and ctx.budget_id:
+        return ctx.budget_id
+    return workflow_id
 
 
 @contextlib.contextmanager
@@ -317,7 +343,7 @@ def set_budget(
     # workflow decorator or an earlier set_budget call).
     if state.get_many(["started_at_epoch_ms"]).get("started_at_epoch_ms") is None:
         state.set("started_at_epoch_ms", _now_ms())
-    _set_budget_scope(workflow_id, limits)
+    _set_budget_scope(workflow_id, workflow_id, limits)
 
 
 async def set_budget_async(
@@ -347,7 +373,7 @@ async def set_budget_async(
     stored = await state.get_many_async(["started_at_epoch_ms"])
     if stored.get("started_at_epoch_ms") is None:
         await state.set_async("started_at_epoch_ms", _now_ms())
-    _set_budget_scope(workflow_id, limits)
+    _set_budget_scope(workflow_id, workflow_id, limits)
 
 
 def apply_workflow_budget(budget: Dict[str, Any]) -> None:
@@ -358,7 +384,7 @@ def apply_workflow_budget(budget: Dict[str, Any]) -> None:
     state.set("limits", limits)
     state.set("limits_source", "decorator")
     state.set("started_at_epoch_ms", _now_ms())
-    _set_budget_scope(workflow_id, limits)
+    _set_budget_scope(workflow_id, workflow_id, limits)
 
 
 async def apply_workflow_budget_async(budget: Dict[str, Any]) -> None:
@@ -369,7 +395,7 @@ async def apply_workflow_budget_async(budget: Dict[str, Any]) -> None:
     await state.set_async("limits", limits)
     await state.set_async("limits_source", "decorator")
     await state.set_async("started_at_epoch_ms", _now_ms())
-    _set_budget_scope(workflow_id, limits)
+    _set_budget_scope(workflow_id, workflow_id, limits)
 
 
 def wrap_workflow_body_with_budget(
@@ -400,6 +426,90 @@ def wrap_workflow_body_with_budget(
             return func(*args, **kwargs)
 
     return run
+
+
+def wrap_workflow_body_with_inherited_budget(
+    func: Callable[..., Any], ctx: Any
+) -> Callable[..., Any]:
+    """Wrap a child workflow body so its parent's shared budget is active when it runs.
+
+    A workflow without a budget of its own inherits its parent's shared budget:
+    the body starts with the parent's budget scope active, so its tools and
+    record_usage() calls count against the same durable usage counter. A child
+    that declares its own budget (decorator or set_budget) switches to its own
+    budget scope when that runs.
+    """
+    if getattr(ctx, "budget_id", None) is None:
+        return func
+    if inspect.iscoroutinefunction(func):
+
+        @functools.wraps(func)
+        async def run_async(*args: Any, **kwargs: Any) -> Any:
+            await _apply_inherited_budget_async()
+            return await func(*args, **kwargs)
+
+        return run_async
+
+    @functools.wraps(func)
+    def run(*args: Any, **kwargs: Any) -> Any:
+        _apply_inherited_budget()
+        return func(*args, **kwargs)
+
+    return run
+
+
+def _inherited_budget_target() -> Optional[tuple[str, str]]:
+    from ._context import get_local_crawlos_context
+
+    ctx = get_local_crawlos_context()
+    if ctx is None or not ctx.is_workflow():
+        return None
+    budget_id = ctx.budget_id
+    if budget_id is None or budget_id == ctx.workflow_id:
+        return None
+    return budget_id, ctx.workflow_id
+
+
+def _read_shared_budget_limits(
+    budget_id: str, fallback: Optional[dict[str, Any]]
+) -> Optional[dict[str, Any]]:
+    from ._crawlos import _get_crawlos_instance
+
+    stored = _get_crawlos_instance()._sys_db.get_object_state(
+        _BUDGET_OBJECT_NAME, budget_id, ["limits"]
+    )
+    limits = stored.get("limits")
+    return limits if isinstance(limits, dict) else fallback
+
+
+def _apply_inherited_budget() -> None:
+    target = _inherited_budget_target()
+    if target is None:
+        return
+    from ._context import get_local_crawlos_context
+
+    budget_id, workflow_id = target
+    ctx = get_local_crawlos_context()
+    fallback = ctx.budget_limits if ctx is not None else None
+    limits = _read_shared_budget_limits(budget_id, fallback)
+    if limits is not None:
+        _set_budget_scope(budget_id, workflow_id, limits)
+
+
+async def _apply_inherited_budget_async() -> None:
+    target = _inherited_budget_target()
+    if target is None:
+        return
+    from ._context import get_local_crawlos_context
+
+    budget_id, workflow_id = target
+    ctx = get_local_crawlos_context()
+    fallback = ctx.budget_limits if ctx is not None else None
+    limits = await asyncio.to_thread(
+        _read_shared_budget_limits, budget_id, fallback
+    )
+    if limits is not None:
+        _set_budget_scope(budget_id, workflow_id, limits)
 
 
 def _first_exceeded(
@@ -497,17 +607,6 @@ def _usage_delta(tokens: Any, cost_usd: Any, tool_calls: Any) -> None:
             raise CRAWLOSException(f"Usage {name} must be non-negative, got {value!r}")
 
 
-def _added_usage(
-    previous: Optional[dict[str, Any]], tokens: int, cost_usd: float, tool_calls: int
-) -> dict[str, Any]:
-    previous = previous or {"tokens": 0, "cost_usd": 0.0, "tool_calls": 0}
-    return {
-        "tokens": previous.get("tokens", 0) + tokens,
-        "cost_usd": previous.get("cost_usd", 0.0) + cost_usd,
-        "tool_calls": previous.get("tool_calls", 0) + tool_calls,
-    }
-
-
 def _resume_limits(message: Any) -> Optional[dict[str, Any]]:
     """Validate a resume message's limits; return None when the message is not one."""
     if not isinstance(message, dict) or message.get("action") != "resume_budget":
@@ -527,28 +626,95 @@ def _budget_cancel_message(
     )
 
 
+def _budget_cancel_ids(workflow_id: str, budget_id: Optional[str]) -> list[str]:
+    if budget_id is None or budget_id == workflow_id:
+        return [workflow_id]
+    return [workflow_id, budget_id]
+
+
 def _cancel_workflow_for_budget(
-    workflow_id: str, exceeded: dict[str, Any], usage: dict[str, Any]
+    workflow_id: str,
+    exceeded: dict[str, Any],
+    usage: dict[str, Any],
+    *,
+    budget_id: Optional[str] = None,
 ) -> NoReturn:
     """Mark the run CANCELLED in the system database, then surface the cancellation."""
     from ._crawlos import _get_crawlos_instance
 
-    _get_crawlos_instance()._sys_db.cancel_workflows([workflow_id])
+    _get_crawlos_instance()._sys_db.cancel_workflows(
+        _budget_cancel_ids(workflow_id, budget_id)
+    )
     raise CRAWLOSWorkflowCancelledError(
         _budget_cancel_message(workflow_id, exceeded, usage)
     )
 
 
 async def _cancel_workflow_for_budget_async(
-    workflow_id: str, exceeded: dict[str, Any], usage: dict[str, Any]
+    workflow_id: str,
+    exceeded: dict[str, Any],
+    usage: dict[str, Any],
+    *,
+    budget_id: Optional[str] = None,
 ) -> NoReturn:
     from ._crawlos import _get_crawlos_instance
 
     await asyncio.to_thread(
-        _get_crawlos_instance()._sys_db.cancel_workflows, [workflow_id]
+        _get_crawlos_instance()._sys_db.cancel_workflows,
+        _budget_cancel_ids(workflow_id, budget_id),
     )
     raise CRAWLOSWorkflowCancelledError(
         _budget_cancel_message(workflow_id, exceeded, usage)
+    )
+
+
+def _record_budget_usage_in_thread(
+    ctx: Any,
+    budget_id: str,
+    delta: dict[str, Any],
+    now_ms: int,
+) -> dict[str, Any]:
+    from ._context import EnterCRAWLOSStepCtx
+    from ._crawlos import _get_crawlos_instance
+
+    sys_db = _get_crawlos_instance()._sys_db
+    if ctx is not None and ctx.is_workflow():
+        function_name = "CRAWLOS.budget.recordUsage"
+        with EnterCRAWLOSStepCtx({"name": function_name}, ctx) as step_ctx:
+            return sys_db.record_budget_usage_from_workflow(
+                step_ctx.workflow_id,
+                step_ctx.curr_step_function_id,
+                function_name,
+                _BUDGET_OBJECT_NAME,
+                budget_id,
+                delta,
+                now_ms=now_ms,
+            )
+    return sys_db.record_budget_usage(
+        _BUDGET_OBJECT_NAME, budget_id, delta, now_ms=now_ms
+    )
+
+
+def _record_budget_usage_sync(
+    budget_id: str, delta: dict[str, Any], now_ms: int
+) -> dict[str, Any]:
+    from ._context import snapshot_step_context
+
+    return _record_budget_usage_in_thread(
+        snapshot_step_context(), budget_id, delta, now_ms
+    )
+
+
+async def _record_budget_usage_async_step(
+    budget_id: str, delta: dict[str, Any], now_ms: int
+) -> dict[str, Any]:
+    from ._context import snapshot_step_context
+    from ._crawlos import CRAWLOS
+
+    ctx = snapshot_step_context()
+    await CRAWLOS._configure_asyncio_thread_pool()
+    return await asyncio.to_thread(
+        _record_budget_usage_in_thread, ctx, budget_id, delta, now_ms
     )
 
 
@@ -565,7 +731,8 @@ def record_usage(
     ``CRAWLOSBudgetExceededError``, ``"cancel"`` cancels the workflow, and
     ``"pause"`` waits durably for ``CRAWLOSClient.extend_budget`` (in an async
     workflow body call :func:`record_usage_async`; from inside a step the run
-    fails instead).
+    fails instead). Usage is charged to the run's shared budget, so child
+    workflows without a budget of their own count against their parent's.
     """
     _usage_delta(tokens, cost_usd, tool_calls)
     limits = _active_budget_limits()
@@ -574,21 +741,18 @@ def record_usage(
     _ensure_sync_allowed("record_usage", "record_usage_async")
 
     workflow_id = _current_workflow_id("record_usage")
-    state = DurableObjectState(_BUDGET_OBJECT_NAME, workflow_id)
-    checked_now_ms = (
-        _checkpointed_now_ms(state)
-        if limits.get("max_duration_seconds") is not None
-        else None
-    )
-    stored = state.get_many(["usage", "exceeded", "started_at_epoch_ms"])
-    usage = _added_usage(stored.get("usage"), tokens, cost_usd, tool_calls)
-    state.set("usage", usage)
+    budget_id = _current_budget_id(workflow_id)
+    delta = {"tokens": tokens, "cost_usd": cost_usd, "tool_calls": tool_calls}
+    snapshot = _record_budget_usage_sync(budget_id, delta, _now_ms())
+    usage = snapshot["usage"]
+    effective_limits = snapshot.get("limits") or limits
+    started_at_epoch_ms = snapshot.get("started_at_epoch_ms")
 
     exceeded = _exceeded_record(
-        limits,
+        effective_limits,
         usage,
-        stored.get("started_at_epoch_ms"),
-        now_ms=checked_now_ms,
+        started_at_epoch_ms,
+        now_ms=snapshot.get("clock_ms"),
     )
     if exceeded is None:
         return usage
@@ -599,13 +763,17 @@ def record_usage(
     if policy == "pause" and not _in_workflow_body():
         exceeded = {**exceeded, "policy": "fail"}
         policy = "fail"
+    state = DurableObjectState(_BUDGET_OBJECT_NAME, budget_id)
     state.set("exceeded", exceeded)
 
     if policy == "pause":
         from ._crawlos import CRAWLOS
 
-        timeout = limits.get("pause_timeout_seconds") or _DEFAULT_PAUSE_TIMEOUT_SECONDS
-        pause_suspend = bool(limits.get("pause_suspend", False))
+        timeout = (
+            effective_limits.get("pause_timeout_seconds")
+            or _DEFAULT_PAUSE_TIMEOUT_SECONDS
+        )
+        pause_suspend = bool(effective_limits.get("pause_suspend", False))
         try:
             message = CRAWLOS.recv(
                 _BUDGET_TOPIC, timeout_seconds=timeout, suspend=pause_suspend
@@ -615,22 +783,24 @@ def record_usage(
             raise
         return _resolve_budget_pause_sync(
             workflow_id=workflow_id,
+            budget_id=budget_id,
             state=state,
-            limits=limits,
+            limits=effective_limits,
             exceeded=exceeded,
             usage=usage,
             message=message,
-            started_at_epoch_ms=stored.get("started_at_epoch_ms"),
+            started_at_epoch_ms=started_at_epoch_ms,
         )
 
     if policy == "cancel":
-        _cancel_workflow_for_budget(workflow_id, exceeded, usage)
-    raise _budget_error(workflow_id, exceeded, usage, limits, policy)
+        _cancel_workflow_for_budget(workflow_id, exceeded, usage, budget_id=budget_id)
+    raise _budget_error(workflow_id, exceeded, usage, effective_limits, policy)
 
 
 def _resolve_budget_pause_sync(
     *,
     workflow_id: str,
+    budget_id: str,
     state: DurableObjectState,
     limits: dict[str, Any],
     exceeded: dict[str, Any],
@@ -651,7 +821,7 @@ def _resolve_budget_pause_sync(
 
     state.set("limits", new_limits)
     state.set("limits_source", "resume")
-    _set_budget_scope(workflow_id, new_limits)
+    _set_budget_scope(budget_id, workflow_id, new_limits)
     resolved = {
         **exceeded,
         "resolved_at_epoch_ms": _now_ms(),
@@ -698,21 +868,18 @@ async def record_usage_async(
         return {"tokens": 0, "cost_usd": 0.0, "tool_calls": 0}
 
     workflow_id = _current_workflow_id("record_usage")
-    state = DurableObjectState(_BUDGET_OBJECT_NAME, workflow_id)
-    checked_now_ms = (
-        await _checkpointed_now_ms_async(state)
-        if limits.get("max_duration_seconds") is not None
-        else None
-    )
-    stored = await state.get_many_async(["usage", "exceeded", "started_at_epoch_ms"])
-    usage = _added_usage(stored.get("usage"), tokens, cost_usd, tool_calls)
-    await state.set_async("usage", usage)
+    budget_id = _current_budget_id(workflow_id)
+    delta = {"tokens": tokens, "cost_usd": cost_usd, "tool_calls": tool_calls}
+    snapshot = await _record_budget_usage_async_step(budget_id, delta, _now_ms())
+    usage = snapshot["usage"]
+    effective_limits = snapshot.get("limits") or limits
+    started_at_epoch_ms = snapshot.get("started_at_epoch_ms")
 
     exceeded = _exceeded_record(
-        limits,
+        effective_limits,
         usage,
-        stored.get("started_at_epoch_ms"),
-        now_ms=checked_now_ms,
+        started_at_epoch_ms,
+        now_ms=snapshot.get("clock_ms"),
     )
     if exceeded is None:
         return usage
@@ -723,13 +890,17 @@ async def record_usage_async(
     if policy == "pause" and not _in_workflow_body():
         exceeded = {**exceeded, "policy": "fail"}
         policy = "fail"
+    state = DurableObjectState(_BUDGET_OBJECT_NAME, budget_id)
     await state.set_async("exceeded", exceeded)
 
     if policy == "pause":
         from ._crawlos import CRAWLOS
 
-        timeout = limits.get("pause_timeout_seconds") or _DEFAULT_PAUSE_TIMEOUT_SECONDS
-        pause_suspend = bool(limits.get("pause_suspend", False))
+        timeout = (
+            effective_limits.get("pause_timeout_seconds")
+            or _DEFAULT_PAUSE_TIMEOUT_SECONDS
+        )
+        pause_suspend = bool(effective_limits.get("pause_suspend", False))
         try:
             message = await CRAWLOS.recv_async(
                 _BUDGET_TOPIC, timeout_seconds=timeout, suspend=pause_suspend
@@ -741,22 +912,26 @@ async def record_usage_async(
             raise
         return await _resolve_budget_pause_async(
             workflow_id=workflow_id,
+            budget_id=budget_id,
             state=state,
-            limits=limits,
+            limits=effective_limits,
             exceeded=exceeded,
             usage=usage,
             message=message,
-            started_at_epoch_ms=stored.get("started_at_epoch_ms"),
+            started_at_epoch_ms=started_at_epoch_ms,
         )
 
     if policy == "cancel":
-        await _cancel_workflow_for_budget_async(workflow_id, exceeded, usage)
-    raise _budget_error(workflow_id, exceeded, usage, limits, policy)
+        await _cancel_workflow_for_budget_async(
+            workflow_id, exceeded, usage, budget_id=budget_id
+        )
+    raise _budget_error(workflow_id, exceeded, usage, effective_limits, policy)
 
 
 async def _resolve_budget_pause_async(
     *,
     workflow_id: str,
+    budget_id: str,
     state: DurableObjectState,
     limits: dict[str, Any],
     exceeded: dict[str, Any],
@@ -777,7 +952,7 @@ async def _resolve_budget_pause_async(
 
     await state.set_async("limits", new_limits)
     await state.set_async("limits_source", "resume")
-    _set_budget_scope(workflow_id, new_limits)
+    _set_budget_scope(budget_id, workflow_id, new_limits)
     resolved = {
         **exceeded,
         "resolved_at_epoch_ms": _now_ms(),
@@ -906,7 +1081,9 @@ def get_budget() -> dict[str, Any]:
     """Return the current run's limits, usage and any recorded exceedance."""
     workflow_id = _current_workflow_id("get_budget")
     _ensure_sync_allowed("get_budget", "get_budget_async")
-    state = DurableObjectState(_BUDGET_OBJECT_NAME, workflow_id)
+    state = DurableObjectState(
+        _BUDGET_OBJECT_NAME, _current_budget_id(workflow_id)
+    )
     stored = state.get_many(
         ["limits", "usage", "exceeded", "started_at_epoch_ms", "limits_source"]
     )
@@ -922,7 +1099,9 @@ def get_budget() -> dict[str, Any]:
 async def get_budget_async() -> dict[str, Any]:
     """Async version of :func:`get_budget`, for async workflow bodies."""
     workflow_id = _current_workflow_id("get_budget")
-    state = DurableObjectState(_BUDGET_OBJECT_NAME, workflow_id)
+    state = DurableObjectState(
+        _BUDGET_OBJECT_NAME, _current_budget_id(workflow_id)
+    )
     stored = await state.get_many_async(
         ["limits", "usage", "exceeded", "started_at_epoch_ms", "limits_source"]
     )

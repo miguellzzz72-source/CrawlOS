@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session
 
 # Re-exported: EnqueueOptions is public as crawlos.EnqueueOptions but is shared with _core.
 from crawlos._context import (
+    BUDGET_ATTRIBUTE,
     CRAWLOSContext,
     child_workflow_id,
     get_local_crawlos_context,
@@ -1329,6 +1330,17 @@ class CRAWLOSClient:
             return None
         return status.get("application_name")
 
+    def _workflow_budget_id(self, workflow_id: str) -> str:
+        """The budget object a workflow charges: its shared root, or itself."""
+        status = self._sys_db.get_workflow_status(workflow_id)
+        if status is not None:
+            attrs = status.get("attributes")
+            if isinstance(attrs, dict):
+                budget_id = attrs.get(BUDGET_ATTRIBUTE)
+                if isinstance(budget_id, str) and budget_id:
+                    return budget_id
+        return workflow_id
+
     def get_budget(self, workflow_id: str) -> Dict[str, Any]:
         """Return the durable budget state recorded for a workflow run."""
         app_name = self._workflow_object_state_app_name(workflow_id)
@@ -1340,9 +1352,19 @@ class CRAWLOSClient:
                 "started_at_epoch_ms": None,
                 "source": None,
             }
+        # A workflow with its own budget has state under its own ID (even if it
+        # inherited a parent's at start); otherwise it shares the root's state.
+        own = self._sys_db.get_object_state(
+            "CRAWLOS.budget", workflow_id, ["limits"], application_name=app_name
+        )
+        budget_id = (
+            workflow_id
+            if own.get("limits") is not None
+            else self._workflow_budget_id(workflow_id)
+        )
         stored = self._sys_db.get_object_state(
             "CRAWLOS.budget",
-            workflow_id,
+            budget_id,
             [
                 "limits",
                 "usage",

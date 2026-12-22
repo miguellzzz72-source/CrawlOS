@@ -5808,6 +5808,142 @@ class SystemDatabase(ABC):
                 self._check_owner_txn(c, owner_workflow_id, owner_xid)
 
     @db_retry()
+    def record_budget_usage(
+        self,
+        object_name: str,
+        object_id: str,
+        delta: Dict[str, Any],
+        *,
+        now_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Atomically add a usage delta to a shared budget and return its snapshot."""
+        with self.engine.begin() as c:
+            return self._record_budget_usage_txn(
+                c, object_name, object_id, delta, now_ms=now_ms
+            )
+
+    def record_budget_usage_from_workflow(
+        self,
+        workflow_uuid: str,
+        function_id: int,
+        function_name: str,
+        object_name: str,
+        object_id: str,
+        delta: Dict[str, Any],
+        *,
+        now_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Atomically add a usage delta and record it as a workflow step."""
+        return self.call_txn_as_step(
+            workflow_uuid,
+            function_id,
+            function_name,
+            lambda c: self._record_budget_usage_txn(
+                c, object_name, object_id, delta, now_ms=now_ms
+            ),
+        )
+
+    def _record_budget_usage_txn(
+        self,
+        c: sa.Connection,
+        object_name: str,
+        object_id: str,
+        delta: Dict[str, Any],
+        *,
+        now_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        t = self.tables.durable_object_state
+        where = self._object_state_where(object_name, object_id)
+        owner = self._object_state_owner()
+        now = int(time.time() * 1000)
+        zero_usage = {"tokens": 0, "cost_usd": 0.0, "tool_calls": 0}
+        zero_value, zero_serialization = serialize_value(
+            zero_usage, WorkflowSerializationFormat.DEFAULT, self.serializer
+        )
+        # Ensure the usage row exists, so SELECT ... FOR UPDATE locks a real row
+        # on Postgres.
+        c.execute(
+            self.dialect.insert(t)
+            .values(
+                application_name=owner,
+                object_name=object_name,
+                object_id=object_id,
+                key="usage",
+                value=zero_value,
+                serialization=zero_serialization,
+                updated_at=now,
+            )
+            .on_conflict_do_nothing(
+                index_elements=[
+                    "application_name",
+                    "object_name",
+                    "object_id",
+                    "key",
+                ]
+            )
+        )
+        row = c.execute(
+            sa.select(t.c.value, t.c.serialization)
+            .where(*where, t.c.key == "usage")
+            .with_for_update()
+        ).fetchone()
+        current: Any = (
+            deserialize_value(row[0], row[1], self.serializer)
+            if row is not None
+            else None
+        )
+        if not isinstance(current, dict):
+            current = {}
+        usage = {
+            "tokens": int(current.get("tokens", 0)) + int(delta.get("tokens", 0)),
+            "cost_usd": float(current.get("cost_usd", 0.0))
+            + float(delta.get("cost_usd", 0.0)),
+            "tool_calls": int(current.get("tool_calls", 0))
+            + int(delta.get("tool_calls", 0)),
+        }
+        value, serialization = serialize_value(
+            usage, WorkflowSerializationFormat.DEFAULT, self.serializer
+        )
+        c.execute(
+            sa.update(t)
+            .where(*where, t.c.key == "usage")
+            .values(value=value, serialization=serialization, updated_at=now)
+        )
+        if now_ms is not None:
+            clock_value, clock_serialization = serialize_value(
+                int(now_ms), WorkflowSerializationFormat.DEFAULT, self.serializer
+            )
+            clock_insert = self.dialect.insert(t).values(
+                application_name=owner,
+                object_name=object_name,
+                object_id=object_id,
+                key="clock_ms",
+                value=clock_value,
+                serialization=clock_serialization,
+                updated_at=now,
+            )
+            c.execute(
+                clock_insert.on_conflict_do_update(
+                    index_elements=[
+                        "application_name",
+                        "object_name",
+                        "object_id",
+                        "key",
+                    ],
+                    set_={
+                        "value": clock_insert.excluded.value,
+                        "serialization": clock_insert.excluded.serialization,
+                        "updated_at": clock_insert.excluded.updated_at,
+                    },
+                )
+            )
+        keys = ["limits", "exceeded", "started_at_epoch_ms"]
+        if now_ms is not None:
+            keys.append("clock_ms")
+        values, _ = self._read_object_state_txn(c, object_name, object_id, keys)
+        return {"usage": usage, **values}
+
+    @db_retry()
     def get_all_events(self, workflow_id: str) -> Dict[str, Any]:
         """
         Get all events currently present for a workflow ID.

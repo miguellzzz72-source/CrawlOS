@@ -42,6 +42,7 @@ from crawlos._outcome import DeferredResult, Immediate, NoResult, Outcome, Pendi
 from crawlos._utils import GlobalParams
 
 from ._context import (
+    BUDGET_ATTRIBUTE,
     OTEL_CARRIER_ATTRIBUTE,
     CRAWLOSAssumeRole,
     CRAWLOSContext,
@@ -567,18 +568,22 @@ def normalize_step_options(opts: Optional[StepOptions]) -> StepOptions:
 
 
 def _attributes_with_otel_carrier(ctx: CRAWLOSContext) -> Optional[dict[str, Any]]:
-    """Fold a PropagateOtelContext carrier into the workflow's persisted attributes.
+    """Fold a PropagateOtelContext carrier and shared budget ID into attributes.
 
-    Held outside the workflow_attributes option so PropagateOtelContext and
-    SetWorkflowAttributes nest in either order without clobbering each other.
+    Held outside the workflow_attributes option so PropagateOtelContext,
+    SetWorkflowAttributes and budget inheritance nest in either order without
+    clobbering each other.
     """
     options = ctx.start_options
-    if options.otel_carrier is None:
+    if options.otel_carrier is None and ctx.budget_id is None:
         return options.workflow_attributes
     attributes = (
         dict(options.workflow_attributes) if options.workflow_attributes else {}
     )
-    attributes[OTEL_CARRIER_ATTRIBUTE] = options.otel_carrier
+    if options.otel_carrier is not None:
+        attributes[OTEL_CARRIER_ATTRIBUTE] = options.otel_carrier
+    if ctx.budget_id is not None:
+        attributes[BUDGET_ATTRIBUTE] = ctx.budget_id
     return attributes
 
 
@@ -1326,9 +1331,12 @@ def _execute_workflow_wthread(
                 status.get("queue_partition_key"),
             )
             try:
+                from ._agent import wrap_workflow_body_with_inherited_budget
+
+                body = wrap_workflow_body_with_inherited_budget(func, ctx)
                 return Immediate[R](
                     _dropping_datasource_checkpoints(
-                        crawlos, functools.partial(func, *args, **kwargs)
+                        crawlos, functools.partial(body, *args, **kwargs)
                     )
                 ).then(_get_wf_invoke_func(crawlos, status, entry.release))()
             except Exception as e:
@@ -1371,9 +1379,12 @@ async def _execute_workflow_async(
                 status.get("queue_partition_key"),
             )
             try:
+                from ._agent import wrap_workflow_body_with_inherited_budget
+
+                body = wrap_workflow_body_with_inherited_budget(func, ctx)
                 result = Pending[R](
                     _dropping_datasource_checkpoints(
-                        crawlos, functools.partial(func, *args, **kwargs)
+                        crawlos, functools.partial(body, *args, **kwargs)
                     )
                 ).then(_get_wf_invoke_func(crawlos, status, entry.release))
                 return await result()
@@ -1619,6 +1630,11 @@ def execute_dequeued_workflow(
             # ambient SetWorkflowID, so the run adopts the claimed row's ID.
             ctx = CRAWLOSContext.create_start_workflow_child(get_local_crawlos_context())
             ctx.owner_xid = owner_xid
+            attrs = status.get("attributes")
+            if isinstance(attrs, dict):
+                budget_id = attrs.get(BUDGET_ATTRIBUTE)
+                if isinstance(budget_id, str) and budget_id:
+                    ctx.budget_id = budget_id
             # The row is authoritative: a workflow enqueued under another serializer must replay under it.
             serialization_type = workflow_serialization_type(
                 fi, object_target.object_cls if object_target is not None else None
@@ -2269,17 +2285,22 @@ def workflow_wrapper(
         )
 
         if inspect.iscoroutinefunction(func):
-            from ._agent import _budget_scope_guard
+            from ._agent import _apply_inherited_budget_async, _budget_scope_guard
 
             async def run_async_body() -> R:
                 # Guard the parent's budget scope when this workflow is awaited
                 # directly from inside another async workflow (same task/context).
                 with _budget_scope_guard():
+                    await _apply_inherited_budget_async()
                     return cast(R, await func(*args, **kwargs))
 
             body_func: Callable[[], Any] = run_async_body
         else:
-            body_func = functools.partial(func, *args, **kwargs)
+            from ._agent import wrap_workflow_body_with_inherited_budget
+
+            body_func = wrap_workflow_body_with_inherited_budget(
+                functools.partial(func, *args, **kwargs), newwfctx
+            )
         wfOutcome = Outcome[R].make(
             _dropping_datasource_checkpoints(crawlos, body_func)
         )

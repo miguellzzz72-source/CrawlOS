@@ -57,6 +57,8 @@ WorkflowIDReusePolicy = Literal["return-existing", "reject"]
 
 # Reserved workflow attribute holding the trace carrier set by PropagateOtelContext.
 OTEL_CARRIER_ATTRIBUTE = "crawlos.otelContext"
+# Reserved workflow attribute holding the root budget ID a child workflow shares.
+BUDGET_ATTRIBUTE = "crawlos.budgetId"
 
 
 # Keys must be the same as in TypeScript SDK
@@ -232,11 +234,21 @@ class CRAWLOSContext:
         # Deadline of the running workflow, propagated to its children (before it starts: the caller's).
         self.workflow_deadline_epoch_ms: Optional[int] = None
 
+        # Root budget ID this workflow shares with its parent/children; None when it
+        # has no inherited budget (a workflow's own budget uses its own ID).
+        self.budget_id: Optional[str] = None
+        # Snapshot of the shared budget's limits, used until the state is read again.
+        self.budget_limits: Optional[Dict[str, Any]] = None
+
     def create_child(self, *, is_for_workflow: bool) -> CRAWLOSContext:
         rv = CRAWLOSContext()
         rv.logger = self.logger
         rv.parent_workflow_id = self.workflow_id
         rv.parent_workflow_fid = self.function_id
+        rv.budget_id = self.budget_id
+        rv.budget_limits = (
+            dict(self.budget_limits) if self.budget_limits is not None else None
+        )
         auth = get_authentication(self)
         rv.authenticated_user = auth.user
         rv.authenticated_roles = auth.roles[:] if auth.roles is not None else None
@@ -317,6 +329,13 @@ class CRAWLOSContext:
         new_wf_ctx.start_options = options
         if cur_ctx is not None:
             new_wf_ctx.workflow_deadline_epoch_ms = cur_ctx.workflow_deadline_epoch_ms
+        if cur_ctx is not None and cur_ctx.is_workflow():
+            from ._agent import _active_budget_scope
+
+            scope = _active_budget_scope()
+            if scope is not None:
+                new_wf_ctx.budget_id, limits = scope
+                new_wf_ctx.budget_limits = dict(limits)
 
         return new_wf_ctx
 
