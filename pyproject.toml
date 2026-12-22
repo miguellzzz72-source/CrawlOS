@@ -60,6 +60,10 @@ pg8000 = [
 openai-agents = [
     "openai-agents>=0.28",
 ]
+langgraph = [
+    "langchain-core>=1.0",
+    "langgraph>=1.0",
+]
 
 [build-system]
 requires = ["pdm-backend"]

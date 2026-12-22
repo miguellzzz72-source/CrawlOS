@@ -28,6 +28,18 @@ exposed to `agents.Agent` through `crawlos_tools()`; each model-requested tool
 call still runs through its durable `@CRAWLOS.tool` wrapper and counts against
 the run's budget.
 
+The LangGraph example runs a deterministic graph offline (no API key):
+
+```bash
+pip install langchain-core langgraph
+python examples/langgraph_agent.py
+```
+
+`langgraph_agent.py` exposes the same durable tools to LangGraph as LangChain
+`StructuredTool`s through `crawlos.integrations.langgraph.crawlos_tools()`;
+its docstring also shows how to bind them to a chat model with
+`create_react_agent(model, crawlos_tools())`.
+
 `exactly_once_demo.py` runs itself twice in child processes: the first run
 charges a fake payment provider and then dies before the tool call is
 checkpointed; the second recovers the workflow, the tool body runs again with
