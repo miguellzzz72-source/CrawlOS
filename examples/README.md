@@ -2,8 +2,8 @@
 
 These examples show CrawlOS as the execution layer under an AI agent: every
 tool call is checkpointed, every run has a durable budget, and human approval
-is a first-class workflow step. They use SQLite and a fake "LLM" so they run
-with no API keys.
+is a first-class workflow step. Most use SQLite and a fake "LLM" so they run
+with no API keys; the OpenAI Agents SDK example uses a real model.
 
 ## Run
 
@@ -14,6 +14,19 @@ python examples/form_automation_agent.py
 python examples/llm_agent_loop.py
 python examples/exactly_once_demo.py
 ```
+
+The OpenAI Agents SDK example needs an API key and the optional package:
+
+```bash
+pip install openai-agents
+export OPENAI_API_KEY=sk-...
+python examples/openai_agents_agent.py
+```
+
+`openai_agents_agent.py` builds an async CrawlOS workflow whose tools are
+exposed to `agents.Agent` through `crawlos_tools()`; each model-requested tool
+call still runs through its durable `@CRAWLOS.tool` wrapper and counts against
+the run's budget.
 
 `exactly_once_demo.py` runs itself twice in child processes: the first run
 charges a fake payment provider and then dies before the tool call is

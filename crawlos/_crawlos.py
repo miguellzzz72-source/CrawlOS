@@ -51,6 +51,7 @@ from crawlos._serialization import (
 from crawlos._sys_db import SystemDatabase, WorkflowStatus
 from crawlos._utils import INTERNAL_QUEUE_NAME, GlobalParams, check_async, generate_uuid
 from crawlos._workflow_commands import (
+    ForkInput,
     drop_rewound_datasource_checkpoints,
     fork_workflow,
     rewind_workflows,
@@ -2002,6 +2003,7 @@ class CRAWLOS:
         max_duration_seconds: Optional[float] = None,
         on_exceed: Optional[str] = None,
         pause_timeout_seconds: Optional[float] = None,
+        pause_suspend: Optional[bool] = None,
     ) -> None:
         """Set a durable budget for the current workflow run (call from the workflow body)."""
         from ._agent import set_budget
@@ -2013,6 +2015,7 @@ class CRAWLOS:
             max_duration_seconds=max_duration_seconds,
             on_exceed=on_exceed,
             pause_timeout_seconds=pause_timeout_seconds,
+            pause_suspend=pause_suspend,
         )
 
     @classmethod
@@ -2025,6 +2028,7 @@ class CRAWLOS:
         max_duration_seconds: Optional[float] = None,
         on_exceed: Optional[str] = None,
         pause_timeout_seconds: Optional[float] = None,
+        pause_suspend: Optional[bool] = None,
     ) -> None:
         """Async version of :meth:`set_budget`, for async workflow bodies."""
         from ._agent import set_budget_async
@@ -2036,6 +2040,7 @@ class CRAWLOS:
             max_duration_seconds=max_duration_seconds,
             on_exceed=on_exceed,
             pause_timeout_seconds=pause_timeout_seconds,
+            pause_suspend=pause_suspend,
         )
 
     @classmethod
@@ -2131,6 +2136,7 @@ class CRAWLOS:
         on_timeout: str = "deny",
         prompt: Optional[str] = None,
         details: Optional[Dict[str, Any]] = None,
+        suspend: bool = False,
     ) -> bool:
         """Pause the workflow until a human approves or rejects the request."""
         from ._agent import await_approval
@@ -2141,6 +2147,30 @@ class CRAWLOS:
             on_timeout=on_timeout,
             prompt=prompt,
             details=details,
+            suspend=suspend,
+        )
+
+    @classmethod
+    async def await_approval_async(
+        cls,
+        topic: str,
+        *,
+        timeout_seconds: float = 60.0,
+        on_timeout: str = "deny",
+        prompt: Optional[str] = None,
+        details: Optional[Dict[str, Any]] = None,
+        suspend: bool = False,
+    ) -> bool:
+        """Async version of :meth:`await_approval`, for async workflow bodies."""
+        from ._agent import await_approval_async
+
+        return await await_approval_async(
+            topic,
+            timeout_seconds=timeout_seconds,
+            on_timeout=on_timeout,
+            prompt=prompt,
+            details=details,
+            suspend=suspend,
         )
 
     @classmethod
@@ -3968,9 +3998,16 @@ class CRAWLOS:
         queue_partition_key: Optional[str] = None,
         replacement_children: Optional[dict[str, str]] = None,
         timeout_seconds: Optional[float] = None,
+        input: Optional[ForkInput] = None,
         shard_key: Optional[str] = None,
     ) -> WorkflowHandle[Any]:
-        """Restart a workflow with a new workflow ID from a specific step"""
+        """Restart a workflow with a new workflow ID from a specific step.
+
+        ``input`` replaces the workflow's input for the forked run: pass
+        ``{"args": [...], "kwargs": {...}}``, a list of positional args, or a
+        mapping of keyword args. Steps before ``start_step`` are copied from the
+        original; steps from ``start_step`` on run with the new input.
+        """
         with bind_shard_keys({workflow_id: shard_key}):
             check_async("fork_workflow")
             forked_workflow_id = take_fork_workflow_id()
@@ -3989,6 +4026,7 @@ class CRAWLOS:
                     replacement_children=replacement_children,
                     timeout_seconds=timeout_seconds,
                     forked_workflow_id=forked_workflow_id,
+                    input=input,
                     conn=c,
                 )
 
@@ -4010,9 +4048,13 @@ class CRAWLOS:
         queue_partition_key: Optional[str] = None,
         replacement_children: Optional[dict[str, str]] = None,
         timeout_seconds: Optional[float] = None,
+        input: Optional[ForkInput] = None,
         shard_key: Optional[str] = None,
     ) -> WorkflowHandleAsync[Any]:
-        """Restart a workflow with a new workflow ID from a specific step"""
+        """Restart a workflow with a new workflow ID from a specific step.
+
+        See :meth:`fork_workflow` for ``input``.
+        """
         with bind_shard_keys({workflow_id: shard_key}):
             step_ctx_res = snapshot_step_context(reserve_sleep_id=False)
             step_ctx_ret = snapshot_step_context(reserve_sleep_id=False)
@@ -4033,6 +4075,7 @@ class CRAWLOS:
                     replacement_children=replacement_children,
                     timeout_seconds=timeout_seconds,
                     forked_workflow_id=forked_workflow_id,
+                    input=input,
                     conn=c,
                 )
 

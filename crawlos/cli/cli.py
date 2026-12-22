@@ -690,6 +690,15 @@ def resume(
     client.resume_workflow(workflow_id=workflow_id)
 
 
+def _parse_fork_input(raw: Optional[str]) -> Any:
+    if raw is None:
+        return None
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise click.BadParameter(f"invalid JSON: {exc}", param_hint="--input")
+
+
 @workflow.command(
     help="fork a workflow from the beginning with a new id and from a step"
 )
@@ -700,6 +709,16 @@ def resume(
     "--application-version",
     "-v",
     help="Custom application version for the forked workflow",
+)
+@click.option(
+    "--input",
+    "-i",
+    "input_json",
+    help=(
+        "JSON input override for the forked run: "
+        '{"args": [...], "kwargs": {...}}, a JSON list for positional args, '
+        "or a JSON object for keyword args."
+    ),
 )
 @click.option(
     "--sys-db-url", "-s", "system_database_url", help="Your CRAWLOS system database URL"
@@ -714,6 +733,7 @@ def fork(
     step: int,
     forked_workflow_id: Optional[str],
     application_version: Optional[str],
+    input_json: Optional[str],
     system_database_url: Optional[str],
     schema: Optional[str],
 ) -> None:
@@ -722,6 +742,7 @@ def fork(
         system_database_url=system_database_url,
         crawlos_system_schema=schema,
     )
+    fork_input = _parse_fork_input(input_json)
 
     if forked_workflow_id is not None:
         with SetWorkflowID(forked_workflow_id):
@@ -729,12 +750,14 @@ def fork(
                 workflow_id=workflow_id,
                 start_step=step,
                 application_version=application_version,
+                input=fork_input,
             ).get_status()
     else:
         status = client.fork_workflow(
             workflow_id=workflow_id,
             start_step=step,
             application_version=application_version,
+            input=fork_input,
         ).get_status()
     print(json.dumps(status.__dict__, cls=DefaultEncoder))
 

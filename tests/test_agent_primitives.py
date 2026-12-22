@@ -104,6 +104,10 @@ def test_budget_validation() -> None:
         CRAWLOS.set_budget(max_tokens=0)
     with pytest.raises(CRAWLOSException):
         CRAWLOS.set_budget(max_tokens=True)
+    with pytest.raises(CRAWLOSException):
+        CRAWLOS.set_budget(pause_suspend="yes")  # type: ignore[arg-type]
+    with pytest.raises(CRAWLOSException):
+        CRAWLOS.workflow(budget={"max_tool_calls": 1, "pause_suspend": "yes"})
 
 
 def test_approval_approved(crawlos: CRAWLOS, client: CRAWLOSClient) -> None:
@@ -791,3 +795,111 @@ async def test_sync_budget_apis_and_sync_tool_in_async_body_fail_clearly(
         ("record_llm_usage_async", True, True),
         ("tool", True, True),
     ], results
+
+
+def test_approval_suspend_without_suspend_mode_fails_clearly(
+    crawlos: CRAWLOS, client: CRAWLOSClient
+) -> None:
+    @CRAWLOS.workflow()
+    def approve_me() -> str:
+        return (
+            "approved"
+            if CRAWLOS.await_approval("approval", timeout_seconds=1, suspend=True)
+            else "rejected"
+        )
+
+    handle = CRAWLOS.start_workflow(approve_me)
+    with pytest.raises(CRAWLOSException, match="requires suspend mode"):
+        handle.get_result()
+    approval = client.get_approval(handle.workflow_id, "approval")
+    assert approval is not None
+    assert approval["status"] == "error"
+    assert "requires suspend mode" in approval["error"]
+
+
+def test_budget_pause_suspend_without_suspend_mode_fails_clearly(
+    crawlos: CRAWLOS, client: CRAWLOSClient
+) -> None:
+    @CRAWLOS.tool()
+    def charge(amount: int) -> int:
+        return amount
+
+    @CRAWLOS.workflow()
+    def run() -> None:
+        CRAWLOS.set_budget(
+            max_tool_calls=1,
+            on_exceed="pause",
+            pause_timeout_seconds=5,
+            pause_suspend=True,
+        )
+        charge(1)
+        charge(2)
+
+    handle = CRAWLOS.start_workflow(run)
+    with pytest.raises(CRAWLOSException, match="requires suspend mode"):
+        handle.get_result()
+    exceeded = client.get_budget(handle.workflow_id)["exceeded"]
+    assert exceeded["policy"] == "fail"
+    assert "requires suspend mode" in exceeded["error"]
+
+
+@pytest.mark.asyncio
+async def test_async_approval_and_suspend_failure(
+    crawlos: CRAWLOS, client: CRAWLOSClient
+) -> None:
+    @CRAWLOS.workflow()
+    async def approve_me() -> str:
+        approved = await CRAWLOS.await_approval_async("approval", timeout_seconds=5)
+        return "approved" if approved else "rejected"
+
+    handle = await CRAWLOS.start_workflow_async(approve_me)
+    client.approve(handle.workflow_id, approver="joao", note="ok")
+    assert await handle.get_result() == "approved"
+
+    @CRAWLOS.workflow()
+    async def suspend_me() -> str:
+        approved = await CRAWLOS.await_approval_async(
+            "approval", timeout_seconds=1, suspend=True
+        )
+        return "approved" if approved else "rejected"
+
+    suspend_handle = await CRAWLOS.start_workflow_async(suspend_me)
+    with pytest.raises(CRAWLOSException, match="requires suspend mode"):
+        await suspend_handle.get_result()
+
+    @CRAWLOS.workflow()
+    async def misuse() -> bool:
+        try:
+            CRAWLOS.await_approval("approval")
+        except CRAWLOSException as exc:
+            return "await_approval_async" in str(exc)
+        return False
+
+    assert await (await CRAWLOS.start_workflow_async(misuse)).get_result() is True
+
+
+@pytest.mark.asyncio
+async def test_async_budget_pause_suspend_without_suspend_mode_fails(
+    crawlos: CRAWLOS, client: CRAWLOSClient
+) -> None:
+    @CRAWLOS.tool()
+    async def charge(amount: int) -> int:
+        return amount
+
+    @CRAWLOS.workflow()
+    async def run() -> None:
+        await CRAWLOS.set_budget_async(
+            max_tool_calls=1,
+            on_exceed="pause",
+            pause_timeout_seconds=5,
+            pause_suspend=True,
+        )
+        await charge(1)
+        await charge(2)
+
+    handle = await CRAWLOS.start_workflow_async(run)
+    with pytest.raises(CRAWLOSException, match="requires suspend mode"):
+        await handle.get_result()
+    exceeded = client.get_budget(handle.workflow_id)["exceeded"]
+    assert exceeded["policy"] == "fail"
+    assert "requires suspend mode" in exceeded["error"]

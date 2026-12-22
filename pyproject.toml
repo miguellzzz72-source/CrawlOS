@@ -57,6 +57,9 @@ aiosqlite = [
 pg8000 = [
     "pg8000>=1.31.5",
 ]
+openai-agents = [
+    "openai-agents>=0.28",
+]
 
 [build-system]
 requires = ["pdm-backend"]

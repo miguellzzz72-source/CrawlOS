@@ -8,6 +8,7 @@ from typing import (
     Callable,
     Coroutine,
     Dict,
+    Mapping,
     Optional,
     Sequence,
     Union,
@@ -20,6 +21,7 @@ from crawlos._datasource import AsyncSQLAlchemyDatasource, SQLAlchemyDatasource
 from crawlos._error import CRAWLOSException
 from crawlos._utils import GlobalParams, duration_to_ms, generate_uuid
 
+from ._serialization import WorkflowInputs
 from ._sys_db import (
     SystemDatabase,
     WorkflowStatus,
@@ -29,6 +31,10 @@ from ._sys_db import (
 
 if TYPE_CHECKING:
     from ._crawlos import CRAWLOS
+
+# Accepted shapes for a fork's replacement input: a WorkflowInputs envelope, a
+# positional args sequence, or a kwargs mapping.
+ForkInput = Union[WorkflowInputs, Sequence[Any], Mapping[str, Any]]
 
 
 def get_workflow(
@@ -56,6 +62,45 @@ def take_fork_workflow_id() -> Optional[str]:
     return assigned.workflow_id if assigned is not None else None
 
 
+def normalize_fork_input(value: Any) -> WorkflowInputs:
+    """Normalize a fork input override into ``{"args": tuple, "kwargs": dict}``.
+
+    Accepts a ``WorkflowInputs`` envelope (``{"args": [...], "kwargs": {...}}``),
+    a positional args list/tuple, or a plain mapping of keyword arguments.
+    """
+    if isinstance(value, Mapping):
+        if "args" in value or "kwargs" in value:
+            unknown = set(value) - {"args", "kwargs"}
+            if unknown:
+                raise CRAWLOSException(
+                    "Fork input with args/kwargs has unknown key(s): "
+                    + ", ".join(sorted(unknown))
+                )
+            args = value.get("args", ())
+            kwargs = value.get("kwargs", {})
+        else:
+            args = ()
+            kwargs = value
+        if isinstance(args, (str, bytes)) or not isinstance(args, (list, tuple)):
+            raise CRAWLOSException(
+                "Fork input 'args' must be a list or tuple, got "
+                f"{type(args).__name__}"
+            )
+        if not isinstance(kwargs, Mapping):
+            raise CRAWLOSException(
+                "Fork input 'kwargs' must be a mapping, got "
+                f"{type(kwargs).__name__}"
+            )
+        return {"args": tuple(args), "kwargs": dict(kwargs)}
+    if isinstance(value, (list, tuple)):
+        return {"args": tuple(value), "kwargs": {}}
+    raise CRAWLOSException(
+        "Fork input must be a mapping of keyword arguments, a list/tuple of "
+        "positional arguments, or {'args': [...], 'kwargs': {...}}; got "
+        f"{type(value).__name__}"
+    )
+
+
 def fork_workflow(
     sys_db: SystemDatabase,
     workflow_id: str,
@@ -67,6 +112,7 @@ def fork_workflow(
     replacement_children: Optional[dict[str, str]] = None,
     timeout_seconds: Optional[float] = None,
     forked_workflow_id: Optional[str] = None,
+    input: Optional[ForkInput] = None,
     conn: Optional[sa.Connection] = None,
 ) -> str:
     if timeout_seconds is not None and not timeout_seconds > 0:
@@ -76,6 +122,7 @@ def fork_workflow(
     workflow_timeout_ms = (
         duration_to_ms(timeout_seconds) if timeout_seconds is not None else None
     )
+    normalized_input = normalize_fork_input(input) if input is not None else None
 
     if forked_workflow_id is None:
         forked_workflow_id = generate_uuid()
@@ -88,6 +135,7 @@ def fork_workflow(
         queue_partition_key=queue_partition_key,
         replacement_children=replacement_children,
         workflow_timeout_ms=workflow_timeout_ms,
+        input_overrides=[normalized_input] if normalized_input is not None else None,
         conn=conn,
     )
     return forked_workflow_id

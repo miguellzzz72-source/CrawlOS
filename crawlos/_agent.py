@@ -46,7 +46,7 @@ _BUDGET_FIELDS = (
     "max_tool_calls",
     "max_duration_seconds",
 )
-_BUDGET_OPTIONS = ("on_exceed", "pause_timeout_seconds")
+_BUDGET_OPTIONS = ("on_exceed", "pause_timeout_seconds", "pause_suspend")
 _BUDGET_CONFIG_FIELDS = _BUDGET_FIELDS + _BUDGET_OPTIONS
 _BUDGET_POLICIES = ("fail", "pause", "cancel")
 
@@ -151,6 +151,7 @@ def _validate_budget(
     max_duration_seconds: Optional[float],
     on_exceed: Optional[str],
     pause_timeout_seconds: Optional[float],
+    pause_suspend: Optional[bool] = None,
 ) -> dict[str, Any]:
     raw: Dict[str, Any] = {
         "max_tokens": max_tokens,
@@ -201,8 +202,14 @@ def _validate_budget(
             f"got {pause_timeout!r}"
         )
 
+    if pause_suspend is not None and not isinstance(pause_suspend, bool):
+        raise CRAWLOSException(
+            f"pause_suspend must be a boolean, got {pause_suspend!r}"
+        )
+
     limits["on_exceed"] = policy
     limits["pause_timeout_seconds"] = pause_timeout
+    limits["pause_suspend"] = bool(pause_suspend)
     return limits
 
 
@@ -223,6 +230,7 @@ def validate_budget_config(budget: Any) -> Dict[str, Any]:
         max_duration_seconds=budget.get("max_duration_seconds"),
         on_exceed=budget.get("on_exceed"),
         pause_timeout_seconds=budget.get("pause_timeout_seconds"),
+        pause_suspend=budget.get("pause_suspend"),
     )
 
 
@@ -280,6 +288,7 @@ def set_budget(
     max_duration_seconds: Optional[float] = None,
     on_exceed: Optional[str] = None,
     pause_timeout_seconds: Optional[float] = None,
+    pause_suspend: Optional[bool] = None,
 ) -> None:
     """Set the durable budget for the current workflow run.
 
@@ -287,6 +296,8 @@ def set_budget(
     durable object state, so they survive crashes and replays; ``record_usage``
     (and every ``@CRAWLOS.tool`` call) enforces them. ``on_exceed`` selects what
     crossing a limit does: ``"fail"`` (default), ``"pause"`` or ``"cancel"``.
+    With ``on_exceed="pause"``, ``pause_suspend=True`` parks the workflow in the
+    database while waiting (requires suspend mode) instead of holding a thread.
     """
     limits = _validate_budget(
         max_tokens=max_tokens,
@@ -295,6 +306,7 @@ def set_budget(
         max_duration_seconds=max_duration_seconds,
         on_exceed=on_exceed,
         pause_timeout_seconds=pause_timeout_seconds,
+        pause_suspend=pause_suspend,
     )
     workflow_id = _current_workflow_id("set_budget")
     _ensure_sync_allowed("set_budget", "set_budget_async")
@@ -316,6 +328,7 @@ async def set_budget_async(
     max_duration_seconds: Optional[float] = None,
     on_exceed: Optional[str] = None,
     pause_timeout_seconds: Optional[float] = None,
+    pause_suspend: Optional[bool] = None,
 ) -> None:
     """Async version of :func:`set_budget`, for async workflow bodies."""
     limits = _validate_budget(
@@ -325,6 +338,7 @@ async def set_budget_async(
         max_duration_seconds=max_duration_seconds,
         on_exceed=on_exceed,
         pause_timeout_seconds=pause_timeout_seconds,
+        pause_suspend=pause_suspend,
     )
     workflow_id = _current_workflow_id("set_budget")
     state = DurableObjectState(_BUDGET_OBJECT_NAME, workflow_id)
@@ -591,7 +605,14 @@ def record_usage(
         from ._crawlos import CRAWLOS
 
         timeout = limits.get("pause_timeout_seconds") or _DEFAULT_PAUSE_TIMEOUT_SECONDS
-        message = CRAWLOS.recv(_BUDGET_TOPIC, timeout_seconds=timeout)
+        pause_suspend = bool(limits.get("pause_suspend", False))
+        try:
+            message = CRAWLOS.recv(
+                _BUDGET_TOPIC, timeout_seconds=timeout, suspend=pause_suspend
+            )
+        except CRAWLOSException as exc:
+            state.set("exceeded", {**exceeded, "policy": "fail", "error": str(exc)})
+            raise
         return _resolve_budget_pause_sync(
             workflow_id=workflow_id,
             state=state,
@@ -708,7 +729,16 @@ async def record_usage_async(
         from ._crawlos import CRAWLOS
 
         timeout = limits.get("pause_timeout_seconds") or _DEFAULT_PAUSE_TIMEOUT_SECONDS
-        message = await CRAWLOS.recv_async(_BUDGET_TOPIC, timeout_seconds=timeout)
+        pause_suspend = bool(limits.get("pause_suspend", False))
+        try:
+            message = await CRAWLOS.recv_async(
+                _BUDGET_TOPIC, timeout_seconds=timeout, suspend=pause_suspend
+            )
+        except CRAWLOSException as exc:
+            await state.set_async(
+                "exceeded", {**exceeded, "policy": "fail", "error": str(exc)}
+            )
+            raise
         return await _resolve_budget_pause_async(
             workflow_id=workflow_id,
             state=state,
@@ -943,6 +973,7 @@ def await_approval(
     on_timeout: str = "deny",
     prompt: Optional[str] = None,
     details: Optional[Dict[str, Any]] = None,
+    suspend: bool = False,
 ) -> bool:
     """Pause the workflow until a human approves or rejects it.
 
@@ -951,7 +982,63 @@ def await_approval(
     Messages sent with ``CRAWLOSClient.approve()`` / ``reject()`` (or any
     ``{"approved": bool}`` payload) resolve the wait. On timeout the default is
     to treat the request as denied; pass ``on_timeout="raise"`` to fail instead.
+    With ``suspend=True`` the wait parks the workflow in the database instead of
+    holding a thread (requires suspend mode); a ``send`` on the topic wakes it.
     """
+    from ._crawlos import CRAWLOS
+
+    if on_timeout not in ("deny", "raise"):
+        raise CRAWLOSException(
+            f"on_timeout must be 'deny' or 'raise', got {on_timeout!r}"
+        )
+    _ensure_sync_allowed("await_approval", "await_approval_async")
+    workflow_id = _current_workflow_id("await_approval")
+    state = DurableObjectState(_APPROVAL_OBJECT_NAME, workflow_id)
+    key = _approval_key(topic)
+    request: Dict[str, Any] = {
+        "topic": topic,
+        "status": "pending",
+        "prompt": prompt,
+        "details": details,
+    }
+    state.set(key, request)
+
+    try:
+        message = CRAWLOS.recv(topic, timeout_seconds=timeout_seconds, suspend=suspend)
+    except CRAWLOSException as exc:
+        state.set(key, {**request, "status": "error", "error": str(exc)})
+        raise
+    if message is None:
+        if on_timeout == "raise":
+            state.set(key, {**request, "status": "timeout"})
+            raise CRAWLOSApprovalTimeoutError(topic, timeout_seconds)
+        state.set(key, {**request, "status": "timeout", "approved": False})
+        return False
+
+    approved, approver, note = _parse_approval(message)
+    state.set(
+        key,
+        {
+            **request,
+            "status": "approved" if approved else "rejected",
+            "approved": approved,
+            "approver": approver,
+            "note": note,
+        },
+    )
+    return approved
+
+
+async def await_approval_async(
+    topic: str,
+    *,
+    timeout_seconds: float = 60.0,
+    on_timeout: str = "deny",
+    prompt: Optional[str] = None,
+    details: Optional[Dict[str, Any]] = None,
+    suspend: bool = False,
+) -> bool:
+    """Async version of :func:`await_approval`, for async workflow bodies."""
     from ._crawlos import CRAWLOS
 
     if on_timeout not in ("deny", "raise"):
@@ -967,18 +1054,26 @@ def await_approval(
         "prompt": prompt,
         "details": details,
     }
-    state.set(key, request)
+    await state.set_async(key, request)
 
-    message = CRAWLOS.recv(topic, timeout_seconds=timeout_seconds)
+    try:
+        message = await CRAWLOS.recv_async(
+            topic, timeout_seconds=timeout_seconds, suspend=suspend
+        )
+    except CRAWLOSException as exc:
+        await state.set_async(key, {**request, "status": "error", "error": str(exc)})
+        raise
     if message is None:
         if on_timeout == "raise":
-            state.set(key, {**request, "status": "timeout"})
+            await state.set_async(key, {**request, "status": "timeout"})
             raise CRAWLOSApprovalTimeoutError(topic, timeout_seconds)
-        state.set(key, {**request, "status": "timeout", "approved": False})
+        await state.set_async(
+            key, {**request, "status": "timeout", "approved": False}
+        )
         return False
 
     approved, approver, note = _parse_approval(message)
-    state.set(
+    await state.set_async(
         key,
         {
             **request,

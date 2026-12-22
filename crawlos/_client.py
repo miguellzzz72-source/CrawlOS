@@ -103,6 +103,7 @@ from crawlos._sys_db import (
 )
 from crawlos._workflow_archive import WorkflowArchive, import_archived_workflow
 from crawlos._workflow_commands import (
+    ForkInput,
     fork_workflow,
     get_workflow,
     take_fork_workflow_id,
@@ -2344,10 +2345,16 @@ class CRAWLOSClient:
         queue_partition_key: Optional[str] = None,
         replacement_children: Optional[dict[str, str]] = None,
         timeout_seconds: Optional[float] = None,
+        input: Optional[ForkInput] = None,
         shard_key: Optional[str] = None,
     ) -> "WorkflowHandle[Any]":
         ctx = _client_step_context("fork_workflow")
         check_async("CRAWLOSClient.fork_workflow", warn=True)
+        if input is not None and self._conductor is not None:
+            raise CRAWLOSException(
+                "fork_workflow(input=...) is not supported through Conductor; "
+                "use a client connected to the system database."
+            )
         # Taken before the step, so a replay consumes the SetWorkflowID block's ID as the first run did.
         assigned_id = take_fork_workflow_id()
         with bind_shard_keys({workflow_id: shard_key}):
@@ -2375,6 +2382,7 @@ class CRAWLOSClient:
                     replacement_children=replacement_children,
                     timeout_seconds=timeout_seconds,
                     forked_workflow_id=assigned_id,
+                    input=input,
                 )
 
             forked_workflow_id = _run_client_step(ctx, "CRAWLOSClient.forkWorkflow", fork)
@@ -2400,9 +2408,15 @@ class CRAWLOSClient:
         queue_partition_key: Optional[str] = None,
         replacement_children: Optional[dict[str, str]] = None,
         timeout_seconds: Optional[float] = None,
+        input: Optional[ForkInput] = None,
         shard_key: Optional[str] = None,
     ) -> "WorkflowHandleAsync[Any]":
         ctx = _client_step_context(None)
+        if input is not None and self._conductor is not None:
+            raise CRAWLOSException(
+                "fork_workflow_async(input=...) is not supported through Conductor; "
+                "use a client connected to the system database."
+            )
         # Taken before the step, so a replay consumes the SetWorkflowID block's ID as the first run did.
         assigned_id = take_fork_workflow_id()
         with bind_shard_keys({workflow_id: shard_key}):
@@ -2432,6 +2446,7 @@ class CRAWLOSClient:
                     replacement_children=replacement_children,
                     timeout_seconds=timeout_seconds,
                     forked_workflow_id=assigned_id,
+                    input=input,
                 )
 
             forked_workflow_id = await _run_client_step_async(

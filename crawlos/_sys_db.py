@@ -92,6 +92,7 @@ from ._serialization import (
     deserialize_exception,
     deserialize_value,
     safe_deserialize,
+    serialize_args,
     serialize_exception,
     serialize_value,
     serialize_value_as,
@@ -2854,6 +2855,7 @@ class SystemDatabase(ABC):
         queue_partition_key: Optional[str] = None,
         replacement_children: Optional[dict[str, str]] = None,
         workflow_timeout_ms: Optional[int] = None,
+        input_overrides: Optional[list[Optional[WorkflowInputs]]] = None,
         conn: Optional[sa.Connection] = None,
     ) -> list[str]:
         if not original_workflow_ids:
@@ -2864,6 +2866,12 @@ class SystemDatabase(ABC):
             raise ValueError(
                 "original_workflow_ids, forked_workflow_ids, and start_steps "
                 "must have the same length"
+            )
+        if input_overrides is not None and len(input_overrides) != len(
+            forked_workflow_ids
+        ):
+            raise ValueError(
+                "input_overrides must have the same length as forked_workflow_ids"
             )
 
         def _do(c: sa.Connection) -> None:
@@ -2907,6 +2915,34 @@ class SystemDatabase(ABC):
                 if original_workflow_id not in status_by_id:
                     raise CRAWLOSNonExistentWorkflowError("target", original_workflow_id)
             statuses = [status_by_id[wid] for wid in original_workflow_ids]
+            # Replacement inputs are serialized with the source's own format, so
+            # the forked row (which copies status[9]) deserializes them correctly.
+            serialized_inputs: list[Optional[str]] = []
+            for index, status in enumerate(statuses):
+                override = (
+                    input_overrides[index] if input_overrides is not None else None
+                )
+                if override is None:
+                    serialized_inputs.append(status[8])
+                    continue
+                stored_format = status[9]
+                if stored_format is None or stored_format == self.serializer.name():
+                    format_type = WorkflowSerializationFormat.DEFAULT
+                elif stored_format == CRAWLOSPortableJSON.name():
+                    format_type = WorkflowSerializationFormat.PORTABLE
+                elif stored_format == CRAWLOSDefaultSerializer.name():
+                    format_type = WorkflowSerializationFormat.NATIVE
+                else:
+                    raise CRAWLOSException(
+                        f"Serialization {stored_format} is not available"
+                    )
+                serialized, _ = serialize_args(
+                    override["args"],
+                    override["kwargs"],
+                    format_type,
+                    self.serializer,
+                )
+                serialized_inputs.append(serialized)
             # One owner per fork, shared by its status row and its copied steps.
             fork_owners = {
                 fork_id: (status[11] if status[11] is not None else self.app_name)
@@ -2954,9 +2990,11 @@ class SystemDatabase(ABC):
                     dict(
                         **self._wf_values(forked_workflow_id),
                         workflow_uuid=forked_workflow_id,
-                        inputs=status[8],
+                        inputs=input_value,
                     )
-                    for forked_workflow_id, status in zip(forked_workflow_ids, statuses)
+                    for forked_workflow_id, input_value in zip(
+                        forked_workflow_ids, serialized_inputs
+                    )
                 ],
             )
 
