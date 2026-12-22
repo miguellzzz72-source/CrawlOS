@@ -1114,8 +1114,21 @@ async def get_budget_async() -> dict[str, Any]:
     }
 
 
-def _approval_key(topic: str) -> str:
-    return f"approval:{topic}"
+def _approval_key(topic: str, attempt: int) -> str:
+    return f"approval:{topic}:{attempt}"
+
+
+def _next_approval_attempt(existing_keys: List[str], topic: str) -> int:
+    """The next 1-based attempt number for ``topic``, counting legacy keys too."""
+    legacy = f"approval:{topic}"
+    prefix = f"approval:{topic}:"
+    count = 0
+    for key in existing_keys:
+        if key == legacy:
+            count += 1
+        elif key.startswith(prefix) and key[len(prefix) :].isdigit():
+            count += 1
+    return count + 1
 
 
 def _parse_approval(message: Any) -> tuple[bool, Optional[str], Optional[str]]:
@@ -1173,9 +1186,11 @@ def await_approval(
     _ensure_sync_allowed("await_approval", "await_approval_async")
     workflow_id = _current_workflow_id("await_approval")
     state = DurableObjectState(_APPROVAL_OBJECT_NAME, workflow_id)
-    key = _approval_key(topic)
+    attempt = _next_approval_attempt(state.keys(), topic)
+    key = _approval_key(topic, attempt)
     request: Dict[str, Any] = {
         "topic": topic,
+        "attempt": attempt,
         "status": "pending",
         "prompt": prompt,
         "details": details,
@@ -1226,9 +1241,11 @@ async def await_approval_async(
         )
     workflow_id = _current_workflow_id("await_approval")
     state = DurableObjectState(_APPROVAL_OBJECT_NAME, workflow_id)
-    key = _approval_key(topic)
+    attempt = _next_approval_attempt(await state.keys_async(), topic)
+    key = _approval_key(topic, attempt)
     request: Dict[str, Any] = {
         "topic": topic,
+        "attempt": attempt,
         "status": "pending",
         "prompt": prompt,
         "details": details,

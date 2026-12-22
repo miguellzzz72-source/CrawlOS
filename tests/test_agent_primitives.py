@@ -903,3 +903,82 @@ async def test_async_budget_pause_suspend_without_suspend_mode_fails(
     exceeded = client.get_budget(handle.workflow_id)["exceeded"]
     assert exceeded["policy"] == "fail"
     assert "requires suspend mode" in exceeded["error"]
+
+
+def test_repeated_approvals_keep_each_attempt(
+    crawlos: CRAWLOS, client: CRAWLOSClient
+) -> None:
+    @CRAWLOS.workflow()
+    def two_approvals() -> str:
+        first = CRAWLOS.await_approval("approval", timeout_seconds=5)
+        second = CRAWLOS.await_approval("approval", timeout_seconds=5)
+        return f"{first}-{second}"
+
+    def wait_for(attempt: int, status: str) -> None:
+        def check() -> bool:
+            approval = client.get_approval(handle.workflow_id, "approval")
+            if (
+                approval is None
+                or approval.get("attempt") != attempt
+                or approval.get("status") != status
+            ):
+                raise AssertionError(f"not at {attempt}/{status}: {approval}")
+            return True
+
+        retry_until_success(check, interval=0.02, max_attempts=200)
+
+    handle = CRAWLOS.start_workflow(two_approvals)
+    wait_for(1, "pending")
+    client.approve(handle.workflow_id, approver="first", note="one")
+    wait_for(2, "pending")
+    client.approve(handle.workflow_id, approver="second", note="two")
+    assert handle.get_result() == "True-True"
+
+    approvals = client.list_approvals(handle.workflow_id)
+    assert [(a["attempt"], a["status"], a["approver"]) for a in approvals] == [
+        (1, "approved", "first"),
+        (2, "approved", "second"),
+    ]
+    latest = client.get_approval(handle.workflow_id, "approval")
+    assert latest is not None
+    assert latest["attempt"] == 2
+    assert latest["approver"] == "second"
+    assert latest["note"] == "two"
+
+
+@pytest.mark.asyncio
+async def test_async_repeated_approvals_keep_each_attempt(
+    crawlos: CRAWLOS, client: CRAWLOSClient
+) -> None:
+    @CRAWLOS.workflow()
+    async def two_approvals() -> str:
+        first = await CRAWLOS.await_approval_async("approval", timeout_seconds=5)
+        second = await CRAWLOS.await_approval_async("approval", timeout_seconds=5)
+        return f"{first}-{second}"
+
+    def wait_for(attempt: int) -> None:
+        def check() -> bool:
+            approval = client.get_approval(handle.workflow_id, "approval")
+            if (
+                approval is None
+                or approval.get("attempt") != attempt
+                or approval.get("status") != "pending"
+            ):
+                raise AssertionError(f"not at {attempt}: {approval}")
+            return True
+
+        retry_until_success(check, interval=0.02, max_attempts=200)
+
+    handle = await CRAWLOS.start_workflow_async(two_approvals)
+    await asyncio.to_thread(wait_for, 1)
+    client.approve(handle.workflow_id, approver="first")
+    await asyncio.to_thread(wait_for, 2)
+    client.approve(handle.workflow_id, approver="second")
+    assert await handle.get_result() == "True-True"
+
+    approvals = client.list_approvals(handle.workflow_id)
+    assert [a["attempt"] for a in approvals] == [1, 2]
+    assert [a["approver"] for a in approvals] == ["first", "second"]
+    latest = client.get_approval(handle.workflow_id, "approval")
+    assert latest is not None
+    assert latest["attempt"] == 2

@@ -1341,46 +1341,49 @@ class CRAWLOSClient:
                     return budget_id
         return workflow_id
 
-    def get_budget(self, workflow_id: str) -> Dict[str, Any]:
+    def get_budget(
+        self, workflow_id: str, *, shard_key: Optional[str] = None
+    ) -> Dict[str, Any]:
         """Return the durable budget state recorded for a workflow run."""
-        app_name = self._workflow_object_state_app_name(workflow_id)
-        if app_name is None:
+        with bind_shard_keys({workflow_id: shard_key}):
+            app_name = self._workflow_object_state_app_name(workflow_id)
+            if app_name is None:
+                return {
+                    "limits": None,
+                    "usage": None,
+                    "exceeded": None,
+                    "started_at_epoch_ms": None,
+                    "source": None,
+                }
+            # A workflow with its own budget has state under its own ID (even if it
+            # inherited a parent's at start); otherwise it shares the root's state.
+            own = self._sys_db.get_object_state(
+                "CRAWLOS.budget", workflow_id, ["limits"], application_name=app_name
+            )
+            budget_id = (
+                workflow_id
+                if own.get("limits") is not None
+                else self._workflow_budget_id(workflow_id)
+            )
+            stored = self._sys_db.get_object_state(
+                "CRAWLOS.budget",
+                budget_id,
+                [
+                    "limits",
+                    "usage",
+                    "exceeded",
+                    "started_at_epoch_ms",
+                    "limits_source",
+                ],
+                application_name=app_name,
+            )
             return {
-                "limits": None,
-                "usage": None,
-                "exceeded": None,
-                "started_at_epoch_ms": None,
-                "source": None,
+                "limits": stored.get("limits"),
+                "usage": stored.get("usage"),
+                "exceeded": stored.get("exceeded"),
+                "started_at_epoch_ms": stored.get("started_at_epoch_ms"),
+                "source": stored.get("limits_source"),
             }
-        # A workflow with its own budget has state under its own ID (even if it
-        # inherited a parent's at start); otherwise it shares the root's state.
-        own = self._sys_db.get_object_state(
-            "CRAWLOS.budget", workflow_id, ["limits"], application_name=app_name
-        )
-        budget_id = (
-            workflow_id
-            if own.get("limits") is not None
-            else self._workflow_budget_id(workflow_id)
-        )
-        stored = self._sys_db.get_object_state(
-            "CRAWLOS.budget",
-            budget_id,
-            [
-                "limits",
-                "usage",
-                "exceeded",
-                "started_at_epoch_ms",
-                "limits_source",
-            ],
-            application_name=app_name,
-        )
-        return {
-            "limits": stored.get("limits"),
-            "usage": stored.get("usage"),
-            "exceeded": stored.get("exceeded"),
-            "started_at_epoch_ms": stored.get("started_at_epoch_ms"),
-            "source": stored.get("limits_source"),
-        }
 
     def extend_budget(
         self,
@@ -1390,6 +1393,7 @@ class CRAWLOSClient:
         limits: Optional[Dict[str, Any]] = None,
         approver: Optional[str] = None,
         note: Optional[str] = None,
+        shard_key: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Give a budget-paused workflow more room by sending it new limits.
 
@@ -1400,51 +1404,82 @@ class CRAWLOSClient:
         """
         from ._agent import _BUDGET_TOPIC, merge_budget_limits
 
-        current = self.get_budget(workflow_id).get("limits")
-        merged = merge_budget_limits(current, limits=limits, add=add)
-        self.send(
-            workflow_id,
-            {
-                "action": "resume_budget",
-                "limits": merged,
-                "approver": approver,
-                "note": note,
-            },
-            topic=_BUDGET_TOPIC,
-        )
-        return merged
+        with bind_shard_keys({workflow_id: shard_key}):
+            current = self.get_budget(workflow_id, shard_key=shard_key).get("limits")
+            merged = merge_budget_limits(current, limits=limits, add=add)
+            self.send(
+                workflow_id,
+                {
+                    "action": "resume_budget",
+                    "limits": merged,
+                    "approver": approver,
+                    "note": note,
+                },
+                topic=_BUDGET_TOPIC,
+                shard_key=shard_key,
+            )
+            return merged
 
     def get_approval(
-        self, workflow_id: str, topic: str
+        self,
+        workflow_id: str,
+        topic: str,
+        *,
+        shard_key: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
-        """Return the approval state for ``topic`` on a workflow, if any."""
-        app_name = self._workflow_object_state_app_name(workflow_id)
-        if app_name is None:
-            return None
-        key = f"approval:{topic}"
-        stored = self._sys_db.get_object_state(
-            "CRAWLOS.approval", workflow_id, [key], application_name=app_name
-        )
-        return stored.get(key)
-
-    def list_approvals(self, workflow_id: str) -> List[Dict[str, Any]]:
-        """Return every approval request recorded for a workflow."""
-        app_name = self._workflow_object_state_app_name(workflow_id)
-        if app_name is None:
-            return []
-        keys = [
-            key
+        """Return the latest approval state for ``topic`` on a workflow, if any."""
+        with bind_shard_keys({workflow_id: shard_key}):
+            app_name = self._workflow_object_state_app_name(workflow_id)
+            if app_name is None:
+                return None
+            legacy = f"approval:{topic}"
+            prefix = f"approval:{topic}:"
+            matching: List[tuple[int, str]] = []
             for key in self._sys_db.get_object_state_keys(
                 "CRAWLOS.approval", workflow_id, application_name=app_name
+            ):
+                if key == legacy:
+                    matching.append((0, key))
+                elif key.startswith(prefix) and key[len(prefix) :].isdigit():
+                    matching.append((int(key[len(prefix) :]), key))
+            if not matching:
+                return None
+            latest_key = max(matching)[1]
+            stored = self._sys_db.get_object_state(
+                "CRAWLOS.approval",
+                workflow_id,
+                [latest_key],
+                application_name=app_name,
             )
-            if key.startswith("approval:")
-        ]
-        if not keys:
-            return []
-        stored = self._sys_db.get_object_state(
-            "CRAWLOS.approval", workflow_id, keys, application_name=app_name
-        )
-        return sorted(stored.values(), key=lambda a: str(a.get("topic", "")))
+            return stored.get(latest_key)
+
+    def list_approvals(
+        self, workflow_id: str, *, shard_key: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        """Return every approval request recorded for a workflow."""
+        with bind_shard_keys({workflow_id: shard_key}):
+            app_name = self._workflow_object_state_app_name(workflow_id)
+            if app_name is None:
+                return []
+            keys = [
+                key
+                for key in self._sys_db.get_object_state_keys(
+                    "CRAWLOS.approval", workflow_id, application_name=app_name
+                )
+                if key.startswith("approval:")
+            ]
+            if not keys:
+                return []
+            stored = self._sys_db.get_object_state(
+                "CRAWLOS.approval", workflow_id, keys, application_name=app_name
+            )
+            return sorted(
+                stored.values(),
+                key=lambda a: (
+                    str(a.get("topic", "")),
+                    int(a.get("attempt", 0) or 0),
+                ),
+            )
 
     def send_in_transaction(
         self,
