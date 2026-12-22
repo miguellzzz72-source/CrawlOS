@@ -1,10 +1,22 @@
 [project]
 name = "crawlos"
 dynamic = ["version"]
-description = "Ultra-lightweight durable execution in Python"
+description = "Durable execution for AI agents and Python workflows"
 authors = [
     {name = "CRAWLOS, Inc.", email = "contact@crawlos.dev"},
 ]
+keywords = [
+    "agents",
+    "ai",
+    "durable-execution",
+    "workflow",
+    "orchestration",
+]
+
+[project.urls]
+Homepage = "https://github.com/miguellzzz72-source/CrawlOS"
+Repository = "https://github.com/miguellzzz72-source/CrawlOS"
+Issues = "https://github.com/miguellzzz72-source/CrawlOS/issues"
 dependencies = [
     "pyyaml>=6.0.2",
     "python-dateutil>=2.9.0.post0",
@@ -63,6 +75,9 @@ openai-agents = [
 langgraph = [
     "langchain-core>=1.0",
     "langgraph>=1.0",
+]
+pydantic-ai = [
+    "pydantic-ai>=1.0",
 ]
 
 [build-system]

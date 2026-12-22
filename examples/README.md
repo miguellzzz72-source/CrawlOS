@@ -40,6 +40,19 @@ python examples/langgraph_agent.py
 its docstring also shows how to bind them to a chat model with
 `create_react_agent(model, crawlos_tools())`.
 
+The PydanticAI example also runs offline by default (using PydanticAI's
+TestModel):
+
+```bash
+pip install pydantic-ai
+python examples/pydantic_ai_agent.py
+```
+
+`pydantic_ai_agent.py` exposes the durable tools to PydanticAI through
+`crawlos.integrations.pydantic_ai.crawlos_tools()`. Set
+`PYDANTIC_AI_MODEL=openai:gpt-4o-mini` and `OPENAI_API_KEY` to run it with a
+real model (`pip install "pydantic-ai[openai]"`).
+
 `exactly_once_demo.py` runs itself twice in child processes: the first run
 charges a fake payment provider and then dies before the tool call is
 checkpointed; the second recovers the workflow, the tool body runs again with
