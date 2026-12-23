@@ -30,15 +30,70 @@ class _EvilAttrGetter:
         return (operator.attrgetter, ("__class__",))
 
 
+class _EvilOperatorCall:
+    def __reduce__(self) -> Any:
+        import operator
+
+        # Pickles as ``_operator.call``; must be blocked under either spelling.
+        return (operator.call, (list,))
+
+
+class _EvilIoOpen:
+    def __reduce__(self) -> Any:
+        import io
+
+        return (io.open, ("/tmp/crawlos-should-not-exist", "w"))
+
+
+class _EvilReconstructor:
+    def __reduce__(self) -> Any:
+        import copyreg
+
+        return (copyreg._reconstructor, (list, object, None))
+
+
 def _encode(obj: Any) -> str:
     return base64.b64encode(pickle.dumps(obj)).decode("utf-8")
 
 
-@pytest.mark.parametrize("payload", [_Evil(), _EvilOs(), _EvilAttrGetter()])
+@pytest.mark.parametrize(
+    "payload",
+    [_Evil(), _EvilOs(), _EvilAttrGetter(), _EvilOperatorCall(), _EvilReconstructor()],
+)
 def test_default_serializer_rejects_dangerous_pickles(payload: Any) -> None:
     serializer = DefaultSerializer()
     with pytest.raises(pickle.UnpicklingError):
         serializer.deserialize(_encode(payload))
+
+
+def test_default_serializer_rejects_io_open() -> None:
+    serializer = DefaultSerializer()
+    with pytest.raises(pickle.UnpicklingError):
+        serializer.deserialize(_encode(_EvilIoOpen()))
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        # Protocol-0 GLOBAL opcode under the Python 2 module alias. The
+        # compat mapping in find_class resolves __builtin__ to builtins, so
+        # it must go through the same allowlist as "builtins.eval".
+        b"c__builtin__\neval\n(S'1 + 1'\ntR.",
+        b"c__builtin__\nexec\n(S'x = 1'\ntR.",
+        b"cexceptions\neval\n(S'1 + 1'\ntR.",
+    ],
+)
+def test_default_serializer_rejects_builtin_alias_payloads(payload: bytes) -> None:
+    serializer = DefaultSerializer()
+    encoded = base64.b64encode(payload).decode("utf-8")
+    with pytest.raises(pickle.UnpicklingError):
+        serializer.deserialize(encoded)
+
+
+def test_default_serializer_accepts_safe_builtin_alias() -> None:
+    serializer = DefaultSerializer()
+    encoded = base64.b64encode(b"c__builtin__\nlist\n.").decode("utf-8")
+    assert serializer.deserialize(encoded) is list
 
 
 class Value:

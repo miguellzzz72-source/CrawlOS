@@ -101,6 +101,10 @@ class Serializer(ABC):
 # system database. A payload referencing one of these can execute arbitrary code
 # during deserialization. Application-defined classes and functions remain allowed
 # so ordinary Python values round-trip normally.
+#
+# This is a denylist: defense in depth for checkpoint data, not a sandbox.
+# Never feed it payloads from untrusted sources, and expect to keep extending
+# the list as new dangerous globals are found.
 _FORBIDDEN_MODULE_ROOTS = frozenset(
     {
         "os",
@@ -136,9 +140,23 @@ _FORBIDDEN_MODULE_ROOTS = frozenset(
         "tempfile",
         "glob",
         "platform",
-        "builtins",
+        "threading",
+        "asyncio",
+        "concurrent",
     }
 )
+# Python 2-era module names that pickle's compatibility mapping resolves to
+# their Python 3 homes. They must be normalized *before* the checks above:
+# "__builtin__" otherwise sails past the builtins allowlist below and
+# "__builtin__.eval" loads as builtins.eval (protocol-0 payloads use it).
+_MODULE_ALIASES = {
+    "__builtin__": "builtins",
+    "exceptions": "builtins",
+    "copy_reg": "copyreg",
+    # Builtin *functions* in the operator module pickle under their C module
+    # name ("_operator.call"), unlike the classes ("operator.attrgetter").
+    "_operator": "operator",
+}
 _SAFE_BUILTINS = frozenset(
     {
         "bool",
@@ -232,7 +250,20 @@ _FORBIDDEN_QUALNAMES = frozenset(
         "operator.attrgetter",
         "operator.itemgetter",
         "operator.methodcaller",
+        # operator.call(obj, *args) invokes any callable the payload can
+        # reference, which is exactly what the getter ban above tries to stop.
+        "operator.call",
         "functools.reduce",
+        # copyreg reconstruction helpers build instances without __init__ and
+        # are the classic way to smuggle a blocked class past protocol 0/1.
+        "copyreg._reconstructor",
+        "copyreg.__newobj__",
+        "copyreg.__newobj_ex__",
+        # Reading/writing files by global reference (``open`` the builtin is
+        # already outside the safe list above).
+        "io.open",
+        "io.open_code",
+        "codecs.open",
     }
 )
 
@@ -241,17 +272,17 @@ class _RestrictedUnpickler(pickle.Unpickler):
     """Unpickler that refuses globals capable of executing arbitrary code."""
 
     def find_class(self, module: str, name: str) -> Any:
+        module = _MODULE_ALIASES.get(module, module)
         root = module.split(".", 1)[0]
-        if root in _FORBIDDEN_MODULE_ROOTS:
-            if root == "builtins":
-                if name not in _SAFE_BUILTINS:
-                    raise pickle.UnpicklingError(
-                        f"Refusing to deserialize forbidden builtin: {name}"
-                    )
-            else:
+        if root == "builtins":
+            if name not in _SAFE_BUILTINS:
                 raise pickle.UnpicklingError(
-                    f"Refusing to deserialize global from module: {module}"
+                    f"Refusing to deserialize forbidden builtin: {name}"
                 )
+        elif root in _FORBIDDEN_MODULE_ROOTS:
+            raise pickle.UnpicklingError(
+                f"Refusing to deserialize global from module: {module}"
+            )
         if f"{module}.{name}" in _FORBIDDEN_QUALNAMES:
             raise pickle.UnpicklingError(
                 f"Refusing to deserialize forbidden global: {module}.{name}"
