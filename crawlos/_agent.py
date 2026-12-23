@@ -992,59 +992,15 @@ def _llm_usage_cost(
     input_cost_per_1m: Optional[float],
     output_cost_per_1m: Optional[float],
 ) -> tuple[int, float]:
-    """Extract token counts and cost from an OpenAI/Anthropic response (object or dict)."""
-    if provider not in ("auto", "openai", "anthropic"):
-        raise CRAWLOSException(
-            f"provider must be 'auto', 'openai' or 'anthropic', got {provider!r}"
-        )
-    usage_obj = (
-        response.get("usage")
-        if isinstance(response, dict)
-        else getattr(response, "usage", None)
+    """Extract token counts and cost from an LLM response, stream or chunk list."""
+    from ._llm import llm_usage_cost
+
+    return llm_usage_cost(
+        response,
+        provider=provider,
+        input_cost_per_1m=input_cost_per_1m,
+        output_cost_per_1m=output_cost_per_1m,
     )
-    if usage_obj is None:
-        raise CRAWLOSException("LLM response has no usage information")
-
-    def field(name: str) -> Any:
-        if isinstance(usage_obj, dict):
-            return usage_obj.get(name)
-        return getattr(usage_obj, name, None)
-
-    if provider == "auto":
-        provider = "anthropic" if field("input_tokens") is not None else "openai"
-    if provider == "anthropic":
-        input_tokens, output_tokens = field("input_tokens"), field("output_tokens")
-    else:
-        input_tokens, output_tokens = field("prompt_tokens"), field("completion_tokens")
-
-    if input_tokens is None and output_tokens is None:
-        raise CRAWLOSException(
-            f"Could not find {provider} token counts in the LLM response usage"
-        )
-    input_tokens = int(input_tokens or 0)
-    output_tokens = int(output_tokens or 0)
-    if input_tokens < 0 or output_tokens < 0:
-        raise CRAWLOSException("LLM usage token counts must be non-negative")
-
-    cost_usd = 0.0
-    for label, price, count in (
-        ("input_cost_per_1m", input_cost_per_1m, input_tokens),
-        ("output_cost_per_1m", output_cost_per_1m, output_tokens),
-    ):
-        if price is None:
-            continue
-        if (
-            isinstance(price, bool)
-            or not isinstance(price, (int, float))
-            or not math.isfinite(price)
-            or price < 0
-        ):
-            raise CRAWLOSException(
-                f"{label} must be a non-negative number, got {price!r}"
-            )
-        cost_usd += price * count / 1_000_000
-
-    return input_tokens + output_tokens, cost_usd
 
 
 def record_llm_usage(

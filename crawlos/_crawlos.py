@@ -1950,6 +1950,65 @@ class CRAWLOS:
         )
 
     @classmethod
+    def llm(
+        cls,
+        *,
+        name: Optional[str] = None,
+        provider: str = "auto",
+        input_cost_per_1m: Optional[float] = None,
+        output_cost_per_1m: Optional[float] = None,
+        record_usage: bool = True,
+        retries_allowed: bool = False,
+        interval_seconds: float = 1.0,
+        max_attempts: int = 3,
+        backoff_rate: float = 2.0,
+        max_interval_seconds: float = DEFAULT_MAX_RETRY_INTERVAL_SECONDS,
+        should_retry: Optional[
+            Callable[[BaseException], Union[bool, Awaitable[bool]]]
+        ] = None,
+        timeout_seconds: Optional[float] = None,
+        durable_retries: bool = False,
+    ) -> Callable[[Callable[P, R]], Callable[P, R]]:
+        """Decorate an LLM call as a durable step that records token usage.
+
+        The decorated function runs inside a step once per workflow run: its
+        response is checkpointed and replayed without calling the model again.
+        When the workflow has an active budget, token counts are extracted from
+        the response (``provider="auto"`` detects OpenAI, Anthropic, Google and
+        Bedrock usage fields, including streaming chunk lists) and charged to
+        the run. ``input_cost_per_1m`` / ``output_cost_per_1m`` also account
+        cost in USD. Responses without usage information are ignored when no
+        budget is active and raise ``CRAWLOSException`` when one is.
+
+        Sync functions, async functions and (async) generator functions that
+        stream chunks are supported. Streaming calls materialize the stream in
+        the step and return an iterator (sync) or async iterator (async) of the
+        recorded chunks, with the same replay and budget semantics.
+
+        In an async workflow body with an active budget, use an ``async def``
+        LLM function: a sync one raises so it cannot block the event loop while
+        charging usage.
+        """
+        from ._llm import make_llm_decorator
+
+        return make_llm_decorator(
+            cls,
+            name=name,
+            provider=provider,
+            input_cost_per_1m=input_cost_per_1m,
+            output_cost_per_1m=output_cost_per_1m,
+            record_usage=record_usage,
+            retries_allowed=retries_allowed,
+            interval_seconds=interval_seconds,
+            max_attempts=max_attempts,
+            backoff_rate=backoff_rate,
+            max_interval_seconds=max_interval_seconds,
+            should_retry=should_retry,
+            timeout_seconds=timeout_seconds,
+            durable_retries=durable_retries,
+        )
+
+    @classmethod
     def list_tools(cls) -> List[Dict[str, Any]]:
         """Return metadata for every registered tool."""
         from ._agent import list_tools
@@ -1981,6 +2040,82 @@ class CRAWLOS:
 
         return await call_tool_async(
             _get_or_create_crawlos_registry(), name, arguments
+        )
+
+    @classmethod
+    def call_llm(
+        cls,
+        fn: Callable[..., Any],
+        *args: Any,
+        provider: str = "auto",
+        input_cost_per_1m: Optional[float] = None,
+        output_cost_per_1m: Optional[float] = None,
+        record_usage: bool = True,
+        step_options: Optional[StepOptions] = None,
+        name: Optional[str] = None,
+        **kwargs: Any,
+    ) -> Any:
+        """Call an LLM function as one durable step, checkpointing its response.
+
+        This is the ad-hoc counterpart of ``@CRAWLOS.llm()``: ``fn(*args,
+        **kwargs)`` runs once per workflow run and its result is replayed from
+        the checkpoint on recovery. Sync functions and sync generators are
+        accepted; for async functions use :meth:`call_llm_async`. Token usage
+        is extracted from the response and charged to the active budget when
+        one is set (disable with ``record_usage=False``); missing usage
+        information raises only when a budget is active.
+
+        ``step_options`` takes regular step settings (retries, backoff, name,
+        ...). The step name defaults to ``fn.__qualname__``, or ``name`` when
+        given.
+        """
+        from ._llm import call_llm
+
+        return call_llm(
+            cls,
+            fn,
+            args,
+            kwargs,
+            provider=provider,
+            input_cost_per_1m=input_cost_per_1m,
+            output_cost_per_1m=output_cost_per_1m,
+            record_usage=record_usage,
+            step_options=step_options,
+            name=name,
+        )
+
+    @classmethod
+    async def call_llm_async(
+        cls,
+        fn: Callable[..., Any],
+        *args: Any,
+        provider: str = "auto",
+        input_cost_per_1m: Optional[float] = None,
+        output_cost_per_1m: Optional[float] = None,
+        record_usage: bool = True,
+        step_options: Optional[StepOptions] = None,
+        name: Optional[str] = None,
+        **kwargs: Any,
+    ) -> Any:
+        """Async version of :meth:`call_llm`, safe in async workflow bodies.
+
+        Accepts sync, async, sync-generator and async-generator functions.
+        Generator functions return an async iterator of the recorded chunks
+        after the usage has been charged.
+        """
+        from ._llm import call_llm_async
+
+        return await call_llm_async(
+            cls,
+            fn,
+            args,
+            kwargs,
+            provider=provider,
+            input_cost_per_1m=input_cost_per_1m,
+            output_cost_per_1m=output_cost_per_1m,
+            record_usage=record_usage,
+            step_options=step_options,
+            name=name,
         )
 
     @classmethod
