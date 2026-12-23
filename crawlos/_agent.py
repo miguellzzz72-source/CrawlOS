@@ -37,9 +37,9 @@ _CLOCK_KEY = "clock_ms"
 # was configured for this run. budget_id is the shared budget's object ID (the
 # root workflow's ID); workflow_id tags the scope so a parent's or previous run's
 # budget does not leak into another workflow that runs on the same thread/task.
-_budget_scope: contextvars.ContextVar[
-    Optional[tuple[str, str, dict[str, Any]]]
-] = contextvars.ContextVar("crawlos_budget_scope", default=None)
+_budget_scope: contextvars.ContextVar[Optional[tuple[str, str, dict[str, Any]]]] = (
+    contextvars.ContextVar("crawlos_budget_scope", default=None)
+)
 
 _BUDGET_FIELDS = (
     "max_tokens",
@@ -505,9 +505,7 @@ async def _apply_inherited_budget_async() -> None:
     budget_id, workflow_id = target
     ctx = get_local_crawlos_context()
     fallback = ctx.budget_limits if ctx is not None else None
-    limits = await asyncio.to_thread(
-        _read_shared_budget_limits, budget_id, fallback
-    )
+    limits = await asyncio.to_thread(_read_shared_budget_limits, budget_id, fallback)
     if limits is not None:
         _set_budget_scope(budget_id, workflow_id, limits)
 
@@ -755,7 +753,7 @@ def record_usage(
         now_ms=snapshot.get("clock_ms"),
     )
     if exceeded is None:
-        return usage
+        return dict(usage)
 
     policy = exceeded.get("policy", "fail")
     # Only the workflow body can wait durably; a pause request from inside a
@@ -882,7 +880,7 @@ async def record_usage_async(
         now_ms=snapshot.get("clock_ms"),
     )
     if exceeded is None:
-        return usage
+        return dict(usage)
 
     policy = exceeded.get("policy", "fail")
     # Only the workflow body can wait durably; a pause request from inside a
@@ -1037,9 +1035,7 @@ def get_budget() -> dict[str, Any]:
     """Return the current run's limits, usage and any recorded exceedance."""
     workflow_id = _current_workflow_id("get_budget")
     _ensure_sync_allowed("get_budget", "get_budget_async")
-    state = DurableObjectState(
-        _BUDGET_OBJECT_NAME, _current_budget_id(workflow_id)
-    )
+    state = DurableObjectState(_BUDGET_OBJECT_NAME, _current_budget_id(workflow_id))
     stored = state.get_many(
         ["limits", "usage", "exceeded", "started_at_epoch_ms", "limits_source"]
     )
@@ -1055,9 +1051,7 @@ def get_budget() -> dict[str, Any]:
 async def get_budget_async() -> dict[str, Any]:
     """Async version of :func:`get_budget`, for async workflow bodies."""
     workflow_id = _current_workflow_id("get_budget")
-    state = DurableObjectState(
-        _BUDGET_OBJECT_NAME, _current_budget_id(workflow_id)
-    )
+    state = DurableObjectState(_BUDGET_OBJECT_NAME, _current_budget_id(workflow_id))
     stored = await state.get_many_async(
         ["limits", "usage", "exceeded", "started_at_epoch_ms", "limits_source"]
     )
@@ -1219,9 +1213,7 @@ async def await_approval_async(
         if on_timeout == "raise":
             await state.set_async(key, {**request, "status": "timeout"})
             raise CRAWLOSApprovalTimeoutError(topic, timeout_seconds)
-        await state.set_async(
-            key, {**request, "status": "timeout", "approved": False}
-        )
+        await state.set_async(key, {**request, "status": "timeout", "approved": False})
         return False
 
     approved, approver, note = _parse_approval(message)

@@ -135,10 +135,15 @@ jobs:
         CRAWLOS_COCKROACHDB_URL: cockroachdb://root@localhost:26257/postgres
 
   # Runs the crawlos-enterprise suite against this core, pairing with the same-named enterprise branch when one exists.
+  # Skipped automatically when the private enterprise integration is not configured on this repository.
   enterprise:
     runs-on: ubuntu-latest
     # Fork PRs get no secrets, so the app token cannot be minted there.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # ENTERPRISE_APP_ID is only set on repositories that have the paired private
+    # crawlos-enterprise-py integration; the public repo does not, so skip cleanly.
+    if: >-
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      && vars.ENTERPRISE_APP_ID != ''
     strategy:
       fail-fast: false
       matrix:

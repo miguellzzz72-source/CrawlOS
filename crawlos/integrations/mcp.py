@@ -50,8 +50,7 @@ def _require_mcp() -> None:
 
 def _string_mapping(label: str, value: Any) -> Dict[str, str]:
     if not isinstance(value, Mapping) or not all(
-        isinstance(key, str) and isinstance(item, str)
-        for key, item in value.items()
+        isinstance(key, str) and isinstance(item, str) for key, item in value.items()
     ):
         raise CRAWLOSException(f"{label} must be a mapping of strings")
     return dict(value)
@@ -87,9 +86,11 @@ def _validate_server_config(server_config: Any) -> Dict[str, Any]:
             "transport": "stdio",
             "command": command,
             "args": list(args),
-            "env": _string_mapping("server_config['env']", env)
-            if env is not None
-            else None,
+            "env": (
+                _string_mapping("server_config['env']", env)
+                if env is not None
+                else None
+            ),
             "cwd": cwd,
         }
     url = config.get("url")
@@ -112,9 +113,11 @@ def _validate_server_config(server_config: Any) -> Dict[str, Any]:
     return {
         "transport": transport,
         "url": url,
-        "headers": _string_mapping("server_config['headers']", headers)
-        if headers is not None
-        else None,
+        "headers": (
+            _string_mapping("server_config['headers']", headers)
+            if headers is not None
+            else None
+        ),
     }
 
 
@@ -146,20 +149,32 @@ async def _open_transport(stack: AsyncExitStack, config: Dict[str, Any]) -> Any:
     if config["transport"] == "streamable-http":
         import mcp.client.streamable_http as streamable_http
 
-        if hasattr(streamable_http, "streamable_http_client"):
+        # Resolve version-dependent attributes dynamically: MCP 1.x and 2.x
+        # expose different client factories and this keeps strict type checking
+        # happy without depending on a single SDK version's stubs.
+        streamable_http_client = getattr(
+            streamable_http, "streamable_http_client", None
+        )
+        if streamable_http_client is not None:
             # MCP 2.x: headers are configured on an explicit HTTP client.
             kwargs.pop("headers", None)
             if config["headers"] is not None:
-                http_client = streamable_http.create_mcp_http_client(
-                    headers=config["headers"]
+                create_mcp_http_client = getattr(
+                    streamable_http, "create_mcp_http_client", None
                 )
+                if create_mcp_http_client is None:
+                    raise CRAWLOSException(
+                        "Installed MCP SDK does not support custom headers for streamable-http"
+                    )
+                http_client = create_mcp_http_client(headers=config["headers"])
                 await stack.enter_async_context(http_client)
                 kwargs["http_client"] = http_client
             return await stack.enter_async_context(
-                streamable_http.streamable_http_client(config["url"], **kwargs)
+                streamable_http_client(config["url"], **kwargs)
             )
+        streamablehttp_client = getattr(streamable_http, "streamablehttp_client")
         return await stack.enter_async_context(
-            streamable_http.streamablehttp_client(config["url"], **kwargs)
+            streamablehttp_client(config["url"], **kwargs)
         )
     from mcp.client.sse import sse_client
 
@@ -226,9 +241,7 @@ async def mcp_session(
         async with AsyncExitStack() as stack:
             streams = await _open_transport(stack, config)
             session: Any = await stack.enter_async_context(
-                ClientSession(
-                    streams[0], streams[1], read_timeout_seconds=timeout
-                )
+                ClientSession(streams[0], streams[1], read_timeout_seconds=timeout)
             )
             await session.initialize()
             yield session
@@ -264,8 +277,7 @@ async def _list_mcp_tools(session: Any) -> List[Any]:
             break
         if next_cursor in seen_cursors:
             raise CRAWLOSException(
-                "MCP server returned a repeated pagination cursor: "
-                f"{next_cursor!r}"
+                "MCP server returned a repeated pagination cursor: " f"{next_cursor!r}"
             )
         seen_cursors.add(next_cursor)
         cursor = next_cursor
