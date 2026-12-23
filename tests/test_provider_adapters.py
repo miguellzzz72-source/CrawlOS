@@ -589,3 +589,39 @@ def test_anthropic_adapter_continues_conversation_with_history(
         {"role": "assistant", "content": "x is 2"},
         {"role": "user", "content": "is that right?"},
     ]
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic"])
+def test_sync_adapter_rejects_async_client_response(
+    crawlos: CRAWLOS, provider: str
+) -> None:
+    @CRAWLOS.workflow()
+    def workflow() -> Any:
+        model = (
+            openai_model("m", client=_FakeAsyncOpenAIClient([], []))
+            if provider == "openai"
+            else anthropic_model("m", client=_FakeAsyncAnthropicClient([], []))
+        )
+        return CRAWLOS.run_agent(model, "hi", tools=[])
+
+    with pytest.raises(CRAWLOSException, match=f"use {provider}_model_async"):
+        CRAWLOS.start_workflow(workflow).get_result()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["openai", "anthropic"])
+async def test_async_adapter_rejects_sync_client_response(
+    crawlos: CRAWLOS, provider: str
+) -> None:
+    @CRAWLOS.workflow()
+    async def workflow() -> Any:
+        model = (
+            openai_model_async("m", client=_FakeOpenAIClient(["x"], []))
+            if provider == "openai"
+            else anthropic_model_async("m", client=_FakeAnthropicClient(["x"], []))
+        )
+        return await CRAWLOS.run_agent_async(model, "hi", tools=[])
+
+    with pytest.raises(CRAWLOSException, match=f"use {provider}_model with"):
+        handle = await CRAWLOS.start_workflow_async(workflow)
+        await handle.get_result()

@@ -16,19 +16,22 @@ by :func:`parse_agent_turn`.
 from __future__ import annotations
 
 import asyncio
-import copy
 import json
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from ._agent_history import (
+    history_call_ids,
+    normalize_history,
+    parse_tool_arguments,
+)
 from ._error import CRAWLOSBudgetExceededError, CRAWLOSException
 
 DEFAULT_MAX_STEPS = 10
 DEFAULT_STEP_NAME = "agent"
 _TOOL_ERROR_POLICIES = ("return", "raise")
 _APPROVAL_TIMEOUT_POLICIES = ("deny", "raise")
-_HISTORY_ROLES = ("system", "user", "assistant", "tool")
 
 
 @dataclass
@@ -74,32 +77,6 @@ def _content_or_none(value: Any) -> Any:
     return str(value)
 
 
-def _parse_arguments(value: Any, tool_name: str) -> Dict[str, Any]:
-    if value is None:
-        return {}
-    if isinstance(value, Mapping):
-        return dict(value)
-    if isinstance(value, str):
-        text = value.strip()
-        if not text:
-            return {}
-        try:
-            parsed = json.loads(text)
-        except json.JSONDecodeError as exc:
-            raise CRAWLOSException(
-                f"Invalid JSON arguments for tool {tool_name!r}: {value!r}"
-            ) from exc
-        if not isinstance(parsed, Mapping):
-            raise CRAWLOSException(
-                f"Arguments for tool {tool_name!r} must be a JSON object, "
-                f"got {type(parsed).__name__}"
-            )
-        return dict(parsed)
-    raise CRAWLOSException(
-        f"Unsupported arguments type for tool {tool_name!r}: " f"{type(value).__name__}"
-    )
-
-
 def _parse_tool_call(raw: Any) -> AgentToolCall:
     if isinstance(raw, Mapping):
         fn = raw.get("function")
@@ -133,7 +110,7 @@ def _parse_tool_call(raw: Any) -> AgentToolCall:
         call_id = str(call_id)
     return AgentToolCall(
         name=name,
-        arguments=_parse_arguments(arguments, name),
+        arguments=parse_tool_arguments(arguments, name),
         id=call_id,
     )
 
@@ -340,6 +317,7 @@ def parse_agent_turn(response: Any) -> AgentTurn:
 
 
 def _validate_options(
+    *,
     prompt: Any,
     system_prompt: Any,
     tool_style: str,
@@ -528,19 +506,6 @@ def _call_ids(
     return ids
 
 
-def _history_call_ids(messages: Sequence[Mapping[str, Any]]) -> Set[str]:
-    ids: Set[str] = set()
-    for message in messages:
-        calls = message.get("tool_calls")
-        if isinstance(calls, (list, tuple)):
-            for call in calls:
-                if isinstance(call, Mapping):
-                    call_id = call.get("id")
-                    if isinstance(call_id, str):
-                        ids.add(call_id)
-    return ids
-
-
 def _approval_topic(step_name: str, step: int, index: int, tool_name: str) -> str:
     return f"{step_name}.tool.{tool_name}.{step}.{index}"
 
@@ -569,191 +534,6 @@ def _error_tool_message(exc: Exception, max_chars: Optional[int]) -> str:
     return _tool_result_content({"error": f"{type(exc).__name__}: {exc}"}, max_chars)
 
 
-def _copy_history_content(value: Any, *, where: str, allow_none: bool = False) -> Any:
-    if value is None:
-        if allow_none:
-            return None
-        raise CRAWLOSException(
-            f"{where} content must be a string or a list of content blocks"
-        )
-    if isinstance(value, str):
-        return value
-    if isinstance(value, (list, tuple)):
-        return copy.deepcopy(list(value))
-    raise CRAWLOSException(
-        f"{where} content must be a string or a list of content blocks, "
-        f"got {type(value).__name__}"
-    )
-
-
-def _normalize_history_tool_call(raw: Any, *, where: str) -> Dict[str, Any]:
-    if not isinstance(raw, Mapping):
-        raise CRAWLOSException(f"{where} must be a mapping, got {type(raw).__name__}")
-    call_id = raw.get("id")
-    if not isinstance(call_id, str) or not call_id:
-        raise CRAWLOSException(f"{where} must have a non-empty string 'id'")
-    function = raw.get("function")
-    if isinstance(function, Mapping):
-        name = function.get("name")
-        arguments = function.get("arguments")
-    else:
-        name = raw.get("name")
-        arguments = raw.get("arguments")
-    if not isinstance(name, str) or not name:
-        raise CRAWLOSException(f"{where} must have a valid function name")
-    parsed = _parse_arguments(arguments, name)
-    return {
-        "id": call_id,
-        "type": "function",
-        "function": {
-            "name": name,
-            "arguments": json.dumps(parsed, default=str, ensure_ascii=False),
-        },
-    }
-
-
-def _normalize_history(
-    history: Any, system_prompt: Optional[str]
-) -> List[Dict[str, Any]]:
-    """Validate and copy prior conversation messages (OpenAI chat format).
-
-    Accepts the ``messages`` list returned in an :class:`AgentResult` as well
-    as hand-written transcripts. Each message is copied and normalized to the
-    canonical shape produced by the loop, so the caller's objects are never
-    mutated. When ``system_prompt`` is given, a leading system message in
-    ``history`` is dropped and replaced by ``system_prompt``.
-    """
-    if history is None:
-        return []
-    if isinstance(history, (str, bytes, Mapping)):
-        raise CRAWLOSException(
-            "history must be an iterable of message mappings, not "
-            f"{type(history).__name__}"
-        )
-    try:
-        items = list(history)
-    except TypeError as exc:
-        raise CRAWLOSException(
-            "history must be an iterable of message mappings, not "
-            f"{type(history).__name__}"
-        ) from exc
-    messages: List[Dict[str, Any]] = []
-    pending: Set[str] = set()
-    seen_ids: Set[str] = set()
-    for index, raw in enumerate(items):
-        where = f"history[{index}]"
-        if not isinstance(raw, Mapping):
-            raise CRAWLOSException(
-                f"{where} must be a message mapping, got {type(raw).__name__}"
-            )
-        role = raw.get("role")
-        if role not in _HISTORY_ROLES:
-            raise CRAWLOSException(
-                f"{where} has invalid role {role!r}; expected 'system', "
-                "'user', 'assistant' or 'tool'"
-            )
-        if pending and role != "tool":
-            missing = ", ".join(sorted(pending))
-            raise CRAWLOSException(
-                f"{where} appears before the tool result(s) for call id(s) "
-                f"{missing}"
-            )
-        if role == "system":
-            if index != 0:
-                raise CRAWLOSException(
-                    f"{where} is a system message; system messages are only "
-                    "supported as the first message of history, use "
-                    "system_prompt instead"
-                )
-            content = raw.get("content")
-            if not isinstance(content, str):
-                raise CRAWLOSException(f"{where} system content must be a string")
-            if not system_prompt:
-                messages.append({"role": "system", "content": content})
-            continue
-        if role == "user":
-            content = _copy_history_content(
-                raw.get("content"), where=f"{where} user message"
-            )
-            messages.append({"role": "user", "content": content})
-            continue
-        if role == "assistant":
-            raw_calls = raw.get("tool_calls")
-            if raw_calls is None and raw.get("content") is None:
-                raise CRAWLOSException(
-                    f"{where} assistant message must include 'content' or "
-                    "'tool_calls'"
-                )
-            content = _copy_history_content(
-                raw.get("content"),
-                where=f"{where} assistant message",
-                allow_none=True,
-            )
-            if raw_calls is None:
-                messages.append({"role": "assistant", "content": content})
-                continue
-            if not isinstance(raw_calls, (list, tuple)) or not raw_calls:
-                raise CRAWLOSException(
-                    f"{where} assistant 'tool_calls' must be a non-empty list"
-                )
-            normalized_calls: List[Dict[str, Any]] = []
-            for call_index, raw_call in enumerate(raw_calls):
-                call = _normalize_history_tool_call(
-                    raw_call, where=f"{where}.tool_calls[{call_index}]"
-                )
-                if call["id"] in seen_ids:
-                    raise CRAWLOSException(
-                        f"{where} reuses tool call id {call['id']!r}; call ids "
-                        "must be unique across the conversation"
-                    )
-                seen_ids.add(call["id"])
-                pending.add(call["id"])
-                normalized_calls.append(call)
-            messages.append(
-                {
-                    "role": "assistant",
-                    "content": content,
-                    "tool_calls": normalized_calls,
-                }
-            )
-            continue
-        # role == "tool"
-        call_id = raw.get("tool_call_id")
-        if not isinstance(call_id, str) or not call_id:
-            raise CRAWLOSException(
-                f"{where} tool message must have a non-empty string " "'tool_call_id'"
-            )
-        if call_id not in pending:
-            raise CRAWLOSException(
-                f"{where} is a tool result for call id {call_id!r}, which does "
-                "not match a pending assistant tool call"
-            )
-        pending.discard(call_id)
-        content = _copy_history_content(
-            raw.get("content"), where=f"{where} tool message"
-        )
-        message: Dict[str, Any] = {
-            "role": "tool",
-            "tool_call_id": call_id,
-            "content": content,
-        }
-        name = raw.get("name")
-        if name is not None:
-            if not isinstance(name, str) or not name:
-                raise CRAWLOSException(
-                    f"{where} tool 'name' must be a non-empty string"
-                )
-            message["name"] = name
-        messages.append(message)
-    if pending:
-        missing = ", ".join(sorted(pending))
-        raise CRAWLOSException(
-            f"history ends with unresolved tool call(s) {missing}; provide the "
-            "matching tool result messages"
-        )
-    return messages
-
-
 def _initial_messages(
     prompt: str,
     system_prompt: Optional[str],
@@ -770,6 +550,7 @@ def _initial_messages(
 def _prepare(
     cls: Any,
     prompt: Any,
+    *,
     system_prompt: Any,
     history: Any,
     tools: Optional[Iterable[str]],
@@ -784,18 +565,18 @@ def _prepare(
     max_tool_result_chars: Any,
 ) -> Tuple[List[str], List[Dict[str, Any]], Set[str], List[Dict[str, Any]]]:
     _validate_options(
-        prompt,
-        system_prompt,
-        tool_style,
-        max_steps,
-        parallel_tool_calls,
-        approval_timeout_seconds,
-        approval_on_timeout,
-        on_tool_error,
-        step_name,
-        max_tool_result_chars,
+        prompt=prompt,
+        system_prompt=system_prompt,
+        tool_style=tool_style,
+        max_steps=max_steps,
+        parallel_tool_calls=parallel_tool_calls,
+        approval_timeout_seconds=approval_timeout_seconds,
+        approval_on_timeout=approval_on_timeout,
+        on_tool_error=on_tool_error,
+        step_name=step_name,
+        max_tool_result_chars=max_tool_result_chars,
     )
-    history_messages = _normalize_history(history, system_prompt)
+    history_messages = normalize_history(history, system_prompt)
     selected, schemas = _select_tools(cls, tools, tool_style)
     approve = _normalize_approve_tools(approve_tools, selected)
     if getattr(cls, "workflow_id", None) is None:
@@ -908,8 +689,9 @@ def run_agent(
     ``CRAWLOS.call_tool`` as its own checkpointed step.
 
     ``history`` continues an earlier conversation: pass the ``messages`` of a
-    previous :class:`AgentResult` (or a hand-written OpenAI-format
-    transcript); the new ``prompt`` is appended as the next user message.
+    previous :class:`AgentResult` (or a hand-written OpenAI-format transcript
+    with string ``content``); the new ``prompt`` is appended as the next user
+    message.
 
     ``parallel_tool_calls`` is accepted for API symmetry but sync workflows
     always execute tool calls sequentially: durable steps in a sync workflow
@@ -921,21 +703,21 @@ def run_agent(
     selected, schemas, approve, messages = _prepare(
         cls,
         prompt,
-        system_prompt,
-        history,
-        tools,
-        tool_style,
-        max_steps,
-        parallel_tool_calls,
-        approve_tools,
-        approval_timeout_seconds,
-        approval_on_timeout,
-        on_tool_error,
-        step_name,
-        max_tool_result_chars,
+        system_prompt=system_prompt,
+        history=history,
+        tools=tools,
+        tool_style=tool_style,
+        max_steps=max_steps,
+        parallel_tool_calls=parallel_tool_calls,
+        approve_tools=approve_tools,
+        approval_timeout_seconds=approval_timeout_seconds,
+        approval_on_timeout=approval_on_timeout,
+        on_tool_error=on_tool_error,
+        step_name=step_name,
+        max_tool_result_chars=max_tool_result_chars,
     )
     exposed = set(selected)
-    used_ids = _history_call_ids(messages)
+    used_ids = history_call_ids(messages)
     tool_calls_used = 0
     for step in range(max_steps):
         response = cls.call_llm(
@@ -1228,21 +1010,21 @@ async def run_agent_async(
     selected, schemas, approve, messages = _prepare(
         cls,
         prompt,
-        system_prompt,
-        history,
-        tools,
-        tool_style,
-        max_steps,
-        parallel_tool_calls,
-        approve_tools,
-        approval_timeout_seconds,
-        approval_on_timeout,
-        on_tool_error,
-        step_name,
-        max_tool_result_chars,
+        system_prompt=system_prompt,
+        history=history,
+        tools=tools,
+        tool_style=tool_style,
+        max_steps=max_steps,
+        parallel_tool_calls=parallel_tool_calls,
+        approve_tools=approve_tools,
+        approval_timeout_seconds=approval_timeout_seconds,
+        approval_on_timeout=approval_on_timeout,
+        on_tool_error=on_tool_error,
+        step_name=step_name,
+        max_tool_result_chars=max_tool_result_chars,
     )
     exposed = set(selected)
-    used_ids = _history_call_ids(messages)
+    used_ids = history_call_ids(messages)
     tool_calls_used = 0
     for step in range(max_steps):
         response = await cls.call_llm_async(

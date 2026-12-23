@@ -30,6 +30,7 @@ client or the usual ``ANTHROPIC_API_KEY`` environment variable. Use
 
 from __future__ import annotations
 
+import inspect
 import json
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Dict, List, Optional, Tuple
@@ -343,11 +344,17 @@ def anthropic_model(
             validated_temperature,
             request_options,
         )
-        response = holder[0].messages.create(**kwargs)
-        return _plain_response(response)
+        raw = holder[0].messages.create(**kwargs)
+        if inspect.isawaitable(raw):
+            if inspect.iscoroutine(raw):
+                raw.close()
+            raise CRAWLOSException(
+                "anthropic_model received an awaitable response from its "
+                "client; use anthropic_model_async with an AsyncAnthropic "
+                "client (or pass a synchronous Anthropic client)"
+            )
+        return _plain_response(raw)
 
-    setattr(call, "_crawlos_tool_style", "anthropic")
-    setattr(call, "_crawlos_model_name", model_name)
     return call
 
 
@@ -392,9 +399,14 @@ def anthropic_model_async(
             validated_temperature,
             request_options,
         )
-        response = await holder[0].messages.create(**kwargs)
+        raw = holder[0].messages.create(**kwargs)
+        if not inspect.isawaitable(raw):
+            raise CRAWLOSException(
+                "anthropic_model_async received a non-awaitable response from "
+                "its client; use anthropic_model with a synchronous Anthropic "
+                "client (or pass an AsyncAnthropic client)"
+            )
+        response = await raw
         return _plain_response(response)
 
-    setattr(call, "_crawlos_tool_style", "anthropic")
-    setattr(call, "_crawlos_model_name", model_name)
     return call

@@ -2175,12 +2175,13 @@ class CRAWLOS:
             replaces it.
         history:
             Optional prior conversation, in the same OpenAI chat format as the
-            ``messages`` returned in an :class:`crawlos.AgentResult`. Pass the
-            previous result's ``messages`` back (with
-            ``return_transcript=True``) to continue a conversation across
-            runs; the new ``prompt`` is appended as the next user message.
-            Messages are validated and copied, never mutated. Tool call ids
-            are kept unique across the whole conversation.
+            ``messages`` returned in an :class:`crawlos.AgentResult` (string
+            ``content``, or ``None`` for assistant messages with
+            ``tool_calls``). Pass the previous result's ``messages`` back
+            (with ``return_transcript=True``) to continue a conversation
+            across runs; the new ``prompt`` is appended as the next user
+            message. Messages are validated and copied, never mutated. Tool
+            call ids are kept unique across the whole conversation.
         tools:
             Tool names to expose. Defaults to every registered tool; unknown
             names raise ``CRAWLOSException``.

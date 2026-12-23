@@ -24,6 +24,7 @@ Use :func:`openai_model_async` inside async workflow bodies.
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Dict, List, Optional
 
@@ -194,11 +195,17 @@ def openai_model(
             validated_max_tokens,
             request_options,
         )
-        response = holder[0].chat.completions.create(**kwargs)
-        return _plain_response(response)
+        raw = holder[0].chat.completions.create(**kwargs)
+        if inspect.isawaitable(raw):
+            if inspect.iscoroutine(raw):
+                raw.close()
+            raise CRAWLOSException(
+                "openai_model received an awaitable response from its client; "
+                "use openai_model_async with an AsyncOpenAI client (or pass a "
+                "synchronous OpenAI client)"
+            )
+        return _plain_response(raw)
 
-    setattr(call, "_crawlos_tool_style", "openai")
-    setattr(call, "_crawlos_model_name", model_name)
     return call
 
 
@@ -243,9 +250,14 @@ def openai_model_async(
             validated_max_tokens,
             request_options,
         )
-        response = await holder[0].chat.completions.create(**kwargs)
+        raw = holder[0].chat.completions.create(**kwargs)
+        if not inspect.isawaitable(raw):
+            raise CRAWLOSException(
+                "openai_model_async received a non-awaitable response from its "
+                "client; use openai_model with a synchronous OpenAI client (or "
+                "pass an AsyncOpenAI client)"
+            )
+        response = await raw
         return _plain_response(response)
 
-    setattr(call, "_crawlos_tool_style", "openai")
-    setattr(call, "_crawlos_model_name", model_name)
     return call

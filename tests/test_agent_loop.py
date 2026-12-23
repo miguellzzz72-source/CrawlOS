@@ -1205,6 +1205,41 @@ def test_run_agent_history_validation(crawlos: CRAWLOS) -> None:
         ("invalid role", {"history": [{"role": "wizard", "content": "x"}]}),
         ("content must be a string", {"history": [{"role": "user"}]}),
         (
+            "content must be a string",
+            {
+                "history": [
+                    {
+                        "role": "user",
+                        "content": [{"type": "text", "text": "hi"}],
+                    }
+                ]
+            },
+        ),
+        (
+            "content must be a string",
+            {
+                "history": [
+                    {
+                        "role": "assistant",
+                        "content": [{"type": "text", "text": "hi"}],
+                    }
+                ]
+            },
+        ),
+        (
+            "content must be a string",
+            {
+                "history": [
+                    assistant_call,
+                    {
+                        "role": "tool",
+                        "tool_call_id": "c1",
+                        "content": [{"type": "text", "text": "pong"}],
+                    },
+                ]
+            },
+        ),
+        (
             "must include 'content' or 'tool_calls'",
             {"history": [{"role": "assistant"}]},
         ),
