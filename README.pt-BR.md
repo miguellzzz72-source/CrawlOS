@@ -267,12 +267,20 @@ O schema do banco de sistema está em `crawlos/_schemas/`. Use `run_migrations=F
 
 | Comando | Finalidade |
 | --- | --- |
+| `crawlos version` | Mostra a versão da CLI. |
 | `crawlos init <name>` | Cria uma aplicação a partir de um template. |
 | `crawlos start` | Executa os comandos de start do `crawlos-config.yaml`. |
-| `crawlos migrate` | Cria ou migra as tabelas de sistema. |
+| `crawlos migrate` | Cria ou migra as tabelas de sistema e executa comandos de `database.migrate`. |
+| `crawlos reset` | Reseta o banco de dados de sistema. |
+| `crawlos rename-application` | Reatribui as linhas do banco após renomear a aplicação. |
 | `crawlos workflow list` | Lista execuções de workflow. |
 | `crawlos workflow get <id>` | Mostra o status de uma execução. |
 | `crawlos workflow steps <id>` | Inspeciona os steps de uma execução. |
+| `crawlos workflow cancel <id>` | Cancela um workflow para que não seja mais retentado automaticamente. |
+| `crawlos workflow resume <id>` | Retoma um workflow cancelado. |
+| `crawlos workflow fork <id> --step N` | Faz fork de uma execução a partir de um step (com `--input` opcional). |
+| `crawlos workflow budget <id>` | Mostra ou estende (`--extend`) o orçamento durável de uma execução. |
+| `crawlos workflow approvals <id>` | Lista solicitações de aprovação registradas para um workflow. |
 | `crawlos workflow queue list` | Lista workflows enfileirados. |
 | `crawlos postgres start` / `stop` | Gerencia um container local de Postgres via Docker. |
 
