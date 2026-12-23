@@ -88,6 +88,8 @@ Success: no issues found in 64 source files
 
 ### Preview Versions
 
+See [RELEASING.md](RELEASING.md) for the release and publishing workflow.
+
 Preview versions are [PEP440](https://peps.python.org/pep-0440/)-compliant alpha
 versions.
 They can be published from `main`.

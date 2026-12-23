@@ -13,10 +13,6 @@ keywords = [
     "orchestration",
 ]
 
-[project.urls]
-Homepage = "https://github.com/miguellzzz72-source/CrawlOS"
-Repository = "https://github.com/miguellzzz72-source/CrawlOS"
-Issues = "https://github.com/miguellzzz72-source/CrawlOS/issues"
 dependencies = [
     "pyyaml>=6.0.2",
     "python-dateutil>=2.9.0.post0",
@@ -50,6 +46,11 @@ classifiers = [
     "Framework :: AsyncIO",
 ]
 
+[project.urls]
+Homepage = "https://github.com/miguellzzz72-source/CrawlOS"
+Repository = "https://github.com/miguellzzz72-source/CrawlOS"
+Issues = "https://github.com/miguellzzz72-source/CrawlOS/issues"
+
 [project.scripts]
 crawlos = "crawlos.cli.cli:app"
 
@@ -78,6 +79,9 @@ langgraph = [
 ]
 pydantic-ai = [
     "pydantic-ai>=1.0",
+]
+mcp = [
+    "mcp>=1.9",
 ]
 
 [build-system]
@@ -151,4 +155,11 @@ dev = [
     "aiosqlite>=0.20.0",
     "types-python-dateutil>=2.9.0.20260518",
     "types-croniter>=6.2.4",
+    # Framework adapters and MCP integration are tested in CI; their tests skip
+    # themselves when the optional dependency is missing, so install them here.
+    "openai-agents>=0.28",
+    "langchain-core>=1.0",
+    "langgraph>=1.0",
+    "pydantic-ai>=1.0",
+    "mcp>=1.9",
 ]
