@@ -501,3 +501,91 @@ def test_anthropic_adapter_validates_options() -> None:
         anthropic_model("claude-test", temperature=True)  # type: ignore[arg-type]
     with pytest.raises(CRAWLOSException, match="max_tokens"):
         anthropic_model("claude-test", max_tokens=0)
+
+
+def test_anthropic_adapter_continues_conversation_with_history(
+    crawlos: CRAWLOS,
+) -> None:
+    calls: List[Dict[str, Any]] = []
+    responses = [
+        {
+            "content": [
+                {
+                    "type": "tool_use",
+                    "id": "toolu_1",
+                    "name": "lookup",
+                    "input": {"x": 2},
+                }
+            ],
+            "usage": {"input_tokens": 10, "output_tokens": 3},
+        },
+        {
+            "content": [{"type": "text", "text": "x is 2"}],
+            "usage": {"input_tokens": 8, "output_tokens": 2},
+        },
+        {
+            "content": [{"type": "text", "text": "yes, x is 2"}],
+            "usage": {"input_tokens": 12, "output_tokens": 2},
+        },
+    ]
+    client = _FakeAnthropicClient(responses, calls)
+
+    @CRAWLOS.tool()
+    def lookup(x: int) -> Dict[str, Any]:
+        return {"x": x}
+
+    @CRAWLOS.workflow()
+    def chat(history: Any, message: str) -> Any:
+        model = anthropic_model("claude-test", client=client)
+        return CRAWLOS.run_agent(
+            model,
+            message,
+            system_prompt="You are helpful.",
+            history=history,
+            tools=["lookup"],
+            return_transcript=True,
+        )
+
+    first = CRAWLOS.start_workflow(chat, None, "look up x").get_result()
+    assert first.output == "x is 2"
+    assert [m["role"] for m in first.messages] == [
+        "system",
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+    ]
+
+    second = CRAWLOS.start_workflow(
+        chat, json.loads(json.dumps(first.messages)), "is that right?"
+    ).get_result()
+    assert second.output == "yes, x is 2"
+    assert len(calls) == 3
+    last = calls[2]
+    assert last["system"] == "You are helpful."
+    assert last["messages"] == [
+        {"role": "user", "content": "look up x"},
+        {
+            "role": "assistant",
+            "content": [
+                {
+                    "type": "tool_use",
+                    "id": "toolu_1",
+                    "name": "lookup",
+                    "input": {"x": 2},
+                }
+            ],
+        },
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_1",
+                    "content": '{"x": 2}',
+                }
+            ],
+        },
+        {"role": "assistant", "content": "x is 2"},
+        {"role": "user", "content": "is that right?"},
+    ]

@@ -25,6 +25,7 @@ from typing import (
     Generic,
     Iterable,
     List,
+    Mapping,
     Optional,
     Protocol,
     Sequence,
@@ -2126,6 +2127,7 @@ class CRAWLOS:
         prompt: str,
         *,
         system_prompt: Optional[str] = None,
+        history: Optional[Iterable[Mapping[str, Any]]] = None,
         tools: Optional[Iterable[str]] = None,
         tool_style: str = "openai",
         max_steps: int = 10,
@@ -2165,9 +2167,20 @@ class CRAWLOS:
             Callable ``(messages, tools) -> response``. Must be synchronous
             here; use :meth:`run_agent_async` for async models.
         prompt:
-            User prompt that starts the conversation.
+            User prompt that starts the conversation (or the next user turn
+            when ``history`` is given).
         system_prompt:
-            Optional system message prepended to the conversation.
+            Optional system message prepended to the conversation. When
+            ``history`` already starts with a system message, this value
+            replaces it.
+        history:
+            Optional prior conversation, in the same OpenAI chat format as the
+            ``messages`` returned in an :class:`crawlos.AgentResult`. Pass the
+            previous result's ``messages`` back (with
+            ``return_transcript=True``) to continue a conversation across
+            runs; the new ``prompt`` is appended as the next user message.
+            Messages are validated and copied, never mutated. Tool call ids
+            are kept unique across the whole conversation.
         tools:
             Tool names to expose. Defaults to every registered tool; unknown
             names raise ``CRAWLOSException``.
@@ -2214,6 +2227,7 @@ class CRAWLOS:
             model,
             prompt,
             system_prompt=system_prompt,
+            history=history,
             tools=tools,
             tool_style=tool_style,
             max_steps=max_steps,
@@ -2238,6 +2252,7 @@ class CRAWLOS:
         prompt: str,
         *,
         system_prompt: Optional[str] = None,
+        history: Optional[Iterable[Mapping[str, Any]]] = None,
         tools: Optional[Iterable[str]] = None,
         tool_style: str = "openai",
         max_steps: int = 10,
@@ -2259,7 +2274,8 @@ class CRAWLOS:
         ``model`` may be synchronous or asynchronous; async tools are awaited
         and approvals use :meth:`await_approval_async`. Set
         ``parallel_tool_calls=True`` to run multiple tool calls from one model
-        turn concurrently (results are fed back in call order).
+        turn concurrently (results are fed back in call order). ``history``
+        works as in :meth:`run_agent`.
         """
         from ._agent_loop import run_agent_async
 
@@ -2268,6 +2284,7 @@ class CRAWLOS:
             model,
             prompt,
             system_prompt=system_prompt,
+            history=history,
             tools=tools,
             tool_style=tool_style,
             max_steps=max_steps,

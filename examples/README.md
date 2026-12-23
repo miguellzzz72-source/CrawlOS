@@ -14,6 +14,7 @@ python examples/form_automation_agent.py
 python examples/llm_agent_loop.py
 python examples/durable_agent.py
 python examples/durable_agent_providers.py
+python examples/durable_chat_agent.py
 python examples/durable_llm_agent.py
 python examples/mcp_agent.py
 python examples/exactly_once_demo.py
@@ -34,6 +35,13 @@ drop the fake client and let the adapter create one from the environment:
 `openai_model_async("gpt-4o-mini")` (`pip install openai`, `OPENAI_API_KEY`) or
 `anthropic_model_async("claude-3-5-sonnet-latest")` (`pip install anthropic`,
 `ANTHROPIC_API_KEY`).
+
+`durable_chat_agent.py` shows multi-turn conversations: each chat turn is its
+own durable workflow, and the previous turn's `AgentResult.messages` is passed
+back as `history` so the model sees the whole conversation. The fake model
+answers from the transcript it receives (first question triggers a durable
+`customer_plan` tool call; later turns recall earlier questions), and the
+transcript grows across turns while every turn stays checkpointed.
 
 `durable_llm_agent.py` shows `@CRAWLOS.llm()` and `CRAWLOS.call_llm_async()`:
 a fake OpenAI-style response, an async Anthropic-style stream and a Google

@@ -970,3 +970,378 @@ def test_run_agent_sync_parallel_flag_still_runs_sequentially(
     assert calls == ["first:a", "second:b"]
     tool_messages = [m for m in result.messages if m["role"] == "tool"]
     assert [m["tool_call_id"] for m in tool_messages] == ["c1", "c2"]
+
+
+# ---------------------------------------------------------------------------
+# Multi-turn conversations (history)
+# ---------------------------------------------------------------------------
+
+
+def test_run_agent_history_continues_conversation(crawlos: CRAWLOS) -> None:
+    seen: List[List[Dict[str, Any]]] = []
+
+    def model(messages: List[Dict[str, Any]], tools: List[Dict[str, Any]]) -> Any:
+        seen.append([dict(message) for message in messages])
+        last = messages[-1]["content"]
+        if last == "Hi, I'm Ana":
+            return "Hello Ana"
+        return f"You said: {last}"
+
+    @CRAWLOS.workflow()
+    def chat(history: Any, message: str) -> Any:
+        return CRAWLOS.run_agent(
+            model,
+            message,
+            system_prompt="You are helpful.",
+            history=history,
+            return_transcript=True,
+        )
+
+    first = CRAWLOS.start_workflow(chat, None, "Hi, I'm Ana").get_result()
+    assert first.output == "Hello Ana"
+    assert [m["role"] for m in first.messages] == ["system", "user", "assistant"]
+
+    history_copy = json.loads(json.dumps(first.messages))
+    second = CRAWLOS.start_workflow(chat, history_copy, "What's my name?").get_result()
+    assert second.output == "You said: What's my name?"
+    assert [m["role"] for m in second.messages] == [
+        "system",
+        "user",
+        "assistant",
+        "user",
+        "assistant",
+    ]
+    assert second.messages[0] == {"role": "system", "content": "You are helpful."}
+    assert second.messages[1]["content"] == "Hi, I'm Ana"
+    assert second.messages[2] == {"role": "assistant", "content": "Hello Ana"}
+    assert second.messages[3]["content"] == "What's my name?"
+    # The model saw the prior turns plus the new user message.
+    assert seen[-1] == second.messages[:4]
+    # Neither the caller's history nor the first transcript was mutated.
+    assert history_copy == json.loads(json.dumps(first.messages))
+    assert len(history_copy) == 3
+    assert len(first.messages) == 3
+
+
+def test_run_agent_history_keeps_tool_call_ids_unique(crawlos: CRAWLOS) -> None:
+    executed: List[str] = []
+    turns: List[Any] = [
+        {"tool_calls": [{"name": "remember", "arguments": {"value": "blue"}}]},
+        {"final": "noted"},
+        {"tool_calls": [{"name": "remember", "arguments": {"value": "blue"}}]},
+        {"final": "still blue"},
+    ]
+
+    @CRAWLOS.tool()
+    def remember(value: str) -> str:
+        executed.append(value)
+        return f"stored {value}"
+
+    def model(messages: List[Dict[str, Any]], tools: List[Dict[str, Any]]) -> Any:
+        return turns.pop(0)
+
+    @CRAWLOS.workflow()
+    def chat(history: Any, message: str) -> Any:
+        return CRAWLOS.run_agent(
+            model,
+            message,
+            history=history,
+            tools=["remember"],
+            return_transcript=True,
+        )
+
+    # Both turns use the default step_name "agent", so generated call ids would
+    # collide unless they are kept unique across the conversation.
+    first = CRAWLOS.start_workflow(chat, None, "remember blue").get_result()
+    second = CRAWLOS.start_workflow(
+        chat, json.loads(json.dumps(first.messages)), "what is my colour?"
+    ).get_result()
+
+    assert first.output == "noted"
+    assert second.output == "still blue"
+    call_ids = [
+        call["id"]
+        for message in second.messages
+        for call in message.get("tool_calls", [])
+    ]
+    assert call_ids == ["agent-call-0-0", "agent-call-0-0-1"]
+    assert len(set(call_ids)) == 2
+    tool_messages = [m for m in second.messages if m["role"] == "tool"]
+    assert [m["tool_call_id"] for m in tool_messages] == call_ids
+    assert executed == ["blue", "blue"]
+
+
+def test_run_agent_history_system_prompt_handling(crawlos: CRAWLOS) -> None:
+    seen: List[List[Dict[str, Any]]] = []
+
+    def model(messages: List[Dict[str, Any]], tools: List[Dict[str, Any]]) -> Any:
+        seen.append([dict(message) for message in messages])
+        return "ok"
+
+    @CRAWLOS.workflow()
+    def chat(history: Any, message: str, system_prompt: Any) -> Any:
+        return CRAWLOS.run_agent(
+            model,
+            message,
+            system_prompt=system_prompt,
+            history=history,
+            return_transcript=True,
+        )
+
+    first = CRAWLOS.start_workflow(chat, None, "hi", "You are A.").get_result()
+    assert [m["role"] for m in first.messages] == ["system", "user", "assistant"]
+    history = json.loads(json.dumps(first.messages))
+
+    # A given system_prompt replaces the leading system message in history.
+    second = CRAWLOS.start_workflow(chat, history, "again", "You are B.").get_result()
+    assert [m for m in second.messages if m["role"] == "system"] == [
+        {"role": "system", "content": "You are B."}
+    ]
+    assert [m["role"] for m in second.messages] == [
+        "system",
+        "user",
+        "assistant",
+        "user",
+        "assistant",
+    ]
+    assert seen[-1][0] == {"role": "system", "content": "You are B."}
+
+    # Without system_prompt, history's leading system message is kept.
+    third = CRAWLOS.start_workflow(chat, history, "again", None).get_result()
+    assert [m for m in third.messages if m["role"] == "system"] == [
+        {"role": "system", "content": "You are A."}
+    ]
+    assert [m["role"] for m in third.messages] == [
+        "system",
+        "user",
+        "assistant",
+        "user",
+        "assistant",
+    ]
+
+
+def test_run_agent_history_normalizes_tool_calls(crawlos: CRAWLOS) -> None:
+    seen: List[List[Dict[str, Any]]] = []
+
+    def model(messages: List[Dict[str, Any]], tools: List[Dict[str, Any]]) -> Any:
+        seen.append(json.loads(json.dumps(messages)))
+        return "done"
+
+    history = [
+        {"role": "user", "content": "remember blue"},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {"id": "c1", "name": "remember", "arguments": {"value": "blue"}}
+            ],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "c1",
+            "name": "remember",
+            "content": '"stored blue"',
+        },
+    ]
+
+    @CRAWLOS.workflow()
+    def chat() -> Any:
+        return CRAWLOS.run_agent(
+            model,
+            "what is my colour?",
+            history=history,
+            return_transcript=True,
+        )
+
+    result = CRAWLOS.start_workflow(chat).get_result()
+    assert result.output == "done"
+    assert seen[0][1] == {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [
+            {
+                "id": "c1",
+                "type": "function",
+                "function": {"name": "remember", "arguments": '{"value": "blue"}'},
+            }
+        ],
+    }
+    assert seen[0][2] == {
+        "role": "tool",
+        "tool_call_id": "c1",
+        "content": '"stored blue"',
+        "name": "remember",
+    }
+    assert [m["role"] for m in result.messages] == [
+        "user",
+        "assistant",
+        "tool",
+        "user",
+        "assistant",
+    ]
+
+
+def test_run_agent_history_validation(crawlos: CRAWLOS) -> None:
+    def model(messages: List[Dict[str, Any]], tools: List[Dict[str, Any]]) -> Any:
+        return "ok"
+
+    assistant_call = {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [
+            {
+                "id": "c1",
+                "type": "function",
+                "function": {"name": "ping", "arguments": "{}"},
+            }
+        ],
+    }
+    tool_result = {"role": "tool", "tool_call_id": "c1", "content": "pong"}
+
+    cases = [
+        ("history must be an iterable of message mappings", {"history": "nope"}),
+        ("history must be an iterable of message mappings", {"history": 5}),
+        (r"history\[0\] must be a message mapping", {"history": [42]}),
+        ("invalid role", {"history": [{"role": "wizard", "content": "x"}]}),
+        ("content must be a string", {"history": [{"role": "user"}]}),
+        (
+            "must include 'content' or 'tool_calls'",
+            {"history": [{"role": "assistant"}]},
+        ),
+        (
+            "does not match a pending assistant tool call",
+            {"history": [{"role": "tool", "tool_call_id": "c1", "content": "x"}]},
+        ),
+        ("unresolved tool call", {"history": [assistant_call]}),
+        (
+            "appears before the tool result",
+            {"history": [assistant_call, {"role": "user", "content": "hi"}]},
+        ),
+        (
+            "only supported as the first message",
+            {
+                "history": [
+                    {"role": "user", "content": "hi"},
+                    {"role": "system", "content": "s"},
+                ]
+            },
+        ),
+        (
+            "reuses tool call id",
+            {"history": [assistant_call, tool_result, assistant_call, tool_result]},
+        ),
+        (
+            "must have a non-empty string 'id'",
+            {
+                "history": [
+                    {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [
+                            {
+                                "type": "function",
+                                "function": {"name": "ping", "arguments": "{}"},
+                            }
+                        ],
+                    }
+                ]
+            },
+        ),
+        (
+            "Invalid JSON arguments",
+            {
+                "history": [
+                    {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [
+                            {
+                                "id": "c1",
+                                "type": "function",
+                                "function": {"name": "ping", "arguments": "{bad"},
+                            }
+                        ],
+                    }
+                ]
+            },
+        ),
+    ]
+    for match, kwargs in cases:
+        with pytest.raises(CRAWLOSException, match=match):
+            CRAWLOS.run_agent(model, "go", **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_run_agent_async_history_and_replay(crawlos: CRAWLOS) -> None:
+    model_calls: List[str] = []
+    tool_calls: List[str] = []
+    turns: List[Any] = [
+        {
+            "tool_calls": [
+                {
+                    "name": "recall",
+                    "arguments": {"key": "colour"},
+                    "id": "call_recall",
+                }
+            ]
+        },
+        {"final": "Your colour is blue."},
+        {"final": "Still blue."},
+    ]
+
+    @CRAWLOS.tool()
+    async def recall(key: str) -> str:
+        tool_calls.append(key)
+        return "blue"
+
+    async def model(messages: List[Dict[str, Any]], tools: List[Dict[str, Any]]) -> Any:
+        model_calls.append(messages[-1]["content"])
+        await asyncio.sleep(0)
+        return turns.pop(0)
+
+    @CRAWLOS.workflow()
+    async def chat(history: Any, message: str) -> Any:
+        return await CRAWLOS.run_agent_async(
+            model,
+            message,
+            history=history,
+            tools=["recall"],
+            return_transcript=True,
+        )
+
+    first_handle = await CRAWLOS.start_workflow_async(chat, None, "What is my colour?")
+    first = await first_handle.get_result()
+    assert first.output == "Your colour is blue."
+    assert first.steps == 2
+    assert first.tool_calls == 1
+    assert [m["role"] for m in first.messages] == [
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+    ]
+
+    second_handle = await CRAWLOS.start_workflow_async(
+        chat, json.loads(json.dumps(first.messages)), "Are you sure?"
+    )
+    second = await second_handle.get_result()
+    assert second.output == "Still blue."
+    assert second.steps == 1
+    assert second.tool_calls == 0
+    assert [m["role"] for m in second.messages] == [
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+        "user",
+        "assistant",
+    ]
+    assert model_calls == ["What is my colour?", '"blue"', "Are you sure?"]
+    assert tool_calls == ["colour"]
+
+    # Replaying the second run reuses its checkpointed model response.
+    replayed = reexecute_workflow_by_id(crawlos, second_handle.workflow_id).get_result()
+    assert replayed.output == "Still blue."
+    assert replayed.messages == second.messages
+    assert model_calls == ["What is my colour?", '"blue"', "Are you sure?"]
+    assert tool_calls == ["colour"]
