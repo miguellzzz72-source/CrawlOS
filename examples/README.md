@@ -13,6 +13,7 @@ python examples/sales_proposal_agent.py
 python examples/form_automation_agent.py
 python examples/llm_agent_loop.py
 python examples/durable_agent.py
+python examples/durable_agent_providers.py
 python examples/durable_llm_agent.py
 python examples/mcp_agent.py
 python examples/exactly_once_demo.py
@@ -23,6 +24,16 @@ OpenAI-style model: each model turn is checkpointed as a durable LLM step, tool
 calls run through `CRAWLOS.call_tool`, token usage is charged to the workflow
 budget, and `issue_refund` waits for human approval before running (the example
 approves it automatically through `CRAWLOSClient`).
+
+`durable_agent_providers.py` runs the same loop through the built-in provider
+adapters (`crawlos.integrations.openai.openai_model_async` and
+`crawlos.integrations.anthropic.anthropic_model_async`) with in-memory fake
+clients, so it needs no API key; it also shows `parallel_tool_calls=True`
+executing two tool calls from one model turn concurrently. For a real provider,
+drop the fake client and let the adapter create one from the environment:
+`openai_model_async("gpt-4o-mini")` (`pip install openai`, `OPENAI_API_KEY`) or
+`anthropic_model_async("claude-3-5-sonnet-latest")` (`pip install anthropic`,
+`ANTHROPIC_API_KEY`).
 
 `durable_llm_agent.py` shows `@CRAWLOS.llm()` and `CRAWLOS.call_llm_async()`:
 a fake OpenAI-style response, an async Anthropic-style stream and a Google

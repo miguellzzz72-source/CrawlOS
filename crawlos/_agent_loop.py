@@ -15,6 +15,7 @@ by :func:`parse_agent_turn`.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -336,6 +337,7 @@ def _validate_options(
     system_prompt: Any,
     tool_style: str,
     max_steps: Any,
+    parallel_tool_calls: Any,
     approval_timeout_seconds: Any,
     approval_on_timeout: str,
     on_tool_error: str,
@@ -354,6 +356,10 @@ def _validate_options(
         )
     if isinstance(max_steps, bool) or not isinstance(max_steps, int) or max_steps < 1:
         raise CRAWLOSException(f"max_steps must be an integer >= 1, got {max_steps!r}")
+    if not isinstance(parallel_tool_calls, bool):
+        raise CRAWLOSException(
+            "parallel_tool_calls must be a bool, " f"got {parallel_tool_calls!r}"
+        )
     if isinstance(approval_timeout_seconds, bool) or not isinstance(
         approval_timeout_seconds, (int, float)
     ):
@@ -539,6 +545,7 @@ def _prepare(
     tools: Optional[Iterable[str]],
     tool_style: str,
     max_steps: Any,
+    parallel_tool_calls: Any,
     approve_tools: Optional[Iterable[str]],
     approval_timeout_seconds: Any,
     approval_on_timeout: str,
@@ -551,6 +558,7 @@ def _prepare(
         system_prompt,
         tool_style,
         max_steps,
+        parallel_tool_calls,
         approval_timeout_seconds,
         approval_on_timeout,
         on_tool_error,
@@ -646,6 +654,7 @@ def run_agent(
     tools: Optional[Iterable[str]] = None,
     tool_style: str = "openai",
     max_steps: int = DEFAULT_MAX_STEPS,
+    parallel_tool_calls: bool = False,
     approve_tools: Optional[Iterable[str]] = None,
     approval_timeout_seconds: float = 60.0,
     approval_on_timeout: str = "deny",
@@ -666,6 +675,11 @@ def run_agent(
     charged to the active budget). Each requested tool call runs through
     ``CRAWLOS.call_tool`` as its own checkpointed step.
 
+    ``parallel_tool_calls`` is accepted for API symmetry but sync workflows
+    always execute tool calls sequentially: durable steps in a sync workflow
+    share one execution context, so use :func:`run_agent_async` inside an
+    async workflow for concurrent tool execution.
+
     See :meth:`CRAWLOS.run_agent` for the full parameter documentation.
     """
     selected, schemas, approve, messages = _prepare(
@@ -675,6 +689,7 @@ def run_agent(
         tools,
         tool_style,
         max_steps,
+        parallel_tool_calls,
         approve_tools,
         approval_timeout_seconds,
         approval_on_timeout,
@@ -745,7 +760,7 @@ def run_agent(
 # ---------------------------------------------------------------------------
 
 
-async def _execute_tool_async(
+async def _authorize_tool_async(
     cls: Any,
     call: AgentToolCall,
     call_id: str,
@@ -760,7 +775,12 @@ async def _execute_tool_async(
     approval_on_timeout: str,
     on_tool_error: str,
     max_tool_result_chars: Optional[int],
-) -> Tuple[str, bool]:
+) -> Tuple[Optional[str], bool]:
+    """Check exposure and approval for one call.
+
+    Returns ``(content, should_run)``. When ``should_run`` is false, ``content``
+    is the message to feed back to the model (unknown tool or rejected call).
+    """
     if call.name not in exposed:
         if on_tool_error == "raise":
             known = ", ".join(selected) or "(none)"
@@ -783,6 +803,17 @@ async def _execute_tool_async(
         )
         if not approved:
             return _rejected_tool_message(call.name, max_tool_result_chars), False
+    return None, True
+
+
+async def _run_tool_async(
+    cls: Any,
+    call: AgentToolCall,
+    *,
+    on_tool_error: str,
+    max_tool_result_chars: Optional[int],
+) -> Tuple[str, bool]:
+    """Execute one authorized tool call and render its result for the model."""
     try:
         result = await cls.call_tool_async(call.name, call.arguments)
     except CRAWLOSBudgetExceededError:
@@ -794,6 +825,136 @@ async def _execute_tool_async(
     return _tool_result_content(result, max_tool_result_chars), True
 
 
+async def _execute_tool_async(
+    cls: Any,
+    call: AgentToolCall,
+    call_id: str,
+    *,
+    step: int,
+    index: int,
+    step_name: str,
+    selected: Sequence[str],
+    exposed: Set[str],
+    approve: Set[str],
+    approval_timeout_seconds: float,
+    approval_on_timeout: str,
+    on_tool_error: str,
+    max_tool_result_chars: Optional[int],
+) -> Tuple[str, bool]:
+    content, should_run = await _authorize_tool_async(
+        cls,
+        call,
+        call_id,
+        step=step,
+        index=index,
+        step_name=step_name,
+        selected=selected,
+        exposed=exposed,
+        approve=approve,
+        approval_timeout_seconds=approval_timeout_seconds,
+        approval_on_timeout=approval_on_timeout,
+        on_tool_error=on_tool_error,
+        max_tool_result_chars=max_tool_result_chars,
+    )
+    if not should_run:
+        assert content is not None
+        return content, False
+    return await _run_tool_async(
+        cls,
+        call,
+        on_tool_error=on_tool_error,
+        max_tool_result_chars=max_tool_result_chars,
+    )
+
+
+async def _execute_turn_tools_async(
+    cls: Any,
+    turn: AgentTurn,
+    call_ids: Sequence[str],
+    *,
+    step: int,
+    step_name: str,
+    selected: Sequence[str],
+    exposed: Set[str],
+    approve: Set[str],
+    approval_timeout_seconds: float,
+    approval_on_timeout: str,
+    on_tool_error: str,
+    max_tool_result_chars: Optional[int],
+    parallel_tool_calls: bool,
+) -> List[Tuple[str, bool]]:
+    """Execute every tool call of one model turn, in order.
+
+    Approvals and unknown-tool checks always run sequentially in call order so
+    their durable steps stay deterministic. When ``parallel_tool_calls`` is
+    enabled, the authorized tool bodies run concurrently with
+    ``asyncio.gather`` and their results are returned in call order.
+    """
+    results: List[Optional[Tuple[str, bool]]] = [None] * len(turn.tool_calls)
+    if parallel_tool_calls and len(turn.tool_calls) > 1:
+        pending: List[Tuple[int, AgentToolCall]] = []
+        for index, (call_id, call) in enumerate(zip(call_ids, turn.tool_calls)):
+            content, should_run = await _authorize_tool_async(
+                cls,
+                call,
+                call_id,
+                step=step,
+                index=index,
+                step_name=step_name,
+                selected=selected,
+                exposed=exposed,
+                approve=approve,
+                approval_timeout_seconds=approval_timeout_seconds,
+                approval_on_timeout=approval_on_timeout,
+                on_tool_error=on_tool_error,
+                max_tool_result_chars=max_tool_result_chars,
+            )
+            if should_run:
+                pending.append((index, call))
+            else:
+                assert content is not None
+                results[index] = (content, False)
+        if pending:
+            outcomes = await asyncio.gather(
+                *(
+                    _run_tool_async(
+                        cls,
+                        call,
+                        on_tool_error=on_tool_error,
+                        max_tool_result_chars=max_tool_result_chars,
+                    )
+                    for _, call in pending
+                ),
+                return_exceptions=True,
+            )
+            for (index, _), outcome in zip(pending, outcomes):
+                if isinstance(outcome, BaseException):
+                    raise outcome
+                results[index] = outcome
+    else:
+        for index, (call_id, call) in enumerate(zip(call_ids, turn.tool_calls)):
+            results[index] = await _execute_tool_async(
+                cls,
+                call,
+                call_id,
+                step=step,
+                index=index,
+                step_name=step_name,
+                selected=selected,
+                exposed=exposed,
+                approve=approve,
+                approval_timeout_seconds=approval_timeout_seconds,
+                approval_on_timeout=approval_on_timeout,
+                on_tool_error=on_tool_error,
+                max_tool_result_chars=max_tool_result_chars,
+            )
+    finalized: List[Tuple[str, bool]] = []
+    for result in results:
+        assert result is not None
+        finalized.append(result)
+    return finalized
+
+
 async def run_agent_async(
     cls: Any,
     model: Callable[..., Any],
@@ -803,6 +964,7 @@ async def run_agent_async(
     tools: Optional[Iterable[str]] = None,
     tool_style: str = "openai",
     max_steps: int = DEFAULT_MAX_STEPS,
+    parallel_tool_calls: bool = False,
     approve_tools: Optional[Iterable[str]] = None,
     approval_timeout_seconds: float = 60.0,
     approval_on_timeout: str = "deny",
@@ -818,7 +980,10 @@ async def run_agent_async(
     """Async variant of :func:`run_agent`, for async workflow bodies.
 
     ``model`` may be a sync or async callable; async tools are awaited and
-    approvals use ``await_approval_async``.
+    approvals use ``await_approval_async``. With ``parallel_tool_calls=True``
+    and more than one tool call in a model turn, the tool calls run
+    concurrently and their results are fed back to the model in the original
+    call order. Approvals are still requested sequentially in call order.
     """
     selected, schemas, approve, messages = _prepare(
         cls,
@@ -827,6 +992,7 @@ async def run_agent_async(
         tools,
         tool_style,
         max_steps,
+        parallel_tool_calls,
         approve_tools,
         approval_timeout_seconds,
         approval_on_timeout,
@@ -861,22 +1027,24 @@ async def run_agent_async(
             )
         call_ids = _call_ids(step_name, step, turn)
         messages.append(_assistant_tool_message(turn, call_ids))
-        for index, (call_id, call) in enumerate(zip(call_ids, turn.tool_calls)):
-            content, executed = await _execute_tool_async(
-                cls,
-                call,
-                call_id,
-                step=step,
-                index=index,
-                step_name=step_name,
-                selected=selected,
-                exposed=exposed,
-                approve=approve,
-                approval_timeout_seconds=approval_timeout_seconds,
-                approval_on_timeout=approval_on_timeout,
-                on_tool_error=on_tool_error,
-                max_tool_result_chars=max_tool_result_chars,
-            )
+        turn_results = await _execute_turn_tools_async(
+            cls,
+            turn,
+            call_ids,
+            step=step,
+            step_name=step_name,
+            selected=selected,
+            exposed=exposed,
+            approve=approve,
+            approval_timeout_seconds=approval_timeout_seconds,
+            approval_on_timeout=approval_on_timeout,
+            on_tool_error=on_tool_error,
+            max_tool_result_chars=max_tool_result_chars,
+            parallel_tool_calls=parallel_tool_calls,
+        )
+        for (call_id, call), (content, executed) in zip(
+            zip(call_ids, turn.tool_calls), turn_results
+        ):
             if executed:
                 tool_calls_used += 1
             messages.append(

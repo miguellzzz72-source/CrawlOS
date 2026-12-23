@@ -2129,6 +2129,7 @@ class CRAWLOS:
         tools: Optional[Iterable[str]] = None,
         tool_style: str = "openai",
         max_steps: int = 10,
+        parallel_tool_calls: bool = False,
         approve_tools: Optional[Iterable[str]] = None,
         approval_timeout_seconds: float = 60.0,
         approval_on_timeout: str = "deny",
@@ -2176,6 +2177,12 @@ class CRAWLOS:
             Maximum number of model turns. If the model still requests tool
             calls on the last allowed turn, ``CRAWLOSException`` is raised
             before executing them.
+        parallel_tool_calls:
+            When true, multiple tool calls requested in a single model turn run
+            concurrently in async workflows (:meth:`run_agent_async`), with
+            results fed back to the model in the original call order. Approvals
+            are still requested sequentially in call order. Sync workflows
+            always execute tool calls sequentially.
         approve_tools:
             Tool names that require human approval through
             :meth:`await_approval` before running. A rejected call is fed back
@@ -2210,6 +2217,7 @@ class CRAWLOS:
             tools=tools,
             tool_style=tool_style,
             max_steps=max_steps,
+            parallel_tool_calls=parallel_tool_calls,
             approve_tools=approve_tools,
             approval_timeout_seconds=approval_timeout_seconds,
             approval_on_timeout=approval_on_timeout,
@@ -2233,6 +2241,7 @@ class CRAWLOS:
         tools: Optional[Iterable[str]] = None,
         tool_style: str = "openai",
         max_steps: int = 10,
+        parallel_tool_calls: bool = False,
         approve_tools: Optional[Iterable[str]] = None,
         approval_timeout_seconds: float = 60.0,
         approval_on_timeout: str = "deny",
@@ -2248,7 +2257,9 @@ class CRAWLOS:
         """Async version of :meth:`run_agent`, for async workflow bodies.
 
         ``model`` may be synchronous or asynchronous; async tools are awaited
-        and approvals use :meth:`await_approval_async`.
+        and approvals use :meth:`await_approval_async`. Set
+        ``parallel_tool_calls=True`` to run multiple tool calls from one model
+        turn concurrently (results are fed back in call order).
         """
         from ._agent_loop import run_agent_async
 
@@ -2260,6 +2271,7 @@ class CRAWLOS:
             tools=tools,
             tool_style=tool_style,
             max_steps=max_steps,
+            parallel_tool_calls=parallel_tool_calls,
             approve_tools=approve_tools,
             approval_timeout_seconds=approval_timeout_seconds,
             approval_on_timeout=approval_on_timeout,

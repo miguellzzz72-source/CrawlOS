@@ -559,6 +559,7 @@ def test_run_agent_max_steps_and_validation(crawlos: CRAWLOS) -> None:
     invalid_calls: List[Any] = [
         (123, "prompt must be a string", {}),
         ("go", "max_steps", {"max_steps": 0}),
+        ("go", "parallel_tool_calls", {"parallel_tool_calls": "yes"}),
         ("go", "on_tool_error", {"on_tool_error": "ignore"}),
         ("go", "tool schema style", {"tool_style": "xml"}),
         ("go", "not a string", {"tools": "ping"}),
@@ -780,3 +781,192 @@ async def test_run_agent_async_approval(
     client.approve(handle.workflow_id, topic, approver="joao")
     assert await handle.get_result() == "deployed"
     assert executed == ["prod"]
+
+
+# ---------------------------------------------------------------------------
+# Parallel tool calls
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_run_agent_async_parallel_tool_calls(crawlos: CRAWLOS) -> None:
+    started = {"left": asyncio.Event(), "right": asyncio.Event()}
+    calls: List[str] = []
+
+    @CRAWLOS.tool()
+    async def left(value: str) -> str:
+        calls.append(f"left:{value}")
+        started["left"].set()
+        await asyncio.wait_for(started["right"].wait(), timeout=2)
+        return f"L:{value}"
+
+    @CRAWLOS.tool()
+    async def right(value: str) -> str:
+        calls.append(f"right:{value}")
+        started["right"].set()
+        await asyncio.wait_for(started["left"].wait(), timeout=2)
+        return f"R:{value}"
+
+    responses: List[Any] = [
+        {
+            "tool_calls": [
+                {"name": "left", "arguments": {"value": "a"}, "id": "call_l"},
+                {"name": "right", "arguments": {"value": "b"}, "id": "call_r"},
+            ],
+            "usage": {"prompt_tokens": 20, "completion_tokens": 5},
+        },
+        {
+            "final": "both done",
+            "usage": {"prompt_tokens": 10, "completion_tokens": 2},
+        },
+    ]
+
+    async def model(messages: List[Dict[str, Any]], tools: List[Dict[str, Any]]) -> Any:
+        return responses.pop(0)
+
+    @CRAWLOS.workflow(budget={"max_tool_calls": 4, "max_tokens": 1000})
+    async def run() -> Any:
+        result = await CRAWLOS.run_agent_async(
+            model,
+            "run both",
+            tools=["left", "right"],
+            parallel_tool_calls=True,
+            return_transcript=True,
+        )
+        return result, await CRAWLOS.get_budget_async()
+
+    handle = await CRAWLOS.start_workflow_async(run)
+    result, budget = await handle.get_result()
+    assert result.output == "both done"
+    assert result.steps == 2
+    assert result.tool_calls == 2
+    # Both tools ran concurrently: each awaited the other's event, which would
+    # time out if they had been executed sequentially.
+    assert sorted(calls) == ["left:a", "right:b"]
+    tool_messages = [m for m in result.messages if m["role"] == "tool"]
+    assert [m["tool_call_id"] for m in tool_messages] == ["call_l", "call_r"]
+    assert [json.loads(m["content"]) for m in tool_messages] == ["L:a", "R:b"]
+    assert budget["usage"] == {"tokens": 37, "cost_usd": 0.0, "tool_calls": 2}
+
+    # Replaying the persisted run returns the same result without running the
+    # model or the tools again.
+    replayed_handle = reexecute_workflow_by_id(crawlos, handle.workflow_id)
+    replayed, replayed_budget = replayed_handle.get_result()
+    assert replayed.output == "both done"
+    assert replayed.tool_calls == 2
+    assert sorted(calls) == ["left:a", "right:b"]
+    assert replayed_budget["usage"] == {
+        "tokens": 37,
+        "cost_usd": 0.0,
+        "tool_calls": 2,
+    }
+
+
+@pytest.mark.asyncio
+async def test_run_agent_async_parallel_approval_and_rejection(
+    crawlos: CRAWLOS, client: CRAWLOSClient
+) -> None:
+    executed: List[str] = []
+
+    @CRAWLOS.tool()
+    async def read_item(name: str) -> str:
+        executed.append(f"read:{name}")
+        return f"read {name}"
+
+    @CRAWLOS.tool()
+    async def delete_item(name: str) -> str:
+        executed.append(f"delete:{name}")
+        return f"deleted {name}"
+
+    topic = "agent.tool.delete_item.0.1"
+    responses: List[Any] = [
+        {
+            "tool_calls": [
+                {"name": "read_item", "arguments": {"name": "a"}, "id": "call_1"},
+                {"name": "delete_item", "arguments": {"name": "b"}, "id": "call_2"},
+            ]
+        },
+        {"final": "finished"},
+    ]
+
+    async def model(messages: List[Dict[str, Any]], tools: List[Dict[str, Any]]) -> Any:
+        return responses.pop(0)
+
+    @CRAWLOS.workflow()
+    async def run() -> Any:
+        return await CRAWLOS.run_agent_async(
+            model,
+            "read and delete",
+            tools=["read_item", "delete_item"],
+            parallel_tool_calls=True,
+            approve_tools=["delete_item"],
+            approval_timeout_seconds=10,
+            return_transcript=True,
+        )
+
+    def wait_for_pending(workflow_id: str) -> None:
+        def check() -> bool:
+            approval = client.get_approval(workflow_id, topic)
+            if approval is None or approval.get("status") != "pending":
+                raise AssertionError(f"not pending: {approval}")
+            return True
+
+        retry_until_success(check, interval=0.02, max_attempts=200)
+
+    handle = await CRAWLOS.start_workflow_async(run)
+    await asyncio.to_thread(wait_for_pending, handle.workflow_id)
+    client.reject(handle.workflow_id, topic, approver="joao", note="no")
+    result = await handle.get_result()
+    assert result.output == "finished"
+    assert result.tool_calls == 1
+    assert executed == ["read:a"]
+    tool_messages = [m for m in result.messages if m["role"] == "tool"]
+    assert [m["tool_call_id"] for m in tool_messages] == ["call_1", "call_2"]
+    assert json.loads(tool_messages[0]["content"]) == "read a"
+    assert "rejected by the approver" in tool_messages[1]["content"]
+
+
+def test_run_agent_sync_parallel_flag_still_runs_sequentially(
+    crawlos: CRAWLOS,
+) -> None:
+    calls: List[str] = []
+
+    @CRAWLOS.tool()
+    def first(value: str) -> str:
+        calls.append(f"first:{value}")
+        return f"1:{value}"
+
+    @CRAWLOS.tool()
+    def second(value: str) -> str:
+        calls.append(f"second:{value}")
+        return f"2:{value}"
+
+    responses: List[Any] = [
+        {
+            "tool_calls": [
+                {"name": "first", "arguments": {"value": "a"}, "id": "c1"},
+                {"name": "second", "arguments": {"value": "b"}, "id": "c2"},
+            ]
+        },
+        {"final": "done"},
+    ]
+
+    def model(messages: List[Dict[str, Any]], tools: List[Dict[str, Any]]) -> Any:
+        return responses.pop(0)
+
+    @CRAWLOS.workflow()
+    def run() -> Any:
+        return CRAWLOS.run_agent(
+            model,
+            "go",
+            tools=["first", "second"],
+            parallel_tool_calls=True,
+            return_transcript=True,
+        )
+
+    result = CRAWLOS.start_workflow(run).get_result()
+    assert result.output == "done"
+    assert result.tool_calls == 2
+    assert calls == ["first:a", "second:b"]
+    tool_messages = [m for m in result.messages if m["role"] == "tool"]
+    assert [m["tool_call_id"] for m in tool_messages] == ["c1", "c2"]
