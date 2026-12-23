@@ -93,9 +93,7 @@ def validate_price(label: str, price: Optional[float]) -> Optional[float]:
         or not math.isfinite(price)
         or price < 0
     ):
-        raise CRAWLOSException(
-            f"{label} must be a non-negative number, got {price!r}"
-        )
+        raise CRAWLOSException(f"{label} must be a non-negative number, got {price!r}")
     return float(price)
 
 
@@ -221,9 +219,7 @@ def _validate_llm_options(
     validate_price("input_cost_per_1m", input_cost_per_1m)
     validate_price("output_cost_per_1m", output_cost_per_1m)
     if not isinstance(record_usage, bool):
-        raise CRAWLOSException(
-            f"record_usage must be a bool, got {record_usage!r}"
-        )
+        raise CRAWLOSException(f"record_usage must be a bool, got {record_usage!r}")
 
 
 def _ensure_sync_llm_allowed(step_name: str, record_usage: bool) -> None:
