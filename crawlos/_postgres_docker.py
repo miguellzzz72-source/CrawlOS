@@ -74,16 +74,30 @@ def check_db_connectivity(config: Dict[str, Any]) -> Optional[Exception]:
             conn.close()
 
 
+def _docker(*args: str) -> "subprocess.CompletedProcess[str]":
+    """Run a Docker CLI command without invoking a shell."""
+    return subprocess.run(
+        ["docker", *args],
+        text=True,
+        capture_output=True,
+    )
+
+
+def _docker_checked(*args: str) -> "subprocess.CompletedProcess[str]":
+    """Run a Docker CLI command without invoking a shell, raising on failure."""
+    return subprocess.run(
+        ["docker", *args],
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+
+
 def _wait_removed(container_name: str, timeout: float = 30) -> None:
     """Wait out Docker removing a container started with --rm, which finishes after stop."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        result = subprocess.run(
-            f"docker inspect {container_name}",
-            shell=True,
-            text=True,
-            capture_output=True,
-        )
+        result = _docker("inspect", container_name)
         if result.returncode != 0:
             return
         time.sleep(0.1)
@@ -99,12 +113,7 @@ def start_docker_postgres(pool_config: Dict[str, Any]) -> bool:
     try:
         # Check if the container already exists
         try:
-            result = subprocess.run(
-                f"docker inspect {container_name}",
-                shell=True,
-                text=True,
-                capture_output=True,
-            )
+            result = _docker("inspect", container_name)
 
             if result.returncode == 0:
                 # Container exists, check its status
@@ -118,9 +127,7 @@ def start_docker_postgres(pool_config: Dict[str, Any]) -> bool:
                     # Stopped and being removed: create it afresh once it is gone.
                     _wait_removed(container_name)
                 elif status == "exited":
-                    subprocess.run(
-                        f"docker start {container_name}", shell=True, check=True
-                    )
+                    _docker_checked("start", container_name)
                     logging.info(
                         f"Container '{container_name}' was stopped and has been restarted."
                     )
@@ -135,30 +142,32 @@ def start_docker_postgres(pool_config: Dict[str, Any]) -> bool:
             pass
 
         # Check if the image exists locally
-        result = subprocess.run(
-            f"docker images -q {image_name}", shell=True, text=True, capture_output=True
-        )
+        result = _docker("images", "-q", image_name)
 
         if not result.stdout.strip():
             logging.info(f"Pulling Docker image {image_name}...")
-            subprocess.run(f"docker pull {image_name}", shell=True, check=True)
+            _docker_checked("pull", image_name)
 
-        # Create and start the container
+        # Create and start the container. Arguments are passed as a list so
+        # values such as PGPASSWORD are never interpreted by a shell.
         cmd = [
-            "docker run",
+            "run",
             "-d",
-            f"--name {container_name}",
-            f"-e POSTGRES_PASSWORD={pool_config['password']}",
-            f"-e PGDATA={pg_data}",
-            f"-p {pool_config['port']}:5432",
-            f"-v {pg_data}:{pg_data}",
+            "--name",
+            container_name,
+            "-e",
+            f"POSTGRES_PASSWORD={pool_config['password']}",
+            "-e",
+            f"PGDATA={pg_data}",
+            "-p",
+            f"{int(pool_config['port'])}:5432",
+            "-v",
+            f"{pg_data}:{pg_data}",
             "--rm",
             image_name,
         ]
 
-        result = subprocess.run(
-            " ".join(cmd), shell=True, text=True, capture_output=True, check=True
-        )
+        result = _docker_checked(*cmd)
 
         container_id = result.stdout.strip()
         logging.info(f"Created container: {container_id}")
@@ -191,9 +200,7 @@ def check_docker_installed() -> bool:
         bool: True if Docker is installed and running, False otherwise.
     """
     try:
-        result = subprocess.run(
-            "docker version --format json", shell=True, capture_output=True, text=True
-        )
+        result = _docker("version", "--format", "json")
         return result.returncode == 0
     except Exception:
         return False
@@ -215,12 +222,7 @@ def stop_docker_pg() -> None:
         logger.info(f"Stopping Docker Postgres container {container_name}...")
 
         # Check if container exists
-        result = subprocess.run(
-            f"docker inspect {container_name}",
-            shell=True,
-            text=True,
-            capture_output=True,
-        )
+        result = _docker("inspect", container_name)
 
         if result.returncode == 0:
             # Container exists, check its status
@@ -229,9 +231,7 @@ def stop_docker_pg() -> None:
                 status = container_info[0]["State"]["Status"]
 
                 if status == "running":
-                    subprocess.run(
-                        f"docker stop {container_name}", shell=True, check=True
-                    )
+                    _docker_checked("stop", container_name)
                     if container_info[0]["HostConfig"].get("AutoRemove"):
                         _wait_removed(container_name)
                     logger.info(

@@ -20,9 +20,9 @@ from crawlos.cli.migration import (
 
 from .._client import CRAWLOSClient
 from .._config import _app_name_to_db_name, _is_valid_app_name, load_config
-from .._postgres_docker import start_docker_pg, stop_docker_pg
 from .._error import CRAWLOSInitializationError
 from .._logger import crawlos_logger, init_logger
+from .._postgres_docker import start_docker_pg, stop_docker_pg
 from .._sys_db import DEFAULT_RENAME_BATCH_SIZE, SystemDatabase
 from .._sys_db_postgres import PostgresSystemDatabase
 from .._utils import GlobalParams
@@ -165,13 +165,17 @@ def start() -> None:
     for command in start_commands:
         click.echo(f"Executing: {command}")
 
-        # Run the command in the child process.
-        # On Unix-like systems, set its process group
+        # Run the command in the child process. `shell=True` is intentional here:
+        # start commands come from the user's own crawlos-config.yaml and may use
+        # shell syntax (pipes, environment expansions, command chaining).
+        # On Unix-like systems, give the child its own process group so signals
+        # can be forwarded to the whole group; start_new_session is portable and
+        # avoids POSIX-only os.setsid / os.killpg attributes on Windows.
         process = subprocess.Popen(
             command,
             shell=True,
             text=True,
-            preexec_fn=os.setsid if not _on_windows() else None,
+            start_new_session=not _on_windows(),
         )
 
         def signal_handler(signum: int, frame: Any) -> None:
@@ -180,9 +184,12 @@ def start() -> None:
 
             When we receive a signal, send it to the entire process group of the child.
             """
-            # Send the signal to the child's entire process group
-            if process.poll() is None:
-                os.killpg(os.getpgid(process.pid), signum)
+            # Send the signal to the child's entire process group on POSIX.
+            if not _on_windows() and process.poll() is None:
+                killpg = getattr(os, "killpg", None)
+                getpgid = getattr(os, "getpgid", None)
+                if killpg is not None and getpgid is not None:
+                    killpg(getpgid(process.pid), signum)
 
             # Exit
             os._exit(process.returncode if process.returncode is not None else 1)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import inspect
+import io
 import json
 import pickle
 import types
@@ -96,6 +97,168 @@ class Serializer(ABC):
         return "custom_serializer"
 
 
+# Globals that must never be resolved while reading checkpoint data out of the
+# system database. A payload referencing one of these can execute arbitrary code
+# during deserialization. Application-defined classes and functions remain allowed
+# so ordinary Python values round-trip normally.
+_FORBIDDEN_MODULE_ROOTS = frozenset(
+    {
+        "os",
+        "posix",
+        "nt",
+        "subprocess",
+        "sys",
+        "ctypes",
+        "importlib",
+        "pickle",
+        "_pickle",
+        "marshal",
+        "shutil",
+        "signal",
+        "multiprocessing",
+        "pty",
+        "socket",
+        "ssl",
+        "code",
+        "codeop",
+        "runpy",
+        "pdb",
+        "bdb",
+        "urllib",
+        "http",
+        "ftplib",
+        "smtplib",
+        "webbrowser",
+        "resource",
+        "fcntl",
+        "mmap",
+        "gc",
+        "tempfile",
+        "glob",
+        "platform",
+        "builtins",
+    }
+)
+_SAFE_BUILTINS = frozenset(
+    {
+        "bool",
+        "int",
+        "float",
+        "complex",
+        "bytes",
+        "bytearray",
+        "str",
+        "tuple",
+        "list",
+        "dict",
+        "set",
+        "frozenset",
+        "slice",
+        "range",
+        "object",
+        "type",
+        "property",
+        "staticmethod",
+        "classmethod",
+        "memoryview",
+        "Exception",
+        "BaseException",
+        "ArithmeticError",
+        "AssertionError",
+        "AttributeError",
+        "BufferError",
+        "EOFError",
+        "FloatingPointError",
+        "GeneratorExit",
+        "ImportError",
+        "IndentationError",
+        "IndexError",
+        "KeyError",
+        "KeyboardInterrupt",
+        "LookupError",
+        "MemoryError",
+        "NameError",
+        "NotImplementedError",
+        "OSError",
+        "OverflowError",
+        "ReferenceError",
+        "RuntimeError",
+        "StopIteration",
+        "StopAsyncIteration",
+        "SyntaxError",
+        "SystemError",
+        "SystemExit",
+        "TabError",
+        "TypeError",
+        "UnboundLocalError",
+        "UnicodeError",
+        "UnicodeDecodeError",
+        "UnicodeEncodeError",
+        "UnicodeTranslateError",
+        "ValueError",
+        "ZeroDivisionError",
+        "Warning",
+        "UserWarning",
+        "DeprecationWarning",
+        "PendingDeprecationWarning",
+        "SyntaxWarning",
+        "RuntimeWarning",
+        "FutureWarning",
+        "ImportWarning",
+        "UnicodeWarning",
+        "BytesWarning",
+        "ResourceWarning",
+        "IOError",
+        "EnvironmentError",
+        "BlockingIOError",
+        "BrokenPipeError",
+        "ChildProcessError",
+        "ConnectionError",
+        "ConnectionAbortedError",
+        "ConnectionRefusedError",
+        "ConnectionResetError",
+        "FileExistsError",
+        "FileNotFoundError",
+        "InterruptedError",
+        "IsADirectoryError",
+        "NotADirectoryError",
+        "PermissionError",
+        "ProcessLookupError",
+        "TimeoutError",
+    }
+)
+_FORBIDDEN_QUALNAMES = frozenset(
+    {
+        "operator.attrgetter",
+        "operator.itemgetter",
+        "operator.methodcaller",
+        "functools.reduce",
+    }
+)
+
+
+class _RestrictedUnpickler(pickle.Unpickler):
+    """Unpickler that refuses globals capable of executing arbitrary code."""
+
+    def find_class(self, module: str, name: str) -> Any:
+        root = module.split(".", 1)[0]
+        if root in _FORBIDDEN_MODULE_ROOTS:
+            if root == "builtins":
+                if name not in _SAFE_BUILTINS:
+                    raise pickle.UnpicklingError(
+                        f"Refusing to deserialize forbidden builtin: {name}"
+                    )
+            else:
+                raise pickle.UnpicklingError(
+                    f"Refusing to deserialize global from module: {module}"
+                )
+        if f"{module}.{name}" in _FORBIDDEN_QUALNAMES:
+            raise pickle.UnpicklingError(
+                f"Refusing to deserialize forbidden global: {module}.{name}"
+            )
+        return super().find_class(module, name)
+
+
 class DefaultSerializer(Serializer):
 
     def serialize(self, data: Any) -> str:
@@ -109,7 +272,7 @@ class DefaultSerializer(Serializer):
 
     def deserialize(cls, serialized_data: str) -> Any:
         pickled_data: bytes = base64.b64decode(serialized_data)
-        return pickle.loads(pickled_data)
+        return _RestrictedUnpickler(io.BytesIO(pickled_data)).load()
 
     def name(self) -> str:
         return "py_pickle"
@@ -229,7 +392,10 @@ def serialize_value_as(
     if serialization == CRAWLOSPortableJSON.name():
         return CRAWLOSPortableJSON.serialize(value), CRAWLOSPortableJSON.name()
     if serialization == CRAWLOSDefaultSerializer.name():
-        return CRAWLOSDefaultSerializer.serialize(value), CRAWLOSDefaultSerializer.name()
+        return (
+            CRAWLOSDefaultSerializer.serialize(value),
+            CRAWLOSDefaultSerializer.name(),
+        )
     if serialization is not None and serialization != serializer.name():
         raise TypeError(f"Serialization {serialization} is not available")
     return serializer.serialize(value), serializer.name()
@@ -283,7 +449,9 @@ def deserialize_args(
             args["namedArgs"] = {}
         return {"args": tuple(args["positionalArgs"]), "kwargs": args["namedArgs"]}
     if serialization == CRAWLOSDefaultSerializer.name():
-        return cast(WorkflowInputs, CRAWLOSDefaultSerializer.deserialize(serialized_value))
+        return cast(
+            WorkflowInputs, CRAWLOSDefaultSerializer.deserialize(serialized_value)
+        )
     if serialization is not None and serialization != serializer.name():
         raise TypeError(f"Serialization {serialization} is not available")
     return cast(WorkflowInputs, serializer.deserialize(serialized_value))
@@ -346,7 +514,10 @@ def coerce_portable_args_to_hints(
     # Drop the leading self/cls parameter for class/instance methods, whose stored
     # arguments don't include the bound class argument.
     fi = get_func_info(wf_func)
-    if fi is not None and fi.func_type in (CRAWLOSFuncType.Class, CRAWLOSFuncType.Instance):
+    if fi is not None and fi.func_type in (
+        CRAWLOSFuncType.Class,
+        CRAWLOSFuncType.Instance,
+    ):
         params = params[1:]
 
     try:
@@ -451,7 +622,10 @@ def serialize_exception(
             CRAWLOSPortableJSON.name(),
         )
     if serialization == CRAWLOSDefaultSerializer.name():
-        return CRAWLOSDefaultSerializer.serialize(value), CRAWLOSDefaultSerializer.name()
+        return (
+            CRAWLOSDefaultSerializer.serialize(value),
+            CRAWLOSDefaultSerializer.name(),
+        )
     if serialization is not None and serialization != serializer.name():
         raise TypeError(f"Serialization {serialization} is not available")
     return serializer.serialize(value), serializer.name()
@@ -466,7 +640,9 @@ def deserialize_exception(
     if serialized_value is None:
         return None
     if serialization == CRAWLOSPortableJSON.name():
-        errdata: JsonWorkflowErrorData = CRAWLOSPortableJSON.deserialize(serialized_value)
+        errdata: JsonWorkflowErrorData = CRAWLOSPortableJSON.deserialize(
+            serialized_value
+        )
         return PortableWorkflowError(
             errdata["message"],
             errdata["name"],
