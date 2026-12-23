@@ -1395,16 +1395,6 @@ class CRAWLOS:
 
             crawlos_logger.info("CRAWLOS launched!")
 
-            if self.conductor_key is None and not GlobalParams.crawlos_cloud:
-                # Hint the user to open the URL to register and set up Conductor
-                app_name = self._config["name"]
-                conductor_registration_url = (
-                    f"https://console.crawlos.dev/conductor/applications/{app_name}"
-                )
-                crawlos_logger.info(
-                    f"To view and manage workflows, connect to CRAWLOS Conductor at: {conductor_registration_url}"
-                )
-
             # Flush handlers and add OTLP to all loggers if enabled
             # to enable their export in CRAWLOS Cloud
             if GlobalParams.crawlos_cloud:
