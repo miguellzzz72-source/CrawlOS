@@ -1069,16 +1069,21 @@ def _approval_key(topic: str, attempt: int) -> str:
 
 
 def _next_approval_attempt(existing_keys: List[str], topic: str) -> int:
-    """The next 1-based attempt number for ``topic``, counting legacy keys too."""
-    legacy = f"approval:{topic}"
+    """The next 1-based attempt number for ``topic``, counting legacy keys too.
+
+    The legacy unnumbered key counts as attempt 0 (matching ``get_approval``),
+    and the next number is one past the *highest* existing attempt, not one
+    past the *count* of keys: after deletions or gaps a count-based number
+    would collide with an existing attempt key and overwrite its record.
+    """
     prefix = f"approval:{topic}:"
-    count = 0
+    highest = 0
     for key in existing_keys:
-        if key == legacy:
-            count += 1
-        elif key.startswith(prefix) and key[len(prefix) :].isdigit():
-            count += 1
-    return count + 1
+        if key.startswith(prefix):
+            suffix = key[len(prefix) :]
+            if suffix.isdigit():
+                highest = max(highest, int(suffix))
+    return highest + 1
 
 
 def _parse_approval(message: Any) -> tuple[bool, Optional[str], Optional[str]]:

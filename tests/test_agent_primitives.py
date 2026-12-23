@@ -534,9 +534,7 @@ async def test_async_budget_apis_and_decorator_budget(
 
     # The sync start path must also apply the decorator budget inside the async body.
     calls.clear()
-    budget = cast(
-        Dict[str, Any], CRAWLOS.start_workflow(decorated).get_result()
-    )
+    budget = cast(Dict[str, Any], CRAWLOS.start_workflow(decorated).get_result())
     assert calls == [1, 2]
     assert budget["usage"]["tool_calls"] == 2
     assert budget["source"] == "decorator"
@@ -982,3 +980,18 @@ async def test_async_repeated_approvals_keep_each_attempt(
     latest = client.get_approval(handle.workflow_id, "approval")
     assert latest is not None
     assert latest["attempt"] == 2
+
+
+def test_next_approval_attempt_uses_highest_not_count() -> None:
+    from crawlos._agent import _next_approval_attempt
+
+    assert _next_approval_attempt([], "t") == 1
+    # Legacy unnumbered key is attempt 0, so the first numbered attempt is 1.
+    assert _next_approval_attempt(["approval:t"], "t") == 1
+    assert _next_approval_attempt(["approval:t", "approval:t:1"], "t") == 2
+    # Gaps (e.g. a deleted attempt record) must not reuse an existing number:
+    # a count-based scheme would return 3 here and overwrite attempt 3.
+    assert _next_approval_attempt(["approval:t:1", "approval:t:3"], "t") == 4
+    # Other topics sharing a prefix must not leak into the numbering.
+    assert _next_approval_attempt(["approval:t-other:9"], "t") == 1
+    assert _next_approval_attempt(["approval:t:x"], "t") == 1
