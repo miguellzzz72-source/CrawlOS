@@ -74,23 +74,19 @@ def check_db_connectivity(config: Dict[str, Any]) -> Optional[Exception]:
             conn.close()
 
 
-def _docker(*args: str) -> "subprocess.CompletedProcess[str]":
+def _docker(*args: str, check: bool = False) -> "subprocess.CompletedProcess[str]":
     """Run a Docker CLI command without invoking a shell."""
     return subprocess.run(
         ["docker", *args],
         text=True,
         capture_output=True,
+        check=check,
     )
 
 
 def _docker_checked(*args: str) -> "subprocess.CompletedProcess[str]":
     """Run a Docker CLI command without invoking a shell, raising on failure."""
-    return subprocess.run(
-        ["docker", *args],
-        text=True,
-        capture_output=True,
-        check=True,
-    )
+    return _docker(*args, check=True)
 
 
 def _wait_removed(container_name: str, timeout: float = 30) -> None:
