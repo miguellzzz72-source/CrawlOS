@@ -81,6 +81,10 @@ def test_default_serializer_rejects_io_open() -> None:
         b"c__builtin__\neval\n(S'1 + 1'\ntR.",
         b"c__builtin__\nexec\n(S'x = 1'\ntR.",
         b"cexceptions\neval\n(S'1 + 1'\ntR.",
+        # io.open pickles under its C module name "_io" in default protocol;
+        # protocol 0 streams can also spell it directly as io or _io.
+        b"c_io\nopen\n(S'/tmp/crawlos-should-not-exist'\ntR.",
+        b"cio\nopen\n(S'/tmp/crawlos-should-not-exist'\ntR.",
     ],
 )
 def test_default_serializer_rejects_builtin_alias_payloads(payload: bytes) -> None:

@@ -156,6 +156,9 @@ _MODULE_ALIASES = {
     # Builtin *functions* in the operator module pickle under their C module
     # name ("_operator.call"), unlike the classes ("operator.attrgetter").
     "_operator": "operator",
+    # io.open / io.open_code are C functions whose __module__ is "_io", so
+    # pickle records "_io.open" / "_io.open_code" in the stream.
+    "_io": "io",
 }
 _SAFE_BUILTINS = frozenset(
     {
