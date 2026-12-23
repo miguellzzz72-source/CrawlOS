@@ -1,4 +1,5 @@
 from . import _error as error
+from ._agent_loop import AgentResult, AgentToolCall, AgentTurn, parse_agent_turn
 from ._client import CRAWLOSClient, EnqueueOptions
 from ._error import CRAWLOSApprovalTimeoutError, CRAWLOSBudgetExceededError
 from ._context import (
@@ -49,6 +50,10 @@ from ._workflow_archive import WorkflowArchive
 from .cli.migration import run_crawlos_database_migrations
 
 __all__ = [
+    "AgentResult",
+    "AgentToolCall",
+    "AgentTurn",
+    "parse_agent_turn",
     "CRAWLOSConfig",
     "CRAWLOS",
     "CRAWLOSClient",

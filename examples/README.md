@@ -12,10 +12,17 @@ python examples/support_refund_agent.py
 python examples/sales_proposal_agent.py
 python examples/form_automation_agent.py
 python examples/llm_agent_loop.py
+python examples/durable_agent.py
 python examples/durable_llm_agent.py
 python examples/mcp_agent.py
 python examples/exactly_once_demo.py
 ```
+
+`durable_agent.py` uses the built-in `CRAWLOS.run_agent()` loop with a fake
+OpenAI-style model: each model turn is checkpointed as a durable LLM step, tool
+calls run through `CRAWLOS.call_tool`, token usage is charged to the workflow
+budget, and `issue_refund` waits for human approval before running (the example
+approves it automatically through `CRAWLOSClient`).
 
 `durable_llm_agent.py` shows `@CRAWLOS.llm()` and `CRAWLOS.call_llm_async()`:
 a fake OpenAI-style response, an async Anthropic-style stream and a Google

@@ -23,6 +23,7 @@ from typing import (
     Dict,
     Generator,
     Generic,
+    Iterable,
     List,
     Optional,
     Protocol,
@@ -2116,6 +2117,160 @@ class CRAWLOS:
             record_usage=record_usage,
             step_options=step_options,
             name=name,
+        )
+
+    @classmethod
+    def run_agent(
+        cls,
+        model: Callable[..., Any],
+        prompt: str,
+        *,
+        system_prompt: Optional[str] = None,
+        tools: Optional[Iterable[str]] = None,
+        tool_style: str = "openai",
+        max_steps: int = 10,
+        approve_tools: Optional[Iterable[str]] = None,
+        approval_timeout_seconds: float = 60.0,
+        approval_on_timeout: str = "deny",
+        on_tool_error: str = "return",
+        provider: str = "auto",
+        input_cost_per_1m: Optional[float] = None,
+        output_cost_per_1m: Optional[float] = None,
+        record_usage: bool = True,
+        step_name: str = "agent",
+        return_transcript: bool = False,
+        max_tool_result_chars: Optional[int] = None,
+    ) -> Any:
+        """Run a durable tool-calling agent loop inside the current workflow.
+
+        ``model(messages, tools)`` is called once per turn as a checkpointed
+        LLM step: the response is replayed from the checkpoint on recovery
+        (never calling the model again) and token usage is charged to the
+        active budget. Each tool call the model requests runs through
+        :meth:`call_tool`, so it is checkpointed once per run and counts
+        against ``max_tool_calls``.
+
+        ``messages`` follows the OpenAI chat format (``system``/``user``/
+        ``assistant`` with ``tool_calls`` and ``tool`` results) and ``tools``
+        is the schema list for ``tool_style`` (``"openai"`` or
+        ``"anthropic"``). Responses may be strings, normalized dicts
+        (``{"tool_calls": [{"name", "arguments"}]}`` or ``{"final": ...}``),
+        OpenAI Chat Completions, OpenAI Responses API outputs or Anthropic
+        Messages; see :func:`crawlos.parse_agent_turn`.
+
+        Parameters
+        ----------
+        model:
+            Callable ``(messages, tools) -> response``. Must be synchronous
+            here; use :meth:`run_agent_async` for async models.
+        prompt:
+            User prompt that starts the conversation.
+        system_prompt:
+            Optional system message prepended to the conversation.
+        tools:
+            Tool names to expose. Defaults to every registered tool; unknown
+            names raise ``CRAWLOSException``.
+        tool_style:
+            Schema style passed to :meth:`tool_schemas`.
+        max_steps:
+            Maximum number of model turns. If the model still requests tool
+            calls on the last allowed turn, ``CRAWLOSException`` is raised
+            before executing them.
+        approve_tools:
+            Tool names that require human approval through
+            :meth:`await_approval` before running. A rejected call is fed back
+            to the model as an error result and the loop continues.
+        approval_timeout_seconds / approval_on_timeout:
+            Passed to :meth:`await_approval`.
+        on_tool_error:
+            ``"return"`` (default) feeds tool exceptions and unknown tool
+            names back to the model as ``{"error": ...}``; ``"raise"``
+            propagates them. Budget errors are always raised.
+        provider / input_cost_per_1m / output_cost_per_1m / record_usage:
+            LLM usage accounting options passed to :meth:`call_llm`. With an
+            active budget each model response must include usage information
+            (or pass ``record_usage=False``), as with :meth:`call_llm`.
+        step_name:
+            Prefix for the LLM step names (``"<step_name>.llm.<n>"``) and
+            approval topics.
+        return_transcript:
+            Return an :class:`crawlos.AgentResult` with the final output,
+            full message transcript, number of turns and executed tool calls
+            instead of only the output.
+        max_tool_result_chars:
+            Optional cap on each tool result string fed back to the model.
+        """
+        from ._agent_loop import run_agent
+
+        return run_agent(
+            cls,
+            model,
+            prompt,
+            system_prompt=system_prompt,
+            tools=tools,
+            tool_style=tool_style,
+            max_steps=max_steps,
+            approve_tools=approve_tools,
+            approval_timeout_seconds=approval_timeout_seconds,
+            approval_on_timeout=approval_on_timeout,
+            on_tool_error=on_tool_error,
+            provider=provider,
+            input_cost_per_1m=input_cost_per_1m,
+            output_cost_per_1m=output_cost_per_1m,
+            record_usage=record_usage,
+            step_name=step_name,
+            return_transcript=return_transcript,
+            max_tool_result_chars=max_tool_result_chars,
+        )
+
+    @classmethod
+    async def run_agent_async(
+        cls,
+        model: Callable[..., Any],
+        prompt: str,
+        *,
+        system_prompt: Optional[str] = None,
+        tools: Optional[Iterable[str]] = None,
+        tool_style: str = "openai",
+        max_steps: int = 10,
+        approve_tools: Optional[Iterable[str]] = None,
+        approval_timeout_seconds: float = 60.0,
+        approval_on_timeout: str = "deny",
+        on_tool_error: str = "return",
+        provider: str = "auto",
+        input_cost_per_1m: Optional[float] = None,
+        output_cost_per_1m: Optional[float] = None,
+        record_usage: bool = True,
+        step_name: str = "agent",
+        return_transcript: bool = False,
+        max_tool_result_chars: Optional[int] = None,
+    ) -> Any:
+        """Async version of :meth:`run_agent`, for async workflow bodies.
+
+        ``model`` may be synchronous or asynchronous; async tools are awaited
+        and approvals use :meth:`await_approval_async`.
+        """
+        from ._agent_loop import run_agent_async
+
+        return await run_agent_async(
+            cls,
+            model,
+            prompt,
+            system_prompt=system_prompt,
+            tools=tools,
+            tool_style=tool_style,
+            max_steps=max_steps,
+            approve_tools=approve_tools,
+            approval_timeout_seconds=approval_timeout_seconds,
+            approval_on_timeout=approval_on_timeout,
+            on_tool_error=on_tool_error,
+            provider=provider,
+            input_cost_per_1m=input_cost_per_1m,
+            output_cost_per_1m=output_cost_per_1m,
+            record_usage=record_usage,
+            step_name=step_name,
+            return_transcript=return_transcript,
+            max_tool_result_chars=max_tool_result_chars,
         )
 
     @classmethod
