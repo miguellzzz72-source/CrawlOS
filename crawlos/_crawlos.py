@@ -60,6 +60,7 @@ from crawlos._workflow_commands import (
     take_fork_workflow_id,
 )
 
+from ._agent_loop import DEFAULT_MAX_STEPS, DEFAULT_STEP_NAME
 from ._class_property import classproperty
 from ._core import (
     DEFAULT_MAX_RETRY_INTERVAL_SECONDS,
@@ -2130,7 +2131,7 @@ class CRAWLOS:
         history: Optional[Iterable[Mapping[str, Any]]] = None,
         tools: Optional[Iterable[str]] = None,
         tool_style: str = "openai",
-        max_steps: int = 10,
+        max_steps: int = DEFAULT_MAX_STEPS,
         parallel_tool_calls: bool = False,
         approve_tools: Optional[Iterable[str]] = None,
         approval_timeout_seconds: float = 60.0,
@@ -2140,7 +2141,7 @@ class CRAWLOS:
         input_cost_per_1m: Optional[float] = None,
         output_cost_per_1m: Optional[float] = None,
         record_usage: bool = True,
-        step_name: str = "agent",
+        step_name: str = DEFAULT_STEP_NAME,
         return_transcript: bool = False,
         max_tool_result_chars: Optional[int] = None,
     ) -> Any:
@@ -2256,7 +2257,7 @@ class CRAWLOS:
         history: Optional[Iterable[Mapping[str, Any]]] = None,
         tools: Optional[Iterable[str]] = None,
         tool_style: str = "openai",
-        max_steps: int = 10,
+        max_steps: int = DEFAULT_MAX_STEPS,
         parallel_tool_calls: bool = False,
         approve_tools: Optional[Iterable[str]] = None,
         approval_timeout_seconds: float = 60.0,
@@ -2266,7 +2267,7 @@ class CRAWLOS:
         input_cost_per_1m: Optional[float] = None,
         output_cost_per_1m: Optional[float] = None,
         record_usage: bool = True,
-        step_name: str = "agent",
+        step_name: str = DEFAULT_STEP_NAME,
         return_transcript: bool = False,
         max_tool_result_chars: Optional[int] = None,
     ) -> Any:
