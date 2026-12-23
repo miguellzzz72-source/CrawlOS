@@ -23,19 +23,27 @@ The adapter converts CrawlOS's OpenAI-style conversation transcript into
 Anthropic ``tool_use`` / ``tool_result`` content blocks and lifts the system
 message into Anthropic's top-level ``system`` parameter, so the same tool
 definitions and agent loop work with either provider. Requires the optional
-``anthropic`` package (``pip install anthropic``) and either a pre-configured
+``anthropic`` package (``pip install 'crawlos[anthropic]'``) and either a
 client or the usual ``ANTHROPIC_API_KEY`` environment variable. Use
 :func:`anthropic_model_async` inside async workflow bodies.
 """
 
 from __future__ import annotations
 
-import inspect
 import json
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Dict, List, Optional, Tuple
 
 from .._error import CRAWLOSException
+from ._common import (
+    async_response,
+    expect_sync_response,
+    parse_arguments,
+    plain_response,
+    resolve_client,
+    validate_model_name,
+    validate_temperature,
+)
 
 try:  # pragma: no cover - import availability depends on the optional extra
     from anthropic import Anthropic as _Anthropic
@@ -52,25 +60,9 @@ def _require_anthropic(*, is_async: bool) -> Any:
     if cls is None:
         raise CRAWLOSException(
             "The Anthropic provider adapter requires the 'anthropic' package. "
-            "Install it with: pip install anthropic"
+            "Install it with: pip install 'crawlos[anthropic]'"
         )
     return cls
-
-
-def _validate_model_name(model: Any) -> str:
-    if not isinstance(model, str) or not model:
-        raise CRAWLOSException(f"model must be a non-empty string, got {model!r}")
-    return model
-
-
-def _validate_temperature(temperature: Any) -> Optional[float]:
-    if temperature is None:
-        return None
-    if isinstance(temperature, bool) or not isinstance(temperature, (int, float)):
-        raise CRAWLOSException(
-            f"temperature must be a number or None, got {temperature!r}"
-        )
-    return float(temperature)
 
 
 def _validate_max_tokens(max_tokens: Any) -> int:
@@ -111,42 +103,6 @@ def _normalize_tools(tools: Optional[Sequence[Any]]) -> List[Dict[str, Any]]:
             continue
         normalized.append(dict(schema))
     return normalized
-
-
-def _plain_response(response: Any) -> Any:
-    """Convert an SDK response object into a checkpoint-friendly plain value."""
-    if isinstance(response, Mapping):
-        return dict(response)
-    dump = getattr(response, "model_dump", None)
-    if callable(dump):
-        return dump()
-    return response
-
-
-def _parse_arguments(raw: Any, tool_name: Any) -> Dict[str, Any]:
-    if raw is None:
-        return {}
-    if isinstance(raw, Mapping):
-        return dict(raw)
-    if isinstance(raw, str):
-        text = raw.strip()
-        if not text:
-            return {}
-        try:
-            parsed = json.loads(text)
-        except json.JSONDecodeError as exc:
-            raise CRAWLOSException(
-                f"Invalid JSON arguments for tool {tool_name!r}: {raw!r}"
-            ) from exc
-        if not isinstance(parsed, Mapping):
-            raise CRAWLOSException(
-                f"Arguments for tool {tool_name!r} must be a JSON object, "
-                f"got {type(parsed).__name__}"
-            )
-        return dict(parsed)
-    raise CRAWLOSException(
-        f"Unsupported arguments type for tool {tool_name!r}: " f"{type(raw).__name__}"
-    )
 
 
 def to_anthropic_messages(
@@ -238,7 +194,7 @@ def to_anthropic_messages(
                         "type": "tool_use",
                         "id": call_id,
                         "name": name,
-                        "input": _parse_arguments(function.get("arguments"), name),
+                        "input": parse_arguments(function.get("arguments"), name),
                     }
                 )
             converted.append({"role": "assistant", "content": blocks})
@@ -317,25 +273,17 @@ def anthropic_model(
         **request_options: Extra keyword arguments forwarded to
             ``client.messages.create``.
     """
-    model_name = _validate_model_name(model)
+    model_name = validate_model_name(model)
     validated_max_tokens = _validate_max_tokens(max_tokens)
-    validated_temperature = _validate_temperature(temperature)
+    validated_temperature = validate_temperature(temperature)
     holder: List[Any] = []
 
     def call(
         messages: Sequence[Mapping[str, Any]], tools: Optional[Sequence[Any]] = None
     ) -> Any:
-        if not holder:
-            if client is not None:
-                holder.append(client)
-            else:
-                client_cls = _require_anthropic(is_async=False)
-                try:
-                    holder.append(client_cls())
-                except Exception as exc:
-                    raise CRAWLOSException(
-                        f"Could not create an Anthropic client: {exc}"
-                    ) from exc
+        active_client = resolve_client(
+            holder, client, lambda: _require_anthropic(is_async=False)(), "Anthropic"
+        )
         kwargs = _request_kwargs(
             model_name,
             messages,
@@ -344,16 +292,9 @@ def anthropic_model(
             validated_temperature,
             request_options,
         )
-        raw = holder[0].messages.create(**kwargs)
-        if inspect.isawaitable(raw):
-            if inspect.iscoroutine(raw):
-                raw.close()
-            raise CRAWLOSException(
-                "anthropic_model received an awaitable response from its "
-                "client; use anthropic_model_async with an AsyncAnthropic "
-                "client (or pass a synchronous Anthropic client)"
-            )
-        return _plain_response(raw)
+        raw = active_client.messages.create(**kwargs)
+        raw = expect_sync_response(raw, "anthropic_model", "anthropic_model_async")
+        return plain_response(raw)
 
     return call
 
@@ -372,25 +313,17 @@ def anthropic_model_async(
     ``client.messages.create``. Pass an ``anthropic.AsyncAnthropic`` client or
     let the adapter create one lazily from the environment.
     """
-    model_name = _validate_model_name(model)
+    model_name = validate_model_name(model)
     validated_max_tokens = _validate_max_tokens(max_tokens)
-    validated_temperature = _validate_temperature(temperature)
+    validated_temperature = validate_temperature(temperature)
     holder: List[Any] = []
 
     async def call(
         messages: Sequence[Mapping[str, Any]], tools: Optional[Sequence[Any]] = None
     ) -> Any:
-        if not holder:
-            if client is not None:
-                holder.append(client)
-            else:
-                client_cls = _require_anthropic(is_async=True)
-                try:
-                    holder.append(client_cls())
-                except Exception as exc:
-                    raise CRAWLOSException(
-                        f"Could not create an Anthropic client: {exc}"
-                    ) from exc
+        active_client = resolve_client(
+            holder, client, lambda: _require_anthropic(is_async=True)(), "Anthropic"
+        )
         kwargs = _request_kwargs(
             model_name,
             messages,
@@ -399,14 +332,8 @@ def anthropic_model_async(
             validated_temperature,
             request_options,
         )
-        raw = holder[0].messages.create(**kwargs)
-        if not inspect.isawaitable(raw):
-            raise CRAWLOSException(
-                "anthropic_model_async received a non-awaitable response from "
-                "its client; use anthropic_model with a synchronous Anthropic "
-                "client (or pass an AsyncAnthropic client)"
-            )
-        response = await raw
-        return _plain_response(response)
+        raw = active_client.messages.create(**kwargs)
+        response = await async_response(raw, "anthropic_model", "anthropic_model_async")
+        return plain_response(response)
 
     return call

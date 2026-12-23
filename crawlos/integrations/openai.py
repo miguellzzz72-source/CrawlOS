@@ -17,18 +17,25 @@ Usage::
         model = openai_model("gpt-4o-mini")
         return CRAWLOS.run_agent(model, ticket, tools=["lookup_order"])
 
-Requires the optional ``openai`` package (``pip install openai``) and either a
-pre-configured client or the usual ``OPENAI_API_KEY`` environment variable.
+Requires the optional ``openai`` package (``pip install 'crawlos[openai]'``) and
+the usual ``OPENAI_API_KEY`` environment variable, or a pre-configured client.
 Use :func:`openai_model_async` inside async workflow bodies.
 """
 
 from __future__ import annotations
 
-import inspect
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Dict, List, Optional
 
 from .._error import CRAWLOSException
+from ._common import (
+    expect_sync_response,
+    plain_response,
+    async_response,
+    resolve_client,
+    validate_model_name,
+    validate_temperature,
+)
 
 try:  # pragma: no cover - import availability depends on the optional extra
     from openai import AsyncOpenAI as _AsyncOpenAI
@@ -45,15 +52,9 @@ def _require_openai(*, is_async: bool) -> Any:
     if cls is None:
         raise CRAWLOSException(
             "The OpenAI provider adapter requires the 'openai' package. "
-            "Install it with: pip install openai"
+            "Install it with: pip install 'crawlos[openai]'"
         )
     return cls
-
-
-def _validate_model_name(model: Any) -> str:
-    if not isinstance(model, str) or not model:
-        raise CRAWLOSException(f"model must be a non-empty string, got {model!r}")
-    return model
 
 
 def _normalize_tools(tools: Optional[Sequence[Any]]) -> List[Dict[str, Any]]:
@@ -90,16 +91,6 @@ def _normalize_tools(tools: Optional[Sequence[Any]]) -> List[Dict[str, Any]]:
     return normalized
 
 
-def _plain_response(response: Any) -> Any:
-    """Convert an SDK response object into a checkpoint-friendly plain value."""
-    if isinstance(response, Mapping):
-        return dict(response)
-    dump = getattr(response, "model_dump", None)
-    if callable(dump):
-        return dump()
-    return response
-
-
 def _request_kwargs(
     model: str,
     messages: Sequence[Mapping[str, Any]],
@@ -121,16 +112,6 @@ def _request_kwargs(
         kwargs["max_tokens"] = max_tokens
     kwargs.update(extra)
     return kwargs
-
-
-def _validate_temperature(temperature: Any) -> Optional[float]:
-    if temperature is None:
-        return None
-    if isinstance(temperature, bool) or not isinstance(temperature, (int, float)):
-        raise CRAWLOSException(
-            f"temperature must be a number or None, got {temperature!r}"
-        )
-    return float(temperature)
 
 
 def _validate_max_tokens(max_tokens: Any) -> Optional[int]:
@@ -168,25 +149,17 @@ def openai_model(
             ``client.chat.completions.create`` (for example
             ``max_completion_tokens`` or ``response_format``).
     """
-    model_name = _validate_model_name(model)
-    validated_temperature = _validate_temperature(temperature)
+    model_name = validate_model_name(model)
+    validated_temperature = validate_temperature(temperature)
     validated_max_tokens = _validate_max_tokens(max_tokens)
     holder: List[Any] = []
 
     def call(
         messages: Sequence[Mapping[str, Any]], tools: Optional[Sequence[Any]] = None
     ) -> Any:
-        if not holder:
-            if client is not None:
-                holder.append(client)
-            else:
-                client_cls = _require_openai(is_async=False)
-                try:
-                    holder.append(client_cls())
-                except Exception as exc:
-                    raise CRAWLOSException(
-                        f"Could not create an OpenAI client: {exc}"
-                    ) from exc
+        active_client = resolve_client(
+            holder, client, lambda: _require_openai(is_async=False)(), "OpenAI"
+        )
         kwargs = _request_kwargs(
             model_name,
             messages,
@@ -195,16 +168,9 @@ def openai_model(
             validated_max_tokens,
             request_options,
         )
-        raw = holder[0].chat.completions.create(**kwargs)
-        if inspect.isawaitable(raw):
-            if inspect.iscoroutine(raw):
-                raw.close()
-            raise CRAWLOSException(
-                "openai_model received an awaitable response from its client; "
-                "use openai_model_async with an AsyncOpenAI client (or pass a "
-                "synchronous OpenAI client)"
-            )
-        return _plain_response(raw)
+        raw = active_client.chat.completions.create(**kwargs)
+        raw = expect_sync_response(raw, "openai_model", "openai_model_async")
+        return plain_response(raw)
 
     return call
 
@@ -223,25 +189,17 @@ def openai_model_async(
     ``client.chat.completions.create``. Pass an ``openai.AsyncOpenAI`` client
     or let the adapter create one lazily from the environment.
     """
-    model_name = _validate_model_name(model)
-    validated_temperature = _validate_temperature(temperature)
+    model_name = validate_model_name(model)
+    validated_temperature = validate_temperature(temperature)
     validated_max_tokens = _validate_max_tokens(max_tokens)
     holder: List[Any] = []
 
     async def call(
         messages: Sequence[Mapping[str, Any]], tools: Optional[Sequence[Any]] = None
     ) -> Any:
-        if not holder:
-            if client is not None:
-                holder.append(client)
-            else:
-                client_cls = _require_openai(is_async=True)
-                try:
-                    holder.append(client_cls())
-                except Exception as exc:
-                    raise CRAWLOSException(
-                        f"Could not create an OpenAI client: {exc}"
-                    ) from exc
+        active_client = resolve_client(
+            holder, client, lambda: _require_openai(is_async=True)(), "OpenAI"
+        )
         kwargs = _request_kwargs(
             model_name,
             messages,
@@ -250,14 +208,8 @@ def openai_model_async(
             validated_max_tokens,
             request_options,
         )
-        raw = holder[0].chat.completions.create(**kwargs)
-        if not inspect.isawaitable(raw):
-            raise CRAWLOSException(
-                "openai_model_async received a non-awaitable response from its "
-                "client; use openai_model with a synchronous OpenAI client (or "
-                "pass an AsyncOpenAI client)"
-            )
-        response = await raw
-        return _plain_response(response)
+        raw = active_client.chat.completions.create(**kwargs)
+        response = await async_response(raw, "openai_model", "openai_model_async")
+        return plain_response(response)
 
     return call

@@ -264,7 +264,7 @@ async def test_openai_model_async_adapter(crawlos: CRAWLOS) -> None:
 def test_openai_adapter_requires_package(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(openai_integration, "_OpenAI", None)
     model = openai_model("gpt-test")
-    with pytest.raises(CRAWLOSException, match="pip install openai"):
+    with pytest.raises(CRAWLOSException, match="crawlos\\[openai\\]"):
         model([{"role": "user", "content": "hi"}], [])
 
 
@@ -274,7 +274,7 @@ async def test_openai_async_adapter_requires_package(
 ) -> None:
     monkeypatch.setattr(openai_integration, "_AsyncOpenAI", None)
     model = openai_model_async("gpt-test")
-    with pytest.raises(CRAWLOSException, match="pip install openai"):
+    with pytest.raises(CRAWLOSException, match="crawlos\\[openai\\]"):
         await model([{"role": "user", "content": "hi"}], [])
 
 
@@ -480,7 +480,7 @@ async def test_anthropic_model_async_adapter(crawlos: CRAWLOS) -> None:
 def test_anthropic_adapter_requires_package(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(anthropic_integration, "_Anthropic", None)
     model = anthropic_model("claude-test")
-    with pytest.raises(CRAWLOSException, match="pip install anthropic"):
+    with pytest.raises(CRAWLOSException, match="crawlos\\[anthropic\\]"):
         model([{"role": "user", "content": "hi"}], [])
 
 
@@ -490,7 +490,7 @@ async def test_anthropic_async_adapter_requires_package(
 ) -> None:
     monkeypatch.setattr(anthropic_integration, "_AsyncAnthropic", None)
     model = anthropic_model_async("claude-test")
-    with pytest.raises(CRAWLOSException, match="pip install anthropic"):
+    with pytest.raises(CRAWLOSException, match="crawlos\\[anthropic\\]"):
         await model([{"role": "user", "content": "hi"}], [])
 
 
