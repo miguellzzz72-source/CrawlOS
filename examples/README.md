@@ -12,8 +12,28 @@ python examples/support_refund_agent.py
 python examples/sales_proposal_agent.py
 python examples/form_automation_agent.py
 python examples/llm_agent_loop.py
+python examples/durable_llm_agent.py
+python examples/mcp_agent.py
 python examples/exactly_once_demo.py
 ```
+
+`durable_llm_agent.py` shows `@CRAWLOS.llm()` and `CRAWLOS.call_llm_async()`:
+a fake OpenAI-style response, an async Anthropic-style stream and a Google
+usage-metadata function are checkpointed and charged to the workflow budget
+(no API key needed).
+
+`mcp_agent.py` runs an in-memory FastMCP server, registers its tools through
+`crawlos.integrations.mcp.mcp_tools()`, and calls them durably with
+`CRAWLOS.call_tool_async()`:
+
+```bash
+pip install 'crawlos[mcp]'   # or: pip install mcp
+python examples/mcp_agent.py
+```
+
+Use `mcp_session({"command": "python", "args": ["my_server.py"]})` for a
+stdio server, or `mcp_session({"url": "https://.../mcp"})` (streamable HTTP by
+default, or `"transport": "sse"`) for a remote one.
 
 The OpenAI Agents SDK example needs an API key and the optional package:
 
