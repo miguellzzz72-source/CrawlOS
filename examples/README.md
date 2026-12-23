@@ -32,8 +32,8 @@ adapters (`crawlos.integrations.openai.openai_model_async` and
 clients, so it needs no API key; it also shows `parallel_tool_calls=True`
 executing two tool calls from one model turn concurrently. For a real provider,
 drop the fake client and let the adapter create one from the environment:
-`openai_model_async("gpt-4o-mini")` (`pip install openai`, `OPENAI_API_KEY`) or
-`anthropic_model_async("claude-3-5-sonnet-latest")` (`pip install anthropic`,
+`openai_model_async("gpt-4o-mini")` (`pip install 'crawlos[openai]'`, `OPENAI_API_KEY`) or
+`anthropic_model_async("claude-3-5-sonnet-latest")` (`pip install 'crawlos[anthropic]'`,
 `ANTHROPIC_API_KEY`).
 
 `durable_chat_agent.py` shows multi-turn conversations: each chat turn is its

@@ -70,6 +70,12 @@ aiosqlite = [
 pg8000 = [
     "pg8000>=1.31.5",
 ]
+openai = [
+    "openai>=1.0",
+]
+anthropic = [
+    "anthropic>=0.40",
+]
 openai-agents = [
     "openai-agents>=0.28",
 ]
@@ -157,6 +163,8 @@ dev = [
     "types-croniter>=6.2.4",
     # Framework adapters and MCP integration are tested in CI; their tests skip
     # themselves when the optional dependency is missing, so install them here.
+    "openai>=1.0",
+    "anthropic>=0.40",
     "openai-agents>=0.28",
     "langchain-core>=1.0",
     "langgraph>=1.0",

@@ -29,9 +29,9 @@ from typing import Any, Dict, List, Optional
 
 from .._error import CRAWLOSException
 from ._common import (
+    async_response,
     expect_sync_response,
     plain_response,
-    async_response,
     resolve_client,
     validate_model_name,
     validate_temperature,
