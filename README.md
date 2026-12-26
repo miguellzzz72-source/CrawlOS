@@ -16,6 +16,15 @@
 
 ---
 
+<p align="center">
+  <a href="https://github.com/miguellzzz72-source/CrawlOS/blob/main/docs/media/crawlos-premium.mp4">
+    <img src="https://raw.githubusercontent.com/miguellzzz72-source/CrawlOS/main/docs/media/crawlos-premium-poster.png" alt="CRAWLOS demo video — your agent can stop, its progress does not" width="80%">
+  </a>
+</p>
+<p align="center">
+  <sub><a href="https://github.com/miguellzzz72-source/CrawlOS/blob/main/docs/media/crawlos-premium.mp4">▶ Watch the 30-second CRAWLOS demo</a> (video in Portuguese, MP4)</sub>
+</p>
+
 ## What is CRAWLOS?
 
 CRAWLOS is the **durable execution layer for AI agents and Python workflows**. Your agent's tool calls become checkpointed steps: if the process dies mid-run, the agent resumes from the last completed step instead of repeating side effects — no duplicate payments, no duplicate emails, no double-charged tokens.
