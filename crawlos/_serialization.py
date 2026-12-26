@@ -536,6 +536,10 @@ class _RestrictedUnpickler(_PURE_UNPICKLER):  # type: ignore[misc,valid-type]
             stack[-1] = func(*args)
         except pickle.UnpicklingError:
             raise
+        except (TypeError, ValueError) as exc:
+            # Stdlib propagates argument errors from the reconstructor (e.g. an
+            # exception class with required __init__ args); keep that behaviour.
+            raise
         except Exception as exc:
             raise pickle.UnpicklingError(
                 f"Error executing allowed reconstructor: {type(exc).__name__}: {exc}"
