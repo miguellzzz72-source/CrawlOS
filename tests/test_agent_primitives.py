@@ -430,9 +430,11 @@ def test_duration_budget_and_replay_determinism(crawlos: CRAWLOS) -> None:
 
     @CRAWLOS.workflow()
     def too_slow() -> None:
-        CRAWLOS.set_budget(max_duration_seconds=0.05)
+        # Generous margin over 1s so slow DB round-trips under parallel CI load
+        # cannot push the first record_usage past the duration budget.
+        CRAWLOS.set_budget(max_duration_seconds=1.0)
         CRAWLOS.record_usage(tokens=1)
-        time.sleep(0.1)
+        time.sleep(1.5)
         CRAWLOS.record_usage(tokens=1)
 
     handle = CRAWLOS.start_workflow(short_run)
