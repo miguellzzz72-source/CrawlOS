@@ -86,7 +86,6 @@ class PortableWorkflowError(Exception):
 
 
 class Serializer(ABC):
-
     @abstractmethod
     def serialize(self, data: Any) -> str:
         pass
@@ -127,23 +126,23 @@ _MODULE_ALIASES = {
     # Builtin *functions* in the operator module pickle under their C module
     # name ("_operator.call"), unlike the classes ("operator.attrgetter").
     "_operator": "operator",
-    # io.open / io.open_code are C functions whose __module__ is "_io", so
-    # pickle records "_io.open" / "_io.open_code" in the stream.
+    # io.open / io.open_code are C functions whose __module__ is "_io".
     "_io": "io",
     # pickle.UnpicklingError lives in the C module _pickle.
     "_pickle": "pickle",
 }
 
 # Data-only globals from the standard library that checkpoints may reference,
-# keyed by module name. These modules hold value types and the reconstruction
-# helpers those types need; the rest of the standard library is refused, which
-# closes the code-execution surface (os, subprocess, io, pydoc, types.CodeType,
-# operator, functools, ...) as a class rather than one gadget at a time.
+# keyed by module name. Modules absent from this mapping are refused for classes
+# and functions alike (exceptions are handled separately), so code-execution
+# modules (os, subprocess, io, pydoc, _pyrepl, operator, functools, ...) are
+# closed by default instead of one gadget at a time.
 _SAFE_STDLIB_GLOBALS: Dict[str, FrozenSet[str]] = {
     "array": frozenset({"array", "_array_reconstructor"}),
     "collections": frozenset(
         {"ChainMap", "Counter", "OrderedDict", "defaultdict", "deque"}
     ),
+    "copyreg": frozenset({"__newobj__", "__newobj_ex__", "_reconstructor"}),
     "datetime": frozenset({"date", "datetime", "time", "timedelta", "timezone"}),
     "decimal": frozenset({"Decimal"}),
     "fractions": frozenset({"Fraction"}),
@@ -174,45 +173,35 @@ _SAFE_STDLIB_GLOBALS: Dict[str, FrozenSet[str]] = {
     "zoneinfo": frozenset({"ZoneInfo"}),
 }
 
-
-def _safe_getattr(obj: Any, name: Any, *default: Any) -> Any:
-    """Restricted getattr for reconstruction payloads (e.g. ZoneInfo).
-
-    Dunder attributes (__globals__, __builtins__, __subclasses__, __class__) are
-    refused so getattr cannot be chained into a sandbox escape, while ordinary
-    reconstruction attributes such as ``ZoneInfo._unpickle`` still work.
-    """
-    if not isinstance(name, str) or name.startswith("__"):
-        raise pickle.UnpicklingError(
-            f"Refusing to deserialize getattr for attribute: {name!r}"
-        )
-    if default:
-        return getattr(obj, name, default[0])
-    return getattr(obj, name)
-
+# Pure data constructors from builtins permitted to run inside REDUCE. Types
+# such as `type` / `staticmethod` / `classmethod` may appear as field values but
+# are not callable via REDUCE.
+_REDUCE_SAFE_BUILTIN_NAMES = (
+    "bool",
+    "int",
+    "float",
+    "complex",
+    "bytes",
+    "bytearray",
+    "str",
+    "tuple",
+    "list",
+    "dict",
+    "set",
+    "frozenset",
+    "slice",
+    "range",
+    "object",
+    "memoryview",
+)
 
 _SAFE_BUILTINS = frozenset(
-    {
-        "bool",
-        "int",
-        "float",
-        "complex",
-        "bytes",
-        "bytearray",
-        "str",
-        "tuple",
-        "list",
-        "dict",
-        "set",
-        "frozenset",
-        "slice",
-        "range",
-        "object",
+    set(_REDUCE_SAFE_BUILTIN_NAMES)
+    | {
         "type",
         "property",
         "staticmethod",
         "classmethod",
-        "memoryview",
         "Exception",
         "BaseException",
         "ArithmeticError",
@@ -281,13 +270,222 @@ _SAFE_BUILTINS = frozenset(
 )
 
 
-class _RestrictedUnpickler(pickle.Unpickler):
-    """Unpickler that only resolves globals a checkpoint payload may reference.
+def _safe_getattr(obj: Any, name: Any, *default: Any) -> Any:
+    """Minimal getattr used only by data reconstruction payloads (ZoneInfo).
 
-    Applies the default-deny rules above: an allowlist for builtins and the
-    standard library, restricted getattr, and classes only for application and
-    third-party modules.
+    Only non-callable, non-module attributes (no dunder names) may be read, plus
+    the exact ``ZoneInfo._unpickle`` reconstruction helper. Returning arbitrary
+    methods would hand REDUCE a callable gadget.
     """
+    import zoneinfo
+
+    if obj is zoneinfo.ZoneInfo and name == "_unpickle" and not default:
+        return getattr(zoneinfo.ZoneInfo, "_unpickle")
+    if (
+        isinstance(obj, type)
+        and name == "ref"
+        and not default
+        and _is_durable_ref_method(getattr(obj, "ref", None))
+    ):
+        return getattr(obj, "ref")
+    if not isinstance(name, str) or name.startswith("__"):
+        raise pickle.UnpicklingError(
+            f"Refusing to deserialize getattr for attribute: {name!r}"
+        )
+    if default:
+        value = getattr(obj, name, default[0])
+    else:
+        value = getattr(obj, name)
+    if callable(value) or isinstance(value, types.ModuleType):
+        raise pickle.UnpicklingError(
+            f"Refusing to deserialize getattr returning a callable for: {name!r}"
+        )
+    return value
+
+
+def _validate_data_class(cls: Any) -> None:
+    """Validate that ``cls`` may be instantiated during reconstruction."""
+    if not isinstance(cls, type):
+        raise pickle.UnpicklingError("Refusing non-class object in reconstruction")
+    mod = getattr(cls, "__module__", "") or ""
+    root = mod.split(".", 1)[0]
+    allowed = _SAFE_STDLIB_GLOBALS.get(root)
+    if allowed is not None:
+        if cls.__name__ in allowed or issubclass(cls, BaseException):
+            return
+        raise pickle.UnpicklingError(
+            f"Refusing reconstruction of non-allowlisted class {mod}.{cls.__name__}"
+        )
+    if root == "__main__":
+        return
+    if root.startswith("_") or root in sys.stdlib_module_names:
+        raise pickle.UnpicklingError(
+            f"Refusing reconstruction of class from module {mod}"
+        )
+
+
+def _safe_newobj(cls: Any, *args: Any) -> Any:
+    _validate_data_class(cls)
+    try:
+        return cls.__new__(cls, *args)
+    except Exception as exc:
+        raise pickle.UnpicklingError(f"Reconstruction failed: {exc}") from exc
+
+
+def _safe_newobj_ex(cls: Any, args: Any, kwargs: Any) -> Any:
+    _validate_data_class(cls)
+    try:
+        return cls.__new__(cls, *args, **kwargs)
+    except Exception as exc:
+        raise pickle.UnpicklingError(f"Reconstruction failed: {exc}") from exc
+
+
+def _safe_reconstructor(cls: Any, base: Any, state: Any) -> Any:
+    _validate_data_class(cls)
+    if base is not object and base not in tuple(_allowed_reduce_builtins()):
+        raise pickle.UnpicklingError(
+            f"Refusing copyreg base class {getattr(base, '__name__', base)!r}"
+        )
+    try:
+        if base is object:
+            return object.__new__(cls)
+        new = base.__new__
+        if new is object.__new__:
+            obj = object.__new__(cls)
+        else:
+            obj = new(cls, state)
+        if base.__init__ != object.__init__:
+            base.__init__(obj, state)
+        return obj
+    except Exception as exc:
+        raise pickle.UnpicklingError(f"Reconstruction failed: {exc}") from exc
+
+
+def _allowed_reduce_builtins() -> Tuple[Any, ...]:
+    import builtins
+
+    return tuple(getattr(builtins, name) for name in _REDUCE_SAFE_BUILTIN_NAMES)
+
+
+_COPYREG_SAFE_WRAPPERS: Dict[str, Callable[..., Any]] = {
+    "__newobj__": _safe_newobj,
+    "__newobj_ex__": _safe_newobj_ex,
+    "_reconstructor": _safe_reconstructor,
+}
+
+
+def _build_allowed_reduce_callables() -> FrozenSet[Any]:
+    import zoneinfo
+
+    items: set[Any] = set(_allowed_reduce_builtins())
+    for module, names in _SAFE_STDLIB_GLOBALS.items():
+        if module == "copyreg":
+            continue
+        mod = __import__(module)
+        for name in names:
+            items.add(getattr(mod, name))
+    items.update(_COPYREG_SAFE_WRAPPERS.values())
+    items.add(_safe_getattr)
+    items.add(getattr(zoneinfo.ZoneInfo, "_unpickle"))
+    return frozenset(items)
+
+
+_ALLOWED_REDUCE_CALLABLES: Optional[FrozenSet[Any]] = None
+_EXTRA_ALLOWED_RECONSTRUCTORS: set[Any] = set()
+_REDUCE_SAFE_BUILTINS: FrozenSet[Any] = frozenset(
+    getattr(__import__("builtins"), name) for name in _REDUCE_SAFE_BUILTIN_NAMES
+)
+
+
+def register_unpickler_reconstructor(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Register a custom ``__reduce__`` factory callable as trusted by pickle deserialization.
+
+    By default ``DefaultSerializer`` only invokes allowlisted standard-library
+    data reconstructors, Enum/exception classes and ``DurableObject.ref``. Custom
+    classes whose ``__reduce__`` delegates to their own factory function (or class
+    constructor) must register that callable once (for example at module import)
+    so unpickling may invoke it. Only callables you trust should be registered:
+    unpickled payloads can invoke registered callables with attacker-controlled
+    arguments. Returns ``fn`` unchanged so it can be used as a decorator.
+    """
+    if not callable(fn):
+        raise TypeError(f"Reconstructor must be callable, got {type(fn).__name__}")
+    _EXTRA_ALLOWED_RECONSTRUCTORS.add(fn)
+    return fn
+
+
+def _is_durable_ref_method(obj: Any) -> bool:
+    """True only for the unoverridden ``DurableObject.ref`` classmethod."""
+    if not isinstance(obj, types.MethodType) or not isinstance(obj.__self__, type):
+        return False
+    from ._durable_object import DurableObject
+
+    ref_func: Any = getattr(DurableObject.ref, "__func__", None)
+    return issubclass(obj.__self__, DurableObject) and obj.__func__ is ref_func
+
+
+def _is_allowed_reduce_callable(func: Any) -> bool:
+    global _ALLOWED_REDUCE_CALLABLES
+    if _ALLOWED_REDUCE_CALLABLES is None:
+        _ALLOWED_REDUCE_CALLABLES = _build_allowed_reduce_callables()
+    if func in _ALLOWED_REDUCE_CALLABLES or func in _EXTRA_ALLOWED_RECONSTRUCTORS:
+        return True
+    # Exception and Enum classes only look up/build data instances.
+    if isinstance(func, type) and (
+        issubclass(func, BaseException) or issubclass(func, Enum)
+    ):
+        return True
+    # DurableObject refs reconstruct via the unoverridden ref() classmethod.
+    return _is_durable_ref_method(func)
+
+
+def _load_pure_unpickler() -> Any:
+    """Load stdlib's pure-Python _Unpickler so opcode handlers are overridable.
+
+    ``pickle.Unpickler`` is the C accelerator (``_pickle.Unpickler``), which
+    ignores Python-level ``load_reduce``/``dispatch`` overrides. Executing the
+    stdlib ``pickle.py`` module namespace in isolation yields its ``_Unpickler``
+    class (never overwritten by the C import), so we can gate REDUCE/NEWOBJ.
+    """
+    import pathlib
+
+    source = pathlib.Path(pickle.__file__).read_text(encoding="utf-8")
+    namespace: Dict[str, Any] = {
+        "__file__": pickle.__file__,
+        "__name__": "crawlos_pure_pickle_stdlib",
+    }
+    exec(compile(source, str(pickle.__file__), "exec"), namespace)
+    return namespace["_Unpickler"]
+
+
+_PURE_UNPICKLER = _load_pure_unpickler()
+
+
+class _RestrictedUnpickler(_PURE_UNPICKLER):  # type: ignore[misc,valid-type]
+    """Default-deny unpickler with callable-level reduction allowlisting.
+
+    Resolution allowlist (``find_class``):
+      - builtins: only ``_SAFE_BUILTINS`` plus restricted ``getattr``.
+      - allowlisted stdlib data modules: only names in ``_SAFE_STDLIB_GLOBALS``
+        (``copyreg`` helpers resolve to safe wrappers), plus exception classes.
+      - application/third-party modules (and ``__main__``): classes only.
+
+    Execution allowlist (``REDUCE``/``NEWOBJ``/``INST``/``OBJ``): only safe data
+    constructors, ``copyreg`` safe wrappers and exception classes may be called.
+    Allowing a class reference to be resolved is NOT permission to invoke an
+    arbitrary constructor from ``REDUCE`` with attacker-controlled arguments.
+    """
+
+    def __init__(self, file: Any) -> None:
+        super().__init__(file)
+        cls = type(self)
+        dispatch: dict[int, Any] = dict(getattr(self, "dispatch"))
+        dispatch[pickle.REDUCE[0]] = cls.load_reduce
+        dispatch[pickle.NEWOBJ[0]] = cls.load_newobj
+        dispatch[pickle.NEWOBJ_EX[0]] = cls.load_newobj_ex
+        dispatch[pickle.INST[0]] = cls.load_inst
+        dispatch[pickle.OBJ[0]] = cls.load_obj
+        self.dispatch = dispatch
 
     def find_class(self, module: str, name: str) -> Any:
         module = _MODULE_ALIASES.get(module, module)
@@ -300,6 +498,8 @@ class _RestrictedUnpickler(pickle.Unpickler):
                     f"Refusing to deserialize forbidden builtin: {name}"
                 )
             return super().find_class(module, name)
+        if module == "copyreg" and name in _COPYREG_SAFE_WRAPPERS:
+            return _COPYREG_SAFE_WRAPPERS[name]
         allowed_names = _SAFE_STDLIB_GLOBALS.get(module)
         if allowed_names is not None and name in allowed_names:
             return super().find_class(module, name)
@@ -307,20 +507,92 @@ class _RestrictedUnpickler(pickle.Unpickler):
             raise pickle.UnpicklingError(
                 f"Refusing to deserialize global from private module: {module}"
             )
-        obj = super().find_class(module, name)
-        # Exceptions are data: a step that raised an error from any module must
-        # replay as that same error. Beyond that, the standard library is
-        # closed and application/third-party modules may only contribute
-        # classes (application data), never callables.
-        if isinstance(obj, type) and (
-            issubclass(obj, BaseException) or root not in sys.stdlib_module_names
-        ):
+        try:
+            obj = super().find_class(module, name)
+        except (ImportError, AttributeError) as exc:
+            raise pickle.UnpicklingError(
+                f"Cannot resolve global: {module}.{name}"
+            ) from exc
+        # Exceptions are always safe references. Non-stdlib modules (application
+        # and third-party packages) may resolve classes and function references
+        # as data (e.g. callbacks stored in a schedule context); whether a
+        # callable may actually be *invoked* during unpickling is enforced by the
+        # REDUCE/NEWOBJ allowlist, not by find_class.
+        if isinstance(obj, type) and issubclass(obj, BaseException):
+            return obj
+        if root == "__main__" or root not in sys.stdlib_module_names:
             return obj
         raise pickle.UnpicklingError(f"Refusing to deserialize global: {module}.{name}")
 
+    def load_reduce(self) -> None:
+        stack: Any = self.stack
+        args = stack.pop()
+        func = stack[-1]
+        if not _is_allowed_reduce_callable(func):
+            raise pickle.UnpicklingError(
+                f"Refusing to invoke non-allowlisted callable in REDUCE: {func!r}"
+            )
+        try:
+            stack[-1] = func(*args)
+        except pickle.UnpicklingError:
+            raise
+        except Exception as exc:
+            raise pickle.UnpicklingError(
+                f"Error executing allowed reconstructor: {type(exc).__name__}: {exc}"
+            ) from exc
+
+    def load_newobj(self) -> None:
+        stack: Any = self.stack
+        args = stack.pop()
+        cls = stack.pop()
+        _validate_data_class(cls)
+        stack.append(cls.__new__(cls, *args))
+
+    def load_newobj_ex(self) -> None:
+        stack: Any = self.stack
+        kwargs = stack.pop()
+        args = stack.pop()
+        cls = stack.pop()
+        _validate_data_class(cls)
+        stack.append(cls.__new__(cls, *args, **kwargs))
+
+    def load_inst(self) -> None:
+        module = self.readline()[:-1].decode("ascii")
+        name = self.readline()[:-1].decode("ascii")
+        klass = self.find_class(module, name)
+        args = self.pop_mark()
+        _validate_data_class(klass)
+        self._reconstruct(klass, args)
+
+    def load_obj(self) -> None:
+        args: Any = self.pop_mark()
+        cls = args.pop(0)
+        _validate_data_class(cls)
+        self._reconstruct(cls, args)
+
+    def _reconstruct(self, cls: Any, args: Any) -> None:
+        # Protocol 0/1 INST/OBJ: only data constructors may be called; arbitrary
+        # application constructors (side effects in __init__/__new__) are not.
+        try:
+            if args or not isinstance(cls, type) or hasattr(cls, "__getinitargs__"):
+                if cls not in _REDUCE_SAFE_BUILTINS:
+                    raise pickle.UnpicklingError(
+                        f"Refusing to invoke non-allowlisted constructor: {cls!r}"
+                    )
+                value = cls(*args)
+            else:
+                new = cls.__new__
+                value = new(cls)  # type: ignore[call-overload]
+        except pickle.UnpicklingError:
+            raise
+        except Exception as exc:
+            raise pickle.UnpicklingError(
+                f"Reconstruction failed: {type(exc).__name__}: {exc}"
+            ) from exc
+        self.append(value)
+
 
 class DefaultSerializer(Serializer):
-
     def serialize(self, data: Any) -> str:
         try:
             pickled_data: bytes = pickle.dumps(data)

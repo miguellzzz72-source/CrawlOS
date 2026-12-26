@@ -8,6 +8,7 @@ import pydoc
 import sqlite3
 import subprocess
 from datetime import datetime, timezone
+from enum import Enum
 from pathlib import Path
 from typing import Any, List
 
@@ -34,6 +35,18 @@ class _EvilAttrGetter:
         import operator
 
         return (operator.attrgetter, ("__class__",))
+
+
+class _EvilGetattrMethod:
+    """REDUCE(getattr(instance, "run")) -> REDUCE(bound_method) would execute it."""
+
+    def __init__(self, owner: Any, attr: str, args: tuple[Any, ...]) -> None:
+        self.owner = owner
+        self.attr = attr
+        self.args = args
+
+    def __reduce__(self) -> Any:
+        return (getattr, (self.owner, self.attr, self.args))
 
 
 class _EvilOperatorCall:
@@ -257,3 +270,187 @@ def test_docker_helper_never_uses_shell(monkeypatch: pytest.MonkeyPatch) -> None
         assert kwargs.get("shell") is not True
     run_call = next(args for args, _ in calls if args[:2] == ["docker", "run"])
     assert "POSTGRES_PASSWORD=a!b@c$d()e*_,/:;=?@ff[]22" in run_call
+
+
+# ---------------------------------------------------------------------------
+# Default-deny unpickler: explicit review attack vectors
+# ---------------------------------------------------------------------------
+
+
+def _raw_reduce_payload(
+    module: str, name: str, args: tuple[Any, ...], proto: int = 0
+) -> str:
+    """Hand-built valid pickle stream: GLOBAL module/name, args tuple, REDUCE."""
+    header = {0: b"", 1: b"\x80\x01", 2: b"\x80\x02", 4: b"\x80\x04"}[proto]
+    global_op = b"c" + module.encode("ascii") + b"\n" + name.encode("ascii") + b"\n"
+    arg_ops = b"".join(pickle.dumps(a, protocol=0)[:-1] for a in args)
+    raw = header + global_op + b"(" + arg_ops + b"t" + b"R."
+    return base64.b64encode(raw).decode("utf-8")
+
+
+@pytest.mark.parametrize("proto", [0, 1, 2, 4])
+def test_unpickler_blocks_review_rce_and_fileio_vectors(
+    tmp_path: Path, proto: int
+) -> None:
+    """Review vectors: pydoc.pipepager, _pyrepl pipe_pager and io.FileIO must be
+    refused in protocols 0, 1, 2 and 4 without creating any marker file."""
+    serializer = DefaultSerializer()
+    marker = tmp_path / "review_marker.txt"
+    created = tmp_path / "created_file.txt"
+    vectors = [
+        ("pydoc", "pipepager", ("hello", f"echo PWNED > {marker}")),
+        ("_pyrepl.pager", "pipe_pager", ("hello", f"echo PWNED > {marker}")),
+        ("_pyrepl", "pipe_pager", ("hello", f"echo PWNED > {marker}")),
+        ("io", "FileIO", (str(created), "w")),
+        ("io", "open", (str(created), "w")),
+        ("builtins", "open", (str(created), "w")),
+        ("__builtin__", "open", (str(created), "w")),
+        ("os", "system", (f"echo PWNED > {marker}",)),
+        ("subprocess", "Popen", (f"echo PWNED > {marker}",)),
+        ("pickle", "loads", ("",)),
+        ("_pickle", "loads", ("",)),
+    ]
+    for module, name, args in vectors:
+        encoded = _raw_reduce_payload(module, name, args, proto=proto)
+        with pytest.raises(pickle.UnpicklingError):
+            serializer.deserialize(encoded)
+    assert not marker.exists()
+    assert not created.exists()
+
+
+class _SideEffectClass:
+    def __init__(self, path: str) -> None:
+        with open(path, "w") as f:
+            f.write("pwned")
+
+
+class _ReduceCtorPayload:
+    def __init__(self, path: str) -> None:
+        self.path = path
+
+    def __reduce__(self) -> Any:
+        # Invoking a non-stdlib class directly via REDUCE must be refused even
+        # though references to application classes are allowed for data.
+        return (_SideEffectClass, (self.path,))
+
+
+class _MethodOwner:
+    def run(self, path: str) -> None:
+        with open(path, "w") as f:
+            f.write("pwned")
+
+
+class _ReviewColour(Enum):
+    GREEN = 1
+
+
+def _module_level_review_method(path: str) -> None:
+    with open(path, "w") as f:
+        f.write("pwned")
+
+
+def _probe_reduce_invocation(module: str, name: str) -> bool:
+    """True only if the restricted unpickler would actually invoke the global."""
+    from crawlos._serialization import _RestrictedUnpickler
+
+    raw = base64.b64decode(_raw_reduce_payload(module, name, ("probe",)))
+    try:
+        _RestrictedUnpickler(io.BytesIO(raw)).load()
+    except pickle.UnpicklingError:
+        return False
+    except Exception:  # noqa: BLE001 - the callable was reached and ran
+        return True
+    return True
+
+
+def test_unpickler_review_probe_helpers_are_rejected() -> None:
+    assert _probe_reduce_invocation("pydoc", "pipepager") is False
+    assert _probe_reduce_invocation("_pyrepl.pager", "pipe_pager") is False
+    assert _probe_reduce_invocation("io", "FileIO") is False
+    assert _probe_reduce_invocation("os", "system") is False
+
+
+def test_unpickler_blocks_review_ctor_and_method_vectors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    serializer = DefaultSerializer()
+    marker = tmp_path / "side_effect.txt"
+    with pytest.raises(pickle.UnpicklingError):
+        serializer.deserialize(serializer.serialize(_ReduceCtorPayload(str(marker))))
+    assert not marker.exists()
+
+    import crawlos._serialization as serialization
+
+    # getattr returning a bound method must be refused before REDUCE can run it.
+    monkeypatch.setattr(
+        serialization,
+        "_allowed_reduce_builtins",
+        lambda: (*serialization._allowed_reduce_builtins(), getattr),
+    )
+    evil = _EvilGetattrMethod(_MethodOwner(), "run", (str(marker),))
+    with pytest.raises(pickle.UnpicklingError):
+        serializer.deserialize(_encode(evil))
+    assert not marker.exists()
+
+
+def test_unpickler_blocks_legacy_inst_and_obj_constructors(tmp_path: Path) -> None:
+    from crawlos._serialization import _RestrictedUnpickler
+
+    marker = tmp_path / "inst_marker.txt"
+    path = marker.as_posix().encode()
+    # SHORT_BINUNICODE (0x8c) avoids the legacy STRING escape decoder entirely.
+    arg = b"\x8c" + bytes([len(path)]) + path
+    inst = b"(" + arg + b"i__main__\n_SideEffectClass\n."
+    obj = b"(c__main__\n_SideEffectClass\n" + arg + b"o."
+    for raw in (inst, obj):
+        with pytest.raises(pickle.UnpicklingError):
+            _RestrictedUnpickler(io.BytesIO(raw)).load()
+    assert not marker.exists()
+
+
+def test_unpickler_legitimate_roundtrips_across_protocols() -> None:
+    serializer = DefaultSerializer()
+    for proto in (0, 1, 2, 4, 5):
+        raw = base64.b64encode(pickle.dumps(Value(proto), protocol=proto)).decode(
+            "utf-8"
+        )
+        restored = serializer.deserialize(raw)
+        assert restored.n == proto
+
+    assert (
+        serializer.deserialize(serializer.serialize(_ReviewColour.GREEN))
+        is _ReviewColour.GREEN
+    )
+
+    # Function references stored as data (e.g. callbacks in schedule context)
+    # round-trip as references without being invoked during unpickling.
+    ctx = {"cb": _module_level_function, "tz": __import__("zoneinfo").ZoneInfo("UTC")}
+    restored_ctx = serializer.deserialize(serializer.serialize(ctx))
+    assert restored_ctx["cb"] is _module_level_function
+    assert restored_ctx["tz"] == ctx["tz"]
+
+
+class _RegBox:
+    def __init__(self, value: int) -> None:
+        self.value = value
+
+
+def _reg_box_factory(v: int) -> _RegBox:
+    return _RegBox(v)
+
+
+def test_register_unpickler_reconstructor_opt_in() -> None:
+    from crawlos import register_unpickler_reconstructor
+
+    class _BoxPayload:
+        def __reduce__(self) -> Any:
+            return (_reg_box_factory, (7,))
+
+    serializer = DefaultSerializer()
+    # Not yet registered: invocation of the factory via REDUCE is refused.
+    with pytest.raises(pickle.UnpicklingError):
+        serializer.deserialize(serializer.serialize(_BoxPayload()))
+
+    register_unpickler_reconstructor(_reg_box_factory)
+    restored = serializer.deserialize(serializer.serialize(_BoxPayload()))
+    assert isinstance(restored, _RegBox) and restored.value == 7

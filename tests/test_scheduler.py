@@ -21,7 +21,11 @@ from crawlos import (
 )
 from crawlos._error import CRAWLOSException
 from crawlos._scheduler import _ScheduleEntry, dynamic_scheduler_loop
-from crawlos._serialization import CRAWLOSPortableJSONSerializer, DefaultSerializer
+from crawlos._serialization import (
+    CRAWLOSPortableJSONSerializer,
+    DefaultSerializer,
+    register_unpickler_reconstructor,
+)
 from crawlos._sys_db import SystemDatabase
 from crawlos._utils import INTERNAL_QUEUE_NAME
 
@@ -115,15 +119,19 @@ def test_schedule_crud(crawlos: CRAWLOS) -> None:
 
     # Filter by status
     assert len(CRAWLOS.list_schedules(status="ACTIVE")) == 1
-    assert CRAWLOS.list_schedules(status="ACTIVE")[0]["schedule_name"] == "test-schedule"
+    assert (
+        CRAWLOS.list_schedules(status="ACTIVE")[0]["schedule_name"] == "test-schedule"
+    )
     assert len(CRAWLOS.list_schedules(status="PAUSED")) == 1
     assert len(CRAWLOS.list_schedules(status=["ACTIVE", "PAUSED"])) == 2
     assert len(CRAWLOS.list_schedules(status="NONEXISTENT")) == 0
 
     # Filter by workflow_name
-    assert len(CRAWLOS.list_schedules(workflow_name=my_workflow.crawlos_function_name)) == 1  # type: ignore
-    assert len(CRAWLOS.list_schedules(workflow_name=other_workflow.crawlos_function_name)) == 1  # type: ignore
-    assert len(CRAWLOS.list_schedules(workflow_name=[my_workflow.crawlos_function_name, other_workflow.crawlos_function_name])) == 2  # type: ignore
+    my_name: str = getattr(my_workflow, "crawlos_function_name")
+    other_name: str = getattr(other_workflow, "crawlos_function_name")
+    assert len(CRAWLOS.list_schedules(workflow_name=my_name)) == 1
+    assert len(CRAWLOS.list_schedules(workflow_name=other_name)) == 1
+    assert len(CRAWLOS.list_schedules(workflow_name=[my_name, other_name])) == 2
 
     # Filter by schedule_name_prefix
     assert len(CRAWLOS.list_schedules(schedule_name_prefix="test-")) == 1
@@ -132,8 +140,12 @@ def test_schedule_crud(crawlos: CRAWLOS) -> None:
     assert len(CRAWLOS.list_schedules(schedule_name_prefix="nonexistent-")) == 0
 
     # Combine filters
-    assert len(CRAWLOS.list_schedules(status="ACTIVE", schedule_name_prefix="test-")) == 1
-    assert len(CRAWLOS.list_schedules(status="PAUSED", schedule_name_prefix="test-")) == 0
+    assert (
+        len(CRAWLOS.list_schedules(status="ACTIVE", schedule_name_prefix="test-")) == 1
+    )
+    assert (
+        len(CRAWLOS.list_schedules(status="PAUSED", schedule_name_prefix="test-")) == 0
+    )
 
     # Delete schedules
     CRAWLOS.delete_schedule("other-schedule")
@@ -166,6 +178,11 @@ def _load_flaky_context(region: str) -> _FlakyContext:
     if _FlakyContext.broken:
         raise RuntimeError("context can't be loaded")
     return _FlakyContext(region)
+
+
+# Custom __reduce__ factories must be explicitly allowlisted for the restricted
+# unpickler; _load_flaky_context is this fixture's trusted reconstructor.
+register_unpickler_reconstructor(_load_flaky_context)
 
 
 def test_list_schedules_undeserializable_context(
@@ -294,7 +311,9 @@ def test_apply_schedules(crawlos: CRAWLOS) -> None:
         )
 
     # Reject missing required fields
-    with pytest.raises(CRAWLOSException, match="missing required field 'schedule_name'"):
+    with pytest.raises(
+        CRAWLOSException, match="missing required field 'schedule_name'"
+    ):
         CRAWLOS.apply_schedules(
             [{"workflow_fn": wf_a, "schedule": "* * * * *", "context": None}]
         )
@@ -321,7 +340,9 @@ def test_apply_schedules(crawlos: CRAWLOS) -> None:
             ]
         )
 
-    with pytest.raises(CRAWLOSException, match="cannot be called from within a workflow"):
+    with pytest.raises(
+        CRAWLOSException, match="cannot be called from within a workflow"
+    ):
         CRAWLOS.start_workflow(bad_workflow).get_result()
 
     # Clean up
@@ -609,7 +630,8 @@ def test_schedule_crud_from_workflow(crawlos: CRAWLOS) -> None:
     forked_handle = CRAWLOS.fork_workflow(handle.workflow_id, len(steps))
     forked_handle.get_result()
     assert [
-        s["function_name"] for s in CRAWLOS.list_workflow_steps(forked_handle.workflow_id)
+        s["function_name"]
+        for s in CRAWLOS.list_workflow_steps(forked_handle.workflow_id)
     ] == step_names
 
 
@@ -1238,11 +1260,15 @@ def test_client_apply_schedules(client: CRAWLOSClient) -> None:
         )
 
     # Reject missing required fields
-    with pytest.raises(CRAWLOSException, match="missing required field 'schedule_name'"):
+    with pytest.raises(
+        CRAWLOSException, match="missing required field 'schedule_name'"
+    ):
         client.apply_schedules(
             [{"workflow_name": "wf.x", "schedule": "* * * * *", "context": None}]
         )
-    with pytest.raises(CRAWLOSException, match="missing required field 'workflow_name'"):
+    with pytest.raises(
+        CRAWLOSException, match="missing required field 'workflow_name'"
+    ):
         client.apply_schedules(
             [{"schedule_name": "x", "schedule": "* * * * *", "context": None}]
         )
@@ -1771,7 +1797,9 @@ def test_automatic_backfill_on_restart(
 
     # Set last_fired_at to 3 hours ago, simulating that the scheduler was down
     three_hours_ago = datetime.now(timezone.utc) - timedelta(hours=3)
-    crawlos._sys_db.update_last_fired_at("backfill-restart", three_hours_ago.isoformat())
+    crawlos._sys_db.update_last_fired_at(
+        "backfill-restart", three_hours_ago.isoformat()
+    )
 
     # Verify the schedule metadata reflects our changes
     sched = CRAWLOS.get_schedule("backfill-restart")
@@ -1997,14 +2025,12 @@ def simulate_db_restart(engine: Engine, downtime: float) -> None:
 
             # Terminate all connections except the current one
             temp_connection.execute(
-                text(
-                    f"""
+                text(f"""
                 SELECT pg_terminate_backend(pid)
                 FROM pg_stat_activity
                 WHERE pid <> pg_backend_pid()
                 AND datname = '{current_db}';
-            """
-                )
+            """)
             )
         except Exception as e:
             print(f"Could not disable db {current_db}: ", e)
@@ -2026,14 +2052,12 @@ def simulate_db_restart(engine: Engine, downtime: float) -> None:
         ) as connection:
             # Clean up the temp DB
             connection.execute(
-                text(
-                    f"""
+                text(f"""
                 SELECT pg_terminate_backend(pid)
                 FROM pg_stat_activity
                 WHERE pid <> pg_backend_pid()
                 AND datname = '{temp_db_name}';
-            """
-                )
+            """)
             )
 
             # Drop temporary database
@@ -2228,7 +2252,9 @@ def test_schedule_non_retriable_database_error_is_recorded(
 
     # Once retries give up, the error is the operation's answer: a replay re-raises it rather than re-running.
     monkeypatch.setattr(crawlos._sys_db, "create_schedule", original_create)
-    assert reexecute_workflow_by_id(crawlos, handle.workflow_id).get_result() == "failed"
+    assert (
+        reexecute_workflow_by_id(crawlos, handle.workflow_id).get_result() == "failed"
+    )
     assert CRAWLOS.get_schedule("nightly") is None
 
 
@@ -2258,9 +2284,9 @@ def test_a_key_lost_on_the_scheduler_thread_is_reported(
 
     def reported() -> None:
         # The canary reports only service-path fallbacks, so this is the scheduler's own write.
-        assert any(
-            "sched-keyless-" in lost for lost in lost_shard_keys
-        ), lost_shard_keys
+        assert any("sched-keyless-" in lost for lost in lost_shard_keys), (
+            lost_shard_keys
+        )
 
     retry_until_success(reported)
     # Stop the schedule before forgiving what it reported.
@@ -2277,7 +2303,9 @@ def test_many_schedules_fire_from_one_thread(
 
     def non_executor_threads() -> int:
         return sum(
-            1 for t in threading.enumerate() if not t.name.startswith("crawlos-executor-")
+            1
+            for t in threading.enumerate()
+            if not t.name.startswith("crawlos-executor-")
         )
 
     threads_before = non_executor_threads()
@@ -2445,9 +2473,9 @@ def test_only_the_lease_holder_fires_and_a_taker_fires_what_it_missed(
             datetime.fromisoformat(w.workflow_id[len(prefix) :])
             for w in CRAWLOS.list_workflows(schedule_name="lease-ticks")
         )
-        assert fired == [
-            fired[0] + timedelta(seconds=i) for i in range(len(fired))
-        ], fired
+        assert fired == [fired[0] + timedelta(seconds=i) for i in range(len(fired))], (
+            fired
+        )
     finally:
         peer_stop.set()
         peer_thread.join()

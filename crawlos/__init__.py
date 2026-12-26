@@ -35,6 +35,7 @@ from ._serialization import (
     PortableWorkflowError,
     Serializer,
     WorkflowSerializationFormat,
+    register_unpickler_reconstructor,
 )
 from ._sys_db import (
     ClientScheduleInput,
@@ -63,6 +64,7 @@ __all__ = [
     "DurableObject",
     "DurableObjectState",
     "CRAWLOSPortableJSONSerializer",
+    "register_unpickler_reconstructor",
     "CRAWLOSContextEnsure",
     "CRAWLOSContextSetAuth",
     "DuplicationPolicy",
