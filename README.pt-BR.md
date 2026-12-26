@@ -17,12 +17,10 @@
 ---
 
 <p align="center">
-  <a href="https://github.com/miguellzzz72-source/CrawlOS/blob/main/docs/media/crawlos-premium.mp4">
-    <img src="https://raw.githubusercontent.com/miguellzzz72-source/CrawlOS/main/docs/media/crawlos-premium-poster.png" alt="Vídeo demonstrativo do CRAWLOS — Seu agente pode parar. O progresso, não." width="80%">
-  </a>
+  <img src="https://raw.githubusercontent.com/miguellzzz72-source/CrawlOS/main/docs/media/crawlos-demo.gif" alt="Demonstração do CRAWLOS — Seu agente pode parar. O progresso, não." width="90%">
 </p>
 <p align="center">
-  <sub><a href="https://github.com/miguellzzz72-source/CrawlOS/blob/main/docs/media/crawlos-premium.mp4">▶ Assistir ao vídeo demonstrativo de 30 segundos do CRAWLOS</a> (MP4)</sub>
+  <sub><a href="https://github.com/miguellzzz72-source/CrawlOS/blob/main/docs/media/crawlos-premium.mp4">Baixar a demonstração de 30 segundos em Full HD (MP4, com som)</a></sub>
 </p>
 
 ## O que é o CRAWLOS?
