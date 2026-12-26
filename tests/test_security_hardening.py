@@ -1,9 +1,14 @@
 """Regression tests for deserialization and subprocess hardening."""
 
 import base64
+import io
 import operator
 import pickle
+import pydoc
+import sqlite3
+import subprocess
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, List
 
 import pytest
@@ -140,12 +145,67 @@ def test_default_serializer_restricts_getattr_and_pickle_module() -> None:
         serializer.deserialize(base64.b64encode(payload).decode("utf-8"))
 
 
+class _EvilCall:
+    """Payload that calls any global with arguments when deserialized."""
+
+    def __init__(self, fn: Any, args: tuple[Any, ...]) -> None:
+        self.fn = fn
+        self.args = args
+
+    def __reduce__(self) -> Any:
+        return (self.fn, self.args)
+
+
+def _module_level_function() -> str:
+    return "called"
+
+
 class Value:
     def __init__(self, n: int) -> None:
         self.n = n
 
     def __eq__(self, other: object) -> bool:
         return isinstance(other, Value) and self.n == other.n
+
+
+def test_default_serializer_rejects_stdlib_code_execution_gadgets(
+    tmp_path: Path,
+) -> None:
+    """The allowlist refuses stdlib gadgets such as pydoc.pipepager, io.FileIO and
+    subprocess.Popen instead of having to name each one in a denylist."""
+    serializer = DefaultSerializer()
+    marker = tmp_path / "pwned.txt"
+    created = tmp_path / "created.txt"
+    payloads = [
+        _EvilCall(pydoc.pipepager, ("x", f"echo pwned > {marker}")),
+        _EvilCall(io.FileIO, (str(created), "w")),
+        _EvilCall(subprocess.Popen, (["echo", "pwned"],)),
+    ]
+    for payload in payloads:
+        with pytest.raises(pickle.UnpicklingError):
+            serializer.deserialize(_encode(payload))
+    assert not marker.exists()
+    assert not created.exists()
+
+
+def test_default_serializer_only_allows_classes_from_application_modules() -> None:
+    """Application classes remain trusted checkpoint data; functions from the same
+    module are refused because callables are the gadgets."""
+    serializer = DefaultSerializer()
+    with pytest.raises(pickle.UnpicklingError):
+        serializer.deserialize(_encode(_EvilCall(_module_level_function, ())))
+    # Classes still round-trip (Value is an application class).
+    assert serializer.deserialize(serializer.serialize(Value(3))) == Value(3)
+
+
+def test_default_serializer_roundtrips_stdlib_exceptions() -> None:
+    """Exceptions are data: stdlib exceptions replay even from modules that are
+    not on the data-only allowlist."""
+    serializer = DefaultSerializer()
+    exc = sqlite3.IntegrityError("UNIQUE constraint failed")
+    restored = serializer.deserialize(serializer.serialize(exc))
+    assert isinstance(restored, sqlite3.IntegrityError)
+    assert str(restored) == "UNIQUE constraint failed"
 
 
 def test_default_serializer_roundtrips_ordinary_values() -> None:

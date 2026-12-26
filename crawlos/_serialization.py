@@ -5,6 +5,7 @@ import inspect
 import io
 import json
 import pickle
+import sys
 import types
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -15,6 +16,7 @@ from typing import (
     Any,
     Callable,
     Dict,
+    FrozenSet,
     List,
     Mapping,
     Optional,
@@ -97,62 +99,31 @@ class Serializer(ABC):
         return "custom_serializer"
 
 
-# Globals that must never be resolved while reading checkpoint data out of the
-# system database. A payload referencing one of these can execute arbitrary code
-# during deserialization. Application-defined classes and functions remain allowed
-# so ordinary Python values round-trip normally.
+# ---------------------------------------------------------------------------
+# Safe unpickling
+# ---------------------------------------------------------------------------
+# Checkpoints are read back from the system database, so a crafted payload must
+# not be able to execute code through deserialization. Globals are resolved
+# through a default-deny allowlist:
 #
-# This is a denylist: defense in depth for checkpoint data, not a sandbox.
-# Never feed it payloads from untrusted sources, and expect to keep extending
-# the list as new dangerous globals are found.
-_FORBIDDEN_MODULE_ROOTS = frozenset(
-    {
-        "os",
-        "posix",
-        "nt",
-        "subprocess",
-        "sys",
-        "ctypes",
-        "importlib",
-        "pickle",
-        "_pickle",
-        "marshal",
-        "shutil",
-        "signal",
-        "multiprocessing",
-        "pty",
-        "socket",
-        "ssl",
-        "code",
-        "codeop",
-        "runpy",
-        "pdb",
-        "bdb",
-        "urllib",
-        "http",
-        "ftplib",
-        "smtplib",
-        "webbrowser",
-        "resource",
-        "fcntl",
-        "mmap",
-        "gc",
-        "tempfile",
-        "glob",
-        "platform",
-        "threading",
-        "asyncio",
-        "concurrent",
-    }
-)
-# Python 2-era module names that pickle's compatibility mapping resolves to
-# their Python 3 homes. They must be normalized *before* the checks above:
-# "__builtin__" otherwise sails past the builtins allowlist below and
-# "__builtin__.eval" loads as builtins.eval (protocol-0 payloads use it).
+#   - builtins: only _SAFE_BUILTINS, plus a restricted getattr used by
+#     reconstruction payloads such as zoneinfo.ZoneInfo's.
+#   - standard-library modules: only the data-only globals listed in
+#     _SAFE_STDLIB_GLOBALS, plus exception classes (so a step that raised, say,
+#     sqlite3.IntegrityError still replays as that error).
+#   - application and third-party modules: only classes (including exception
+#     classes). Checkpoints legitimately carry application data, and data is
+#     instances of classes; functions and other callables are refused because
+#     they are the gadgets that turn a payload into code (for example a
+#     third-party package's ``main`` function).
+#
+# Private modules (names starting with "_") are always refused. A few Python
+# 2-era module names are normalized to their Python 3 homes first.
 _MODULE_ALIASES = {
     "__builtin__": "builtins",
     "exceptions": "builtins",
     "copy_reg": "copyreg",
+    "cpickle": "pickle",
     # Builtin *functions* in the operator module pickle under their C module
     # name ("_operator.call"), unlike the classes ("operator.attrgetter").
     "_operator": "operator",
@@ -162,8 +133,46 @@ _MODULE_ALIASES = {
     # pickle.UnpicklingError lives in the C module _pickle.
     "_pickle": "pickle",
 }
-# Harmless exception classes from the pickle module (still blocked otherwise).
-_SAFE_PICKLE_EXCEPTIONS = frozenset({"UnpicklingError", "PickleError", "PicklingError"})
+
+# Data-only globals from the standard library that checkpoints may reference,
+# keyed by module name. These modules hold value types and the reconstruction
+# helpers those types need; the rest of the standard library is refused, which
+# closes the code-execution surface (os, subprocess, io, pydoc, types.CodeType,
+# operator, functools, ...) as a class rather than one gadget at a time.
+_SAFE_STDLIB_GLOBALS: Dict[str, FrozenSet[str]] = {
+    "array": frozenset({"array", "_array_reconstructor"}),
+    "collections": frozenset(
+        {"ChainMap", "Counter", "OrderedDict", "defaultdict", "deque"}
+    ),
+    "datetime": frozenset({"date", "datetime", "time", "timedelta", "timezone"}),
+    "decimal": frozenset({"Decimal"}),
+    "fractions": frozenset({"Fraction"}),
+    "ipaddress": frozenset(
+        {
+            "IPv4Address",
+            "IPv4Interface",
+            "IPv4Network",
+            "IPv6Address",
+            "IPv6Interface",
+            "IPv6Network",
+        }
+    ),
+    "pathlib": frozenset(
+        {
+            "Path",
+            "PosixPath",
+            "PurePath",
+            "PurePosixPath",
+            "PureWindowsPath",
+            "WindowsPath",
+        }
+    ),
+    # re.Pattern pickles as re._compile(pattern, flags).
+    "re": frozenset({"_compile"}),
+    "types": frozenset({"SimpleNamespace"}),
+    "uuid": frozenset({"UUID"}),
+    "zoneinfo": frozenset({"ZoneInfo"}),
+}
 
 
 def _safe_getattr(obj: Any, name: Any, *default: Any) -> Any:
@@ -270,53 +279,44 @@ _SAFE_BUILTINS = frozenset(
         "TimeoutError",
     }
 )
-_FORBIDDEN_QUALNAMES = frozenset(
-    {
-        "operator.attrgetter",
-        "operator.itemgetter",
-        "operator.methodcaller",
-        # operator.call(obj, *args) invokes any callable the payload can
-        # reference, which is exactly what the getter ban above tries to stop.
-        "operator.call",
-        "functools.reduce",
-        # copyreg reconstruction helpers build instances without __init__ and
-        # are the classic way to smuggle a blocked class past protocol 0/1.
-        "copyreg._reconstructor",
-        "copyreg.__newobj__",
-        "copyreg.__newobj_ex__",
-        # Reading/writing files by global reference (``open`` the builtin is
-        # already outside the safe list above).
-        "io.open",
-        "io.open_code",
-        "codecs.open",
-    }
-)
 
 
 class _RestrictedUnpickler(pickle.Unpickler):
-    """Unpickler that refuses globals capable of executing arbitrary code."""
+    """Unpickler that only resolves globals a checkpoint payload may reference.
+
+    Applies the default-deny rules above: an allowlist for builtins and the
+    standard library, restricted getattr, and classes only for application and
+    third-party modules.
+    """
 
     def find_class(self, module: str, name: str) -> Any:
         module = _MODULE_ALIASES.get(module, module)
         root = module.split(".", 1)[0]
-        if module == "builtins" and name == "getattr":
-            return _safe_getattr
-        if root == "builtins":
+        if module == "builtins":
+            if name == "getattr":
+                return _safe_getattr
             if name not in _SAFE_BUILTINS:
                 raise pickle.UnpicklingError(
                     f"Refusing to deserialize forbidden builtin: {name}"
                 )
-        elif module == "pickle" and name in _SAFE_PICKLE_EXCEPTIONS:
-            pass
-        elif root in _FORBIDDEN_MODULE_ROOTS:
+            return super().find_class(module, name)
+        allowed_names = _SAFE_STDLIB_GLOBALS.get(module)
+        if allowed_names is not None and name in allowed_names:
+            return super().find_class(module, name)
+        if root.startswith("_") and root != "__main__":
             raise pickle.UnpicklingError(
-                f"Refusing to deserialize global from module: {module}"
+                f"Refusing to deserialize global from private module: {module}"
             )
-        if f"{module}.{name}" in _FORBIDDEN_QUALNAMES:
-            raise pickle.UnpicklingError(
-                f"Refusing to deserialize forbidden global: {module}.{name}"
-            )
-        return super().find_class(module, name)
+        obj = super().find_class(module, name)
+        # Exceptions are data: a step that raised an error from any module must
+        # replay as that same error. Beyond that, the standard library is
+        # closed and application/third-party modules may only contribute
+        # classes (application data), never callables.
+        if isinstance(obj, type) and (
+            issubclass(obj, BaseException) or root not in sys.stdlib_module_names
+        ):
+            return obj
+        raise pickle.UnpicklingError(f"Refusing to deserialize global: {module}.{name}")
 
 
 class DefaultSerializer(Serializer):
