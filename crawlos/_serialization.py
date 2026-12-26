@@ -159,7 +159,29 @@ _MODULE_ALIASES = {
     # io.open / io.open_code are C functions whose __module__ is "_io", so
     # pickle records "_io.open" / "_io.open_code" in the stream.
     "_io": "io",
+    # pickle.UnpicklingError lives in the C module _pickle.
+    "_pickle": "pickle",
 }
+# Harmless exception classes from the pickle module (still blocked otherwise).
+_SAFE_PICKLE_EXCEPTIONS = frozenset({"UnpicklingError", "PickleError", "PicklingError"})
+
+
+def _safe_getattr(obj: Any, name: Any, *default: Any) -> Any:
+    """Restricted getattr for reconstruction payloads (e.g. ZoneInfo).
+
+    Dunder attributes (__globals__, __builtins__, __subclasses__, __class__) are
+    refused so getattr cannot be chained into a sandbox escape, while ordinary
+    reconstruction attributes such as ``ZoneInfo._unpickle`` still work.
+    """
+    if not isinstance(name, str) or name.startswith("__"):
+        raise pickle.UnpicklingError(
+            f"Refusing to deserialize getattr for attribute: {name!r}"
+        )
+    if default:
+        return getattr(obj, name, default[0])
+    return getattr(obj, name)
+
+
 _SAFE_BUILTINS = frozenset(
     {
         "bool",
@@ -277,11 +299,15 @@ class _RestrictedUnpickler(pickle.Unpickler):
     def find_class(self, module: str, name: str) -> Any:
         module = _MODULE_ALIASES.get(module, module)
         root = module.split(".", 1)[0]
+        if module == "builtins" and name == "getattr":
+            return _safe_getattr
         if root == "builtins":
             if name not in _SAFE_BUILTINS:
                 raise pickle.UnpicklingError(
                     f"Refusing to deserialize forbidden builtin: {name}"
                 )
+        elif module == "pickle" and name in _SAFE_PICKLE_EXCEPTIONS:
+            pass
         elif root in _FORBIDDEN_MODULE_ROOTS:
             raise pickle.UnpicklingError(
                 f"Refusing to deserialize global from module: {module}"

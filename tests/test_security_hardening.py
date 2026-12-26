@@ -1,6 +1,7 @@
 """Regression tests for deserialization and subprocess hardening."""
 
 import base64
+import operator
 import pickle
 from datetime import datetime, timezone
 from typing import Any, List
@@ -35,7 +36,7 @@ class _EvilOperatorCall:
         import operator
 
         # Pickles as ``_operator.call``; must be blocked under either spelling.
-        return (operator.call, (list,))
+        return (vars(operator)["call"], (list,))
 
 
 class _EvilIoOpen:
@@ -57,10 +58,18 @@ def _encode(obj: Any) -> str:
     return base64.b64encode(pickle.dumps(obj)).decode("utf-8")
 
 
-@pytest.mark.parametrize(
-    "payload",
-    [_Evil(), _EvilOs(), _EvilAttrGetter(), _EvilOperatorCall(), _EvilReconstructor()],
-)
+_DANGEROUS_PAYLOADS: List[Any] = [
+    _Evil(),
+    _EvilOs(),
+    _EvilAttrGetter(),
+    _EvilReconstructor(),
+]
+# operator.call was added in Python 3.11.
+if "call" in vars(operator):
+    _DANGEROUS_PAYLOADS.append(_EvilOperatorCall())
+
+
+@pytest.mark.parametrize("payload", _DANGEROUS_PAYLOADS)
 def test_default_serializer_rejects_dangerous_pickles(payload: Any) -> None:
     serializer = DefaultSerializer()
     with pytest.raises(pickle.UnpicklingError):
@@ -99,6 +108,36 @@ def test_default_serializer_accepts_safe_builtin_alias() -> None:
     serializer = DefaultSerializer()
     encoded = base64.b64encode(b"c__builtin__\nlist\n.").decode("utf-8")
     assert serializer.deserialize(encoded) is list
+
+
+def test_default_serializer_accepts_zoneinfo_and_pickle_errors() -> None:
+    from zoneinfo import ZoneInfo
+
+    serializer = DefaultSerializer()
+    tz = ZoneInfo("America/New_York")
+    assert serializer.deserialize(serializer.serialize(tz)) == tz
+
+    exc = pickle.UnpicklingError("corrupt checkpoint")
+    restored = serializer.deserialize(serializer.serialize(exc))
+    assert isinstance(restored, pickle.UnpicklingError)
+    assert str(restored) == "corrupt checkpoint"
+
+
+def test_default_serializer_restricts_getattr_and_pickle_module() -> None:
+    from zoneinfo import ZoneInfo
+
+    class _DunderGetattr:
+        def __reduce__(self) -> Any:
+            return (getattr, (ZoneInfo("UTC"), "__subclasses__"))
+
+    serializer = DefaultSerializer()
+    with pytest.raises(pickle.UnpicklingError):
+        serializer.deserialize(_encode(_DunderGetattr()))
+
+    # Protocol-0 payloads referencing pickle.loads directly are still refused.
+    payload = b"cpickle\nloads\n."
+    with pytest.raises(pickle.UnpicklingError):
+        serializer.deserialize(base64.b64encode(payload).decode("utf-8"))
 
 
 class Value:

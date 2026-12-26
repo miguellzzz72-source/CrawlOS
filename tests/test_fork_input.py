@@ -11,6 +11,7 @@ from crawlos import (
     SetWorkflowID,
     WorkflowSerializationFormat,
 )
+from crawlos._config import CRAWLOSConfig
 from crawlos._error import CRAWLOSException
 from crawlos._workflow_commands import normalize_fork_input
 
@@ -174,11 +175,14 @@ def test_fork_with_invalid_input_creates_nothing(
 
 
 def test_cli_fork_with_input(
-    crawlos: CRAWLOS, client: CRAWLOSClient, sqlite_path: Path
+    crawlos: CRAWLOS, client: CRAWLOSClient, config: CRAWLOSConfig
 ) -> None:
     from click.testing import CliRunner
 
     from crawlos.cli.cli import workflow as workflow_cli
+
+    sys_db_url = config["system_database_url"]
+    assert sys_db_url is not None
 
     @CRAWLOS.workflow()
     def process(order_id: str) -> str:
@@ -199,7 +203,7 @@ def test_cli_fork_with_input(
             "--input",
             '{"args": ["order-2"]}',
             "--sys-db-url",
-            f"sqlite:///{sqlite_path}",
+            sys_db_url,
         ],
     )
     assert result.exit_code == 0, result.output
@@ -213,7 +217,7 @@ def test_cli_fork_with_input(
             "--input",
             "{not json",
             "--sys-db-url",
-            f"sqlite:///{sqlite_path}",
+            sys_db_url,
         ],
     )
     assert bad.exit_code != 0
