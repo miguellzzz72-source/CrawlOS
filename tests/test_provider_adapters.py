@@ -498,7 +498,7 @@ def test_anthropic_adapter_validates_options() -> None:
     with pytest.raises(CRAWLOSException, match="non-empty string"):
         anthropic_model("")
     with pytest.raises(CRAWLOSException, match="temperature"):
-        anthropic_model("claude-test", temperature=True)  # type: ignore[arg-type]
+        anthropic_model("claude-test", temperature=True)
     with pytest.raises(CRAWLOSException, match="max_tokens"):
         anthropic_model("claude-test", max_tokens=0)
 

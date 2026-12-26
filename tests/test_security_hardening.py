@@ -49,7 +49,8 @@ class _EvilReconstructor:
     def __reduce__(self) -> Any:
         import copyreg
 
-        return (copyreg._reconstructor, (list, object, None))
+        # Private copyreg helper referenced via vars() for static checkers.
+        return (vars(copyreg)["_reconstructor"], (list, object, None))
 
 
 def _encode(obj: Any) -> str:

@@ -98,7 +98,8 @@ async def support_agent(order_id: str) -> str:
     graph.add_edge("lookup", "refund")
     graph.add_edge("refund", END)
     app = graph.compile()
-    final_state = await app.ainvoke({"order_id": order_id})
+    state_input: Any = {"order_id": order_id}
+    final_state = await app.ainvoke(state_input)
     return str(final_state["result"])
 
 

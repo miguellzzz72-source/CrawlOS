@@ -3,7 +3,7 @@
 import asyncio
 import json
 import types
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 import pytest
 
@@ -1127,7 +1127,7 @@ def test_run_agent_history_normalizes_tool_calls(crawlos: CRAWLOS) -> None:
         seen.append(json.loads(json.dumps(messages)))
         return "done"
 
-    history = [
+    history: List[Dict[str, Any]] = [
         {"role": "user", "content": "remember blue"},
         {
             "role": "assistant",
@@ -1198,7 +1198,7 @@ def test_run_agent_history_validation(crawlos: CRAWLOS) -> None:
     }
     tool_result = {"role": "tool", "tool_call_id": "c1", "content": "pong"}
 
-    cases = [
+    cases: List[Tuple[str, Dict[str, Any]]] = [
         ("history must be an iterable of message mappings", {"history": "nope"}),
         ("history must be an iterable of message mappings", {"history": 5}),
         (r"history\[0\] must be a message mapping", {"history": [42]}),

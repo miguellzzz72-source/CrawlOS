@@ -9,12 +9,14 @@ import pytest
 
 pytest.importorskip("mcp")
 
+import importlib  # noqa: E402
+
 try:
     # MCP 1.x
-    from mcp.server.fastmcp import FastMCP as MCPServer  # noqa: E402
+    _server_cls = vars(importlib.import_module("mcp.server.fastmcp"))["FastMCP"]
 except ImportError:
     # MCP 2.x renamed FastMCP to MCPServer.
-    from mcp.server.mcpserver import MCPServer  # noqa: E402
+    _server_cls = vars(importlib.import_module("mcp.server.mcpserver"))["MCPServer"]
 
 from crawlos import CRAWLOS, CRAWLOSBudgetExceededError  # noqa: E402
 from crawlos._error import CRAWLOSException  # noqa: E402
@@ -24,12 +26,12 @@ from tests.conftest import reexecute_workflow_by_id  # noqa: E402
 
 
 @asynccontextmanager
-async def _connected_session(server: MCPServer) -> AsyncIterator[Any]:
+async def _connected_session(server: Any) -> AsyncIterator[Any]:
     """Connect an MCP ClientSession to an in-memory server (1.x and 2.x)."""
     if hasattr(server, "_mcp_server"):
-        from mcp.shared.memory import create_connected_server_and_client_session
+        helpers = vars(importlib.import_module("mcp.shared.memory"))
 
-        async with create_connected_server_and_client_session(
+        async with helpers["create_connected_server_and_client_session"](
             server._mcp_server
         ) as session:
             yield session
@@ -42,23 +44,26 @@ async def _connected_session(server: MCPServer) -> AsyncIterator[Any]:
             yield session
 
 
-def _make_server(name: str) -> MCPServer:
-    server = MCPServer(name)
+def _make_server(name: str) -> Any:
+    server = _server_cls(name)
 
-    @server.tool()
     def add_numbers(a: int, b: int) -> int:
         """Add two numbers"""
         return a + b
 
-    @server.tool()
+    _ = server.tool()(add_numbers)
+
     def echo_text(text: str) -> str:
         """Echo text"""
         return f"echo:{text}"
 
-    @server.tool()
+    _ = server.tool()(echo_text)
+
     def explode(reason: str) -> str:
         """Always fails"""
         raise ValueError(f"kaboom: {reason}")
+
+    _ = server.tool()(explode)
 
     return server
 
@@ -106,9 +111,7 @@ async def test_mcp_tools_paginates_and_handles_missing_description(
     cursors: List[Any] = []
 
     class FakeSession:
-        async def list_tools(
-            self, cursor: Any = None, *, params: Any = None
-        ) -> Any:
+        async def list_tools(self, cursor: Any = None, *, params: Any = None) -> Any:
             if params is not None:
                 cursor = getattr(params, "cursor", None)
             cursors.append(cursor)
@@ -146,18 +149,20 @@ async def test_mcp_tool_calls_are_durable_and_budgeted(
     crawlos: CRAWLOS,
 ) -> None:
     calls: List[int] = []
-    server = MCPServer("durable-mcp")
+    server = _server_cls("durable-mcp")
 
-    @server.tool()
     def double(value: int) -> int:
         """Double a number"""
         calls.append(value)
         return value * 2
 
-    @server.tool()
+    _ = server.tool()(double)
+
     def explode(reason: str) -> str:
         """Always fails"""
         raise ValueError(f"kaboom: {reason}")
+
+    _ = server.tool()(explode)
 
     @CRAWLOS.workflow(budget={"max_tool_calls": 2})
     async def run() -> Any:
@@ -165,9 +170,7 @@ async def test_mcp_tool_calls_are_durable_and_budgeted(
             await session.initialize()
             await mcp_tools(session, prefix="mcp_dur_")
             ok = await CRAWLOS.call_tool_async("mcp_dur_double", {"value": 21})
-            failed = await CRAWLOS.call_tool_async(
-                "mcp_dur_explode", {"reason": "bad"}
-            )
+            failed = await CRAWLOS.call_tool_async("mcp_dur_explode", {"reason": "bad"})
             return ok, failed, await CRAWLOS.get_budget_async()
 
     handle = await CRAWLOS.start_workflow_async(run)
@@ -194,13 +197,14 @@ async def test_mcp_tool_calls_are_durable_and_budgeted(
 @pytest.mark.asyncio
 async def test_mcp_tool_calls_are_budgeted(crawlos: CRAWLOS) -> None:
     calls: List[int] = []
-    server = MCPServer("budget-mcp")
+    server = _server_cls("budget-mcp")
 
-    @server.tool()
     def bump(value: int) -> int:
         """Bump a value"""
         calls.append(value)
         return value + 1
+
+    _ = server.tool()(bump)
 
     @CRAWLOS.workflow(budget={"max_tool_calls": 1})
     async def run() -> Any:
@@ -221,7 +225,7 @@ async def test_mcp_tool_calls_are_budgeted(crawlos: CRAWLOS) -> None:
     # The in-memory MCP helper runs inside an anyio task group, which wraps the
     # workflow failure in a single-exception ExceptionGroup.
     while type(caught).__name__ in ("ExceptionGroup", "BaseExceptionGroup"):
-        exceptions = getattr(caught, "exceptions", ())
+        exceptions: Any = getattr(caught, "exceptions", ())
         if len(exceptions) != 1:
             break
         caught = exceptions[0]

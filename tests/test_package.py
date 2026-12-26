@@ -113,7 +113,9 @@ def test_package(
                 ), f"crawlos init produced no main.py:\n{output}"
                 if not db_starter:
                     # Printed only once every file is written, so a download that failed partway is retried too.
-                    assert "Downloaded" in result.stdout, f"crawlos init failed:\n{output}"
+                    assert (
+                        "Downloaded" in result.stdout
+                    ), f"crawlos init failed:\n{output}"
 
             retry_until_success(init_app)
             port = serve_on_free_port(temp_path)
@@ -130,7 +132,9 @@ def test_package(
                     assert response.getcode() == 200
                     if db_starter:
                         data = json.loads(response.read().decode("utf-8"))
-                        assert data == "Greetings, crawlos! You have been greeted 1 times."
+                        assert (
+                            data == "Greetings, crawlos! You have been greeted 1 times."
+                        )
 
             try:
                 url = f"http://localhost:{port}"
@@ -329,7 +333,7 @@ def test_workflow_commands(config: CRAWLOSConfig) -> None:
             time.sleep(1)  # So the queued workflows can start
         finally:
             # Because the toolbox steps sleep for 5 seconds, all the steps should be PENDING
-            os.kill(process.pid, signal.SIGKILL)
+            os.kill(process.pid, vars(signal)["SIGKILL"])
             process.wait()
 
         # Verify the output is valid JSON

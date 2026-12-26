@@ -16,31 +16,30 @@ from crawlos._workflow_commands import normalize_fork_input
 
 
 def test_normalize_fork_input_shapes() -> None:
-    assert normalize_fork_input([1, 2]) == {"args": (1, 2), "kwargs": {}}
-    assert normalize_fork_input((1,)) == {"args": (1,), "kwargs": {}}
-    assert normalize_fork_input({"order_id": "42"}) == {
+    assert dict(normalize_fork_input([1, 2])) == {"args": (1, 2), "kwargs": {}}
+    assert dict(normalize_fork_input((1,))) == {"args": (1,), "kwargs": {}}
+    assert dict(normalize_fork_input({"order_id": "42"})) == {
         "args": (),
         "kwargs": {"order_id": "42"},
     }
-    assert normalize_fork_input({"args": [1], "kwargs": {"b": 2}}) == {
+    assert dict(normalize_fork_input({"args": [1], "kwargs": {"b": 2}})) == {
         "args": (1,),
         "kwargs": {"b": 2},
     }
-    assert normalize_fork_input({"args": [1]}) == {"args": (1,), "kwargs": {}}
-    for bad in (
+    assert dict(normalize_fork_input({"args": [1]})) == {"args": (1,), "kwargs": {}}
+    bad_values: List[Any] = [
         "nope",
         42,
         {"args": "nope"},
         {"kwargs": []},
         {"args": [], "extra": 1},
-    ):
+    ]
+    for bad in bad_values:
         with pytest.raises(CRAWLOSException):
             normalize_fork_input(bad)
 
 
-def test_fork_with_input_override(
-    crawlos: CRAWLOS, client: CRAWLOSClient
-) -> None:
+def test_fork_with_input_override(crawlos: CRAWLOS, client: CRAWLOSClient) -> None:
     @CRAWLOS.workflow()
     def process(order_id: str, currency: str = "USD") -> str:
         return f"{order_id}:{currency}"
@@ -69,9 +68,7 @@ def test_fork_with_input_override(
     )
     assert kwargs_fork.get_result() == "order-3:BRL"
 
-    positional_fork = client.fork_workflow(
-        original.workflow_id, 1, input=["order-4"]
-    )
+    positional_fork = client.fork_workflow(original.workflow_id, 1, input=["order-4"])
     assert positional_fork.get_result() == "order-4:USD"
 
 
@@ -139,9 +136,7 @@ def test_fork_with_input_keeps_portable_serialization(
 
 
 @pytest.mark.asyncio
-async def test_fork_with_input_async(
-    crawlos: CRAWLOS, client: CRAWLOSClient
-) -> None:
+async def test_fork_with_input_async(crawlos: CRAWLOS, client: CRAWLOSClient) -> None:
     @CRAWLOS.workflow()
     async def process(order_id: str) -> str:
         return f"async-{order_id}"

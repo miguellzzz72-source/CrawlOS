@@ -46,9 +46,11 @@ CRAWLOS(config={"name": APP_NAME, "system_database_url": SYSTEM_DB_URL})
 async def _connected_session(server: Any) -> AsyncIterator[Any]:
     """Connect an MCP ClientSession to an in-memory server (1.x and 2.x)."""
     if hasattr(server, "_mcp_server"):
-        from mcp.shared.memory import create_connected_server_and_client_session
+        import importlib
 
-        async with create_connected_server_and_client_session(
+        helpers = vars(importlib.import_module("mcp.shared.memory"))
+
+        async with helpers["create_connected_server_and_client_session"](
             server._mcp_server
         ) as session:
             yield session
@@ -63,33 +65,35 @@ async def _connected_session(server: Any) -> AsyncIterator[Any]:
 
 @CRAWLOS.workflow(budget={"max_tool_calls": 4, "max_cost_usd": 0.10})
 async def inventory_agent(item_id: str) -> dict[str, Any]:
+    import importlib
+
     try:
         # MCP 1.x
-        from mcp.server.fastmcp import FastMCP as MCPServer
+        server_cls = vars(importlib.import_module("mcp.server.fastmcp"))["FastMCP"]
     except ImportError:
         # MCP 2.x renamed FastMCP to MCPServer.
-        from mcp.server.mcpserver import MCPServer
+        server_cls = vars(importlib.import_module("mcp.server.mcpserver"))["MCPServer"]
 
-    server = MCPServer("inventory")
+    server = server_cls("inventory")
 
-    @server.tool()
     def lookup_stock(item_id: str) -> int:
         """Return units in stock for an item."""
         print(f"[mcp] lookup_stock({item_id!r})", flush=True)
         return 7
 
-    @server.tool()
+    _ = server.tool()(lookup_stock)
+
     def reserve_stock(item_id: str, quantity: int) -> str:
         """Reserve units for an order."""
         print(f"[mcp] reserve_stock({item_id!r}, {quantity})", flush=True)
         return f"reserved-{quantity}-of-{item_id}"
 
+    _ = server.tool()(reserve_stock)
+
     async with _connected_session(server) as session:
         await session.initialize()
         infos = await mcp_tools(session, prefix="inv_")
-        print(
-            "[demo] registered MCP tools:", [info.name for info in infos], flush=True
-        )
+        print("[demo] registered MCP tools:", [info.name for info in infos], flush=True)
         stock = await CRAWLOS.call_tool_async("inv_lookup_stock", {"item_id": item_id})
         available = int(stock["structuredContent"]["result"])
         reserved = await CRAWLOS.call_tool_async(

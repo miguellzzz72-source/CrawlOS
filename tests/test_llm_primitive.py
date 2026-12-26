@@ -278,7 +278,9 @@ def test_call_llm_helper_is_durable(crawlos: CRAWLOS) -> None:
     assert [c.get("delta") for c in gen_chunks] == ["a", None]
     assert gen_budget["usage"]["tokens"] == 10
     assert starts == ["g"]
-    replayed_gen = reexecute_workflow_by_id(crawlos, gen_handle.workflow_id).get_result()
+    replayed_gen = reexecute_workflow_by_id(
+        crawlos, gen_handle.workflow_id
+    ).get_result()
     assert [c.get("delta") for c in replayed_gen[0]] == ["a", None]
     assert replayed_gen[1]["usage"]["tokens"] == 10
     assert starts == ["g"]
@@ -290,11 +292,17 @@ async def test_call_llm_async_helper(crawlos: CRAWLOS) -> None:
 
     async def async_model(prompt: str) -> Dict[str, Any]:
         calls.append(prompt)
-        return {"content": f"a:{prompt}", "usage": {"prompt_tokens": 9, "completion_tokens": 1}}
+        return {
+            "content": f"a:{prompt}",
+            "usage": {"prompt_tokens": 9, "completion_tokens": 1},
+        }
 
     def sync_model(prompt: str) -> Dict[str, Any]:
         calls.append(f"sync:{prompt}")
-        return {"content": f"s:{prompt}", "usage": {"input_tokens": 4, "output_tokens": 2}}
+        return {
+            "content": f"s:{prompt}",
+            "usage": {"input_tokens": 4, "output_tokens": 2},
+        }
 
     async def async_stream(prompt: str) -> AsyncIterator[Dict[str, Any]]:
         calls.append(f"stream:{prompt}")
@@ -307,12 +315,20 @@ async def test_call_llm_async_helper(crawlos: CRAWLOS) -> None:
         second = await CRAWLOS.call_llm_async(sync_model, "two", provider="openai")
         stream = await CRAWLOS.call_llm_async(async_stream, "three")
         chunks = [chunk async for chunk in stream]
-        return first["content"], second["content"], chunks, await CRAWLOS.get_budget_async()
+        return (
+            first["content"],
+            second["content"],
+            chunks,
+            await CRAWLOS.get_budget_async(),
+        )
 
     handle = await CRAWLOS.start_workflow_async(run)
     first, second, chunks, budget = await handle.get_result()
     assert (first, second) == ("a:one", "s:two")
-    assert chunks == [{"delta": "x"}, {"usage": {"prompt_tokens": 3, "completion_tokens": 2}}]
+    assert chunks == [
+        {"delta": "x"},
+        {"usage": {"prompt_tokens": 3, "completion_tokens": 2}},
+    ]
     assert budget["usage"]["tokens"] == 10 + 6 + 5
     assert calls == ["one", "sync:two", "stream:three"]
 
@@ -375,7 +391,7 @@ def test_llm_validation_errors() -> None:
     with pytest.raises(CRAWLOSException, match="output_cost_per_1m"):
         CRAWLOS.llm(output_cost_per_1m=float("nan"))
     with pytest.raises(CRAWLOSException, match="input_cost_per_1m"):
-        CRAWLOS.llm(input_cost_per_1m=True)  # type: ignore[arg-type]
+        CRAWLOS.llm(input_cost_per_1m=True)
     with pytest.raises(CRAWLOSException, match="record_usage"):
         CRAWLOS.llm(record_usage="yes")  # type: ignore[arg-type]
 
@@ -408,7 +424,11 @@ def test_llm_usage_cost_providers_and_streams() -> None:
             type(
                 "Chunk",
                 (),
-                {"usage": type("Usage", (), {"prompt_tokens": 11, "completion_tokens": 5})()},
+                {
+                    "usage": type(
+                        "Usage", (), {"prompt_tokens": 11, "completion_tokens": 5}
+                    )()
+                },
             )(),
         ],
         provider="openai",
@@ -419,18 +439,24 @@ def test_llm_usage_cost_providers_and_streams() -> None:
     ) == (12, 0.0)
     assert llm_usage_cost(
         [
-            {"type": "message_start", "message": {"usage": {"input_tokens": 10, "output_tokens": 1}}},
+            {
+                "type": "message_start",
+                "message": {"usage": {"input_tokens": 10, "output_tokens": 1}},
+            },
             {"type": "message_delta", "usage": {"output_tokens": 20}},
         ],
         provider="anthropic",
     ) == (30, 0.0)
     # OpenAI Responses API style object with input_tokens/output_tokens.
-    assert llm_usage_cost(
-        {"usage": {"input_tokens": 3, "output_tokens": 4}},
-        provider="openai",
-        input_cost_per_1m=2.0,
-        output_cost_per_1m=5.0,
-    )[0] == 7
+    assert (
+        llm_usage_cost(
+            {"usage": {"input_tokens": 3, "output_tokens": 4}},
+            provider="openai",
+            input_cost_per_1m=2.0,
+            output_cost_per_1m=5.0,
+        )[0]
+        == 7
+    )
     with pytest.raises(CRAWLOSException, match="no usage information"):
         llm_usage_cost({"text": "nothing"})
     with pytest.raises(CRAWLOSException, match="no usage information"):
