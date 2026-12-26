@@ -2,10 +2,12 @@
 
 import asyncio
 import json
+import time
 import types
 from typing import Any, Dict, List, Tuple
 
 import pytest
+import sqlalchemy as sa
 
 from crawlos import (
     CRAWLOS,
@@ -16,7 +18,8 @@ from crawlos import (
     CRAWLOSClient,
     parse_agent_turn,
 )
-from crawlos._error import CRAWLOSException
+from crawlos._error import CRAWLOSException, CRAWLOSUnexpectedStepError
+from crawlos._schemas.system_database import SystemSchema
 from tests.conftest import reexecute_workflow_by_id, retry_until_success
 
 
@@ -860,6 +863,199 @@ async def test_run_agent_async_parallel_tool_calls(crawlos: CRAWLOS) -> None:
         "cost_usd": 0.0,
         "tool_calls": 2,
     }
+
+
+@pytest.mark.asyncio
+async def test_run_agent_async_parallel_tool_calls_step_ids_are_replay_stable(
+    crawlos: CRAWLOS, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Parallel tool calls with a budget must reserve the same step IDs on
+    replay, even when the budget-charge threads finish in the opposite order."""
+    import crawlos._agent as agent_module
+
+    real_charge = agent_module._record_budget_usage_in_thread
+    state = {"calls": 0, "delay_on": 0}
+
+    def delayed_charge(
+        ctx: Any, budget_id: str, delta: Dict[str, Any], now_ms: int
+    ) -> Dict[str, Any]:
+        state["calls"] += 1
+        if state["calls"] == state["delay_on"]:
+            time.sleep(0.5)
+        return real_charge(ctx, budget_id, delta, now_ms)
+
+    monkeypatch.setattr(agent_module, "_record_budget_usage_in_thread", delayed_charge)
+
+    @CRAWLOS.tool()
+    async def left() -> str:
+        return "L"
+
+    @CRAWLOS.tool()
+    async def right() -> str:
+        return "R"
+
+    def model(messages: List[Dict[str, Any]], tools: List[Dict[str, Any]]) -> Any:
+        usage = {"prompt_tokens": 1, "completion_tokens": 1}
+        if any(m["role"] == "tool" for m in messages):
+            return {"final": "done", "usage": usage}
+        return {
+            "tool_calls": [
+                {"name": "left", "arguments": {}, "id": "call_l"},
+                {"name": "right", "arguments": {}, "id": "call_r"},
+            ],
+            "usage": usage,
+        }
+
+    @CRAWLOS.workflow(budget={"max_tool_calls": 10})
+    async def run() -> Any:
+        return await CRAWLOS.run_agent_async(
+            model,
+            "go",
+            tools=["left", "right"],
+            parallel_tool_calls=True,
+            return_transcript=True,
+        )
+
+    async def tool_steps(workflow_id: str) -> List[Tuple[int, str]]:
+        steps = await CRAWLOS.list_workflow_steps_async(workflow_id)
+        return [
+            (step["function_id"], step["function_name"].rsplit(".", 1)[-1])
+            for step in steps
+            if step["function_name"].endswith(("left", "right"))
+        ]
+
+    # Charge call #2 is left's (after the first LLM usage charge), so delaying
+    # it lets right's charge thread finish first, as on a recovery with
+    # different thread timing.
+    state["calls"], state["delay_on"] = 0, 2
+    handle_a = await CRAWLOS.start_workflow_async(run)
+    result_a = await handle_a.get_result()
+    state["calls"], state["delay_on"] = 0, 3
+    handle_b = await CRAWLOS.start_workflow_async(run)
+    await handle_b.get_result()
+    assert result_a.output == "done"
+    steps_a = await tool_steps(handle_a.workflow_id)
+    assert [name for _, name in steps_a] == ["left", "right"]
+    assert await tool_steps(handle_b.workflow_id) == steps_a
+
+    # Replaying the first run with the opposite thread timing still finds each
+    # tool's recorded result at its recorded step ID.
+    state["calls"], state["delay_on"] = 0, 3
+    replayed = reexecute_workflow_by_id(crawlos, handle_a.workflow_id)
+    result = replayed.get_result()
+    assert result.output == "done"
+    assert await tool_steps(handle_a.workflow_id) == steps_a
+    assert [
+        json.loads(m["content"]) for m in result.messages if m["role"] == "tool"
+    ] == ["L", "R"]
+
+
+@pytest.mark.asyncio
+async def test_run_agent_async_replay_step_mismatch_fails_the_workflow(
+    crawlos: CRAWLOS,
+) -> None:
+    """A replay step-ID mismatch is an engine error: it must fail the workflow,
+    not be fed back to the model as a tool result."""
+
+    @CRAWLOS.tool()
+    async def lookup() -> str:
+        return "value"
+
+    def model(messages: List[Dict[str, Any]], tools: List[Dict[str, Any]]) -> Any:
+        if any(m["role"] == "tool" for m in messages):
+            return {"final": "done"}
+        return {"tool_calls": [{"name": "lookup", "arguments": {}, "id": "call_1"}]}
+
+    @CRAWLOS.workflow()
+    async def run() -> Any:
+        return await CRAWLOS.run_agent_async(model, "go", tools=["lookup"])
+
+    handle = await CRAWLOS.start_workflow_async(run)
+    assert await handle.get_result() == "done"
+
+    steps = await CRAWLOS.list_workflow_steps_async(handle.workflow_id)
+    tool_step = next(s for s in steps if s["function_name"].endswith("lookup"))
+    with crawlos._sys_db.engine.begin() as c:
+        c.execute(
+            sa.update(SystemSchema.operation_outputs)
+            .where(
+                SystemSchema.operation_outputs.c.workflow_uuid == handle.workflow_id,
+                SystemSchema.operation_outputs.c.function_id
+                == tool_step["function_id"],
+            )
+            .values(function_name="something_else")
+        )
+
+    replayed = reexecute_workflow_by_id(crawlos, handle.workflow_id)
+    with pytest.raises(CRAWLOSUnexpectedStepError, match="something_else"):
+        replayed.get_result()
+
+
+@pytest.mark.asyncio
+async def test_tool_error_policy_propagates_engine_errors_only() -> None:
+    """Engine errors (step mismatch, authorization) always propagate; ordinary
+    tool-body exceptions are returned to the model when on_tool_error="return"."""
+    from crawlos._agent_loop import _execute_tool_sync, _run_tool_async
+    from crawlos._error import CRAWLOSNotAuthorizedError
+
+    class _EngineFailure:
+        @staticmethod
+        def call_tool(name: str, arguments: Dict[str, Any]) -> Any:
+            raise CRAWLOSUnexpectedStepError("wf", 2, name, "other")
+
+        @staticmethod
+        async def call_tool_async(name: str, arguments: Dict[str, Any]) -> Any:
+            raise CRAWLOSUnexpectedStepError("wf", 2, name, "other")
+
+    class _Unauthorized:
+        @staticmethod
+        def call_tool(name: str, arguments: Dict[str, Any]) -> Any:
+            raise CRAWLOSNotAuthorizedError("no role")
+
+        @staticmethod
+        async def call_tool_async(name: str, arguments: Dict[str, Any]) -> Any:
+            raise CRAWLOSNotAuthorizedError("no role")
+
+    class _ToolFailure:
+        @staticmethod
+        def call_tool(name: str, arguments: Dict[str, Any]) -> Any:
+            raise ValueError("bad input")
+
+        @staticmethod
+        async def call_tool_async(name: str, arguments: Dict[str, Any]) -> Any:
+            raise ValueError("bad input")
+
+    call = AgentToolCall(name="lookup", arguments={})
+    options: Dict[str, Any] = dict(
+        step=0,
+        index=0,
+        step_name="agent",
+        selected=["lookup"],
+        exposed={"lookup"},
+        approve=set(),
+        approval_timeout_seconds=1.0,
+        approval_on_timeout="deny",
+        on_tool_error="return",
+        max_tool_result_chars=None,
+    )
+    engine_errors = (CRAWLOSUnexpectedStepError, CRAWLOSNotAuthorizedError)
+    for failing_cls in (_EngineFailure, _Unauthorized):
+        with pytest.raises(engine_errors):
+            _execute_tool_sync(failing_cls, call, "call_1", **options)
+        with pytest.raises(engine_errors):
+            await _run_tool_async(
+                failing_cls,
+                call,
+                on_tool_error="return",
+                max_tool_result_chars=None,
+            )
+
+    content, executed = _execute_tool_sync(_ToolFailure, call, "call_1", **options)
+    assert executed and "bad input" in content
+    async_content, async_executed = await _run_tool_async(
+        _ToolFailure, call, on_tool_error="return", max_tool_result_chars=None
+    )
+    assert async_executed and "bad input" in async_content
 
 
 @pytest.mark.asyncio

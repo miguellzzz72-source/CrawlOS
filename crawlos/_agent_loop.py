@@ -19,19 +19,41 @@ import asyncio
 import json
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple, Type
 
 from ._agent_history import (
     history_call_ids,
     normalize_history,
     parse_tool_arguments,
 )
-from ._error import CRAWLOSBudgetExceededError, CRAWLOSException
+from ._error import (
+    CRAWLOSBudgetExceededError,
+    CRAWLOSException,
+    CRAWLOSNotAuthorizedError,
+    CRAWLOSPatchNondeterminismError,
+    CRAWLOSStepNondeterminismError,
+    CRAWLOSStreamNondeterminismError,
+    CRAWLOSUnexpectedStepError,
+    CRAWLOSUnserializableStepError,
+)
 
 DEFAULT_MAX_STEPS = 10
 DEFAULT_STEP_NAME = "agent"
 _TOOL_ERROR_POLICIES = ("return", "raise")
 _APPROVAL_TIMEOUT_POLICIES = ("deny", "raise")
+# Errors raised by the execution engine itself (budget limits, authorization,
+# non-determinism, checkpoint/replay mismatches) rather than by the tool body.
+# They mean the run is broken, so they must fail the workflow even when
+# on_tool_error="return" instead of being fed back to the model as tool output.
+_ENGINE_ERRORS: Tuple[Type[BaseException], ...] = (
+    CRAWLOSBudgetExceededError,
+    CRAWLOSNotAuthorizedError,
+    CRAWLOSPatchNondeterminismError,
+    CRAWLOSStepNondeterminismError,
+    CRAWLOSStreamNondeterminismError,
+    CRAWLOSUnexpectedStepError,
+    CRAWLOSUnserializableStepError,
+)
 
 
 @dataclass
@@ -648,7 +670,7 @@ def _execute_tool_sync(
             return _rejected_tool_message(call.name, max_tool_result_chars), False
     try:
         result = cls.call_tool(call.name, call.arguments)
-    except CRAWLOSBudgetExceededError:
+    except _ENGINE_ERRORS:
         raise
     except Exception as exc:
         if on_tool_error == "raise":
@@ -836,7 +858,7 @@ async def _run_tool_async(
     """Execute one authorized tool call and render its result for the model."""
     try:
         result = await cls.call_tool_async(call.name, call.arguments)
-    except CRAWLOSBudgetExceededError:
+    except _ENGINE_ERRORS:
         raise
     except Exception as exc:
         if on_tool_error == "raise":

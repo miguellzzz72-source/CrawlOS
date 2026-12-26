@@ -1301,11 +1301,31 @@ def make_tool_decorator(
                 return await fn(*args, **kwargs)
 
             step_fn = step_decorator(inner)
+            # decorate_step's async wrapper defers the step to its first await;
+            # its synchronous entry point reserves the step ID right away and
+            # returns the step coroutine.
+            step_entry = getattr(step_fn, "__crawlos_step_entry", None)
 
             @functools.wraps(fn)
             async def wrapper(*args: Any, **kwargs: Any) -> Any:
-                await _record_tool_call_async()
-                return await step_fn(*args, **kwargs)
+                if step_entry is None:
+                    await _record_tool_call_async()
+                    return await step_fn(*args, **kwargs)
+                # Reserve the tool's step ID before awaiting the budget charge:
+                # concurrent tool calls (parallel_tool_calls=True or framework
+                # adapters running tools with asyncio.gather) then reserve step
+                # IDs in call order instead of in the order the charge threads
+                # finish, so a replay finds each tool at the same step ID.
+                pending = step_entry(*args, **kwargs)
+                try:
+                    await _record_tool_call_async()
+                except BaseException:
+                    # The charge failed (budget, cancel, suspend): dispose of the
+                    # never-awaited step coroutine without running the tool.
+                    if inspect.iscoroutine(pending):
+                        pending.close()
+                    raise
+                return await pending
 
         else:
 

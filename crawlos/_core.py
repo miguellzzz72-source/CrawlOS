@@ -3344,9 +3344,15 @@ def decorate_step(
             else:
                 return func(*args, **kwargs)
 
-        wrapper = (
-            _mark_coroutine(wrapper) if inspect.iscoroutinefunction(func) else wrapper  # type: ignore
-        )
+        if inspect.iscoroutinefunction(func):
+            sync_step_entry = wrapper
+            wrapper = _mark_coroutine(wrapper)  # type: ignore[assignment]
+            # Calling the marked wrapper defers everything to the first await.
+            # Expose the synchronous entry point (role check + step-ID
+            # reservation, returning the step coroutine) for callers that must
+            # reserve their step ID before awaiting something else, such as a
+            # durable tool call paying its budget charge.
+            setattr(wrapper, "__crawlos_step_entry", sync_step_entry)
 
         set_crawlos_func_name(func, step_name)
         set_crawlos_func_name(wrapper, step_name)
