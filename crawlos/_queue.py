@@ -1,13 +1,11 @@
 import asyncio
 import random
-import sys
 import threading
 from typing import (
     TYPE_CHECKING,
     Any,
     Callable,
     Coroutine,
-    List,
     Literal,
     Optional,
     TypedDict,
@@ -17,15 +15,14 @@ QueueConflictResolution = Literal[
     "update_if_latest_version", "always_update", "never_update"
 ]
 
-from sqlalchemy.exc import DBAPIError, OperationalError
-
 from crawlos._context import CRAWLOSContext, get_local_crawlos_context
-from crawlos._error import CRAWLOSException, CRAWLOSRecoveryError
+from crawlos._error import CRAWLOSException
 from crawlos._logger import crawlos_logger
 from crawlos._shard_keys import shard_key_scope
-from crawlos._utils import INTERNAL_QUEUE_NAME, GlobalParams, check_async, generate_uuid
+from crawlos._utils import INTERNAL_QUEUE_NAME, GlobalParams, check_async
 
-from ._core import P, R, execute_dequeued_workflow, start_workflow, start_workflow_async
+from ._core import P, R, start_workflow, start_workflow_async
+from ._queue_poll import QueuePoll
 
 if TYPE_CHECKING:
     from ._crawlos import CRAWLOS, WorkflowHandle, WorkflowHandleAsync
@@ -683,39 +680,6 @@ def queue_worker_thread(
     if wake_event is None:
         wake_event = threading.Event()
     polling_interval = queue._polling_interval_sec
-    # Whether any scope hit a serialization conflict during the current poll.
-    contended = False
-
-    def start_dequeued_workflows(workflow_ids: List[str], owner_xid: str) -> None:
-        """Fetch the claimed workflows' statuses in one round trip, then dispatch each."""
-        try:
-            found = {
-                status["workflow_uuid"]: status
-                for status in crawlos._sys_db.get_workflow_statuses(workflow_ids)
-            }
-        except Exception as e:
-            crawlos.logger.warning(f"Error fetching dequeued workflow statuses: {e}")
-            found = {}
-        for id in workflow_ids:
-            try:
-                status = found.get(id) or crawlos._sys_db.get_workflow_status(id)
-                if status is None:
-                    raise CRAWLOSRecoveryError(id, "Workflow status not found")
-                execute_dequeued_workflow(crawlos, status, owner_xid)
-            except Exception as e:
-                crawlos.logger.error(f"Error executing workflow {id}: {e}")
-
-    def worker_budget(q: Queue, running: int) -> int:
-        """Room left under this worker's queue-wide concurrency limit, given how many of
-        its workflows are already running or claimed."""
-        if (
-            q._partition_worker_concurrency is not None
-            and q._partition_worker_concurrency <= 0
-        ):
-            return 0
-        if q._worker_concurrency is None:
-            return sys.maxsize
-        return max(0, q._worker_concurrency - running)
 
     while not stop_event.is_set():
         # Reload database-backed queue config once per iteration so dynamic
@@ -750,140 +714,7 @@ def queue_worker_thread(
         # Cleared before the poll, so a wake during it causes another.
         wake_event.clear()
 
-        # This worker's load for the whole poll: running workflows, snapshotted at first
-        # use, plus every claim since.
-        running: Optional[int] = None
-        polled = 0
-
-        def worker_load() -> int:
-            nonlocal running
-            if running is None:
-                running = crawlos._active_workflows_set.count_for_queue(queue.name)
-            return running + polled
-
-        def dequeue() -> None:
-            nonlocal contended, polled
-            owner_xid: Optional[str] = None
-            try:
-                if not queue._has_partition_limits():
-                    owner_xid = generate_uuid()
-                    dequeued_workflows, _ = crawlos._sys_db.start_queued_workflows(
-                        queue,
-                        GlobalParams.executor_id,
-                        GlobalParams.app_version,
-                        None,
-                        worker_load(),
-                        owner_xid=owner_xid,
-                        is_latest_version=is_latest_version,
-                    )
-                    polled += len(dequeued_workflows)
-                    start_dequeued_workflows(dequeued_workflows, owner_xid)
-                elif (
-                    queue._partition_concurrency == 1
-                    and queue._concurrency is None
-                    and queue._limiter is None
-                    and queue._partition_limiter is None
-                ):
-                    # Optimization: Batch dequeue if partition concurrency is 1
-                    max_tasks = worker_budget(queue, worker_load())
-                    if max_tasks > 0:
-                        owner_xid = generate_uuid()
-                        dequeued_workflows = (
-                            crawlos._sys_db.start_queued_partitioned_workflows(
-                                queue,
-                                GlobalParams.executor_id,
-                                GlobalParams.app_version,
-                                max_tasks,
-                                owner_xid=owner_xid,
-                                is_latest_version=is_latest_version,
-                            )
-                        )
-                        polled += len(dequeued_workflows)
-                        start_dequeued_workflows(dequeued_workflows, owner_xid)
-                else:
-                    # Room left under the queue-wide limit; each claim still rechecks it in its own transaction.
-                    global_budget = sys.maxsize
-                    if queue._concurrency is not None:
-                        global_budget = (
-                            queue._concurrency
-                            - crawlos._sys_db.count_pending_queue_workflows(queue.name)
-                        )
-                    # Iterate through partitions one at a time in random order to prevent starvation.
-                    partition_keys = (
-                        crawlos._sys_db.get_queue_partitions(queue.name)
-                        if global_budget > 0
-                        else []
-                    )
-                    random.shuffle(partition_keys)
-                    claimed = 0
-                    for key in partition_keys:
-                        if (
-                            worker_budget(queue, worker_load()) <= 0
-                            or claimed >= global_budget
-                        ):
-                            break
-                        owner_xid = generate_uuid()
-                        try:
-                            dequeued_workflows, stop_reason = (
-                                crawlos._sys_db.start_queued_workflows(
-                                    queue,
-                                    GlobalParams.executor_id,
-                                    GlobalParams.app_version,
-                                    key,
-                                    worker_load(),
-                                    crawlos._active_workflows_set.count_for_partition(
-                                        queue.name, key
-                                    ),
-                                    owner_xid=owner_xid,
-                                    is_latest_version=is_latest_version,
-                                )
-                            )
-                        except DBAPIError as e:
-                            # Lock held or claim raced by another worker: skip just this partition, no queue-wide backoff.
-                            if crawlos._sys_db.is_lock_conflict(
-                                e
-                            ) or crawlos._sys_db.is_serialization_conflict(e):
-                                continue
-                            raise
-                        claimed += len(dequeued_workflows)
-                        polled += len(dequeued_workflows)
-                        start_dequeued_workflows(dequeued_workflows, owner_xid)
-                        # A queue-wide limit (e.g. filled by peers since the snapshot) leaves every other partition empty too.
-                        if stop_reason in ("concurrency", "limiter"):
-                            break
-                        # With a queue-wide limit the claim lock spans the queue, so every other partition is held too.
-                        if stop_reason == "claim_lock" and (
-                            queue._concurrency is not None or queue._limiter is not None
-                        ):
-                            break
-            except DBAPIError as e:
-                if crawlos._sys_db.is_lock_conflict(e):
-                    # Another worker is dequeueing this queue right now; retry next
-                    # poll without backing off.
-                    crawlos.logger.debug(
-                        f"Queue {queue.name} is locked by another worker; retrying next poll."
-                    )
-                elif crawlos._sys_db.is_serialization_conflict(e):
-                    # Backed off once per poll below, however many scopes conflicted.
-                    contended = True
-                else:
-                    if isinstance(e, OperationalError) or not stop_event.is_set():
-                        # Other database errors stay quiet while stopping, like any other exception.
-                        crawlos.logger.warning(
-                            f"Exception encountered in queue thread for {queue.name}: {e}"
-                        )
-                    # The claim may have committed with its reply lost: start what its token holds.
-                    if owner_xid is not None:
-                        lost = crawlos._sys_db.get_claimed_workflows(queue.name, owner_xid)
-                        polled += len(lost)
-                        start_dequeued_workflows(lost, owner_xid)
-            except Exception as e:
-                if not stop_event.is_set():
-                    # Only print the error if the thread is not stopping
-                    crawlos.logger.warning(
-                        f"Exception encountered in queue thread for {queue.name}: {e}"
-                    )
-
+        poll = QueuePoll(crawlos, queue.name, stop_event)
         # Each scope dequeues independently; a sharded system database has one per shard key with work.
         is_latest_version: Optional[bool] = None
         if not crawlos._sys_db.sharded:
@@ -891,7 +722,7 @@ def queue_worker_thread(
             try:
                 # The budget is checked against the reloaded config, inside the poll.
                 latest, scopes = crawlos._sys_db.poll_queue(
-                    queue, has_room=lambda q: worker_budget(q, worker_load()) > 0
+                    queue, has_room=lambda q: poll.remaining(q) > 0
                 )
             except Exception as e:
                 if not stop_event.is_set():
@@ -918,14 +749,13 @@ def queue_worker_thread(
                     )
                 scopes = []
         random.shuffle(scopes)
-        contended = False
         for scope in scopes:
             # The shuffle gives the keys skipped once the worker is full their turn on later polls.
-            if stop_event.is_set() or worker_budget(queue, worker_load()) <= 0:
+            if stop_event.is_set() or poll.remaining(queue) <= 0:
                 break
             with shard_key_scope(scope):
-                dequeue()
-        if contended:
+                poll.dequeue(queue, is_latest_version)
+        if poll.contended:
             # If a serialization error is encountered, increase the polling interval
             polling_interval = min(max_polling_interval, polling_interval * 2.0)
             crawlos.logger.warning(

@@ -123,6 +123,7 @@ from ._registrations import (
     get_or_create_class_info,
 )
 from ._roles import default_required_roles, required_roles
+from ._runtime_threads import RuntimeThreads
 from ._scheduler import (
     ScheduledWorkflow,
     backfill_schedule,
@@ -552,12 +553,7 @@ class CRAWLOSRegistry:
         if self.crawlos and self.crawlos._launched:
             # Run on a tracked daemon thread (like the pre-launch pollers), not the
             # executor, so destroy() joins it and the consumer doesn't leak between runs.
-            self.crawlos.background_thread_stop_events.append(evt)
-            poller_thread = threading.Thread(
-                target=func, args=args, kwargs=kwargs, daemon=True
-            )
-            poller_thread.start()
-            self.crawlos._background_threads.append(poller_thread)
+            self.crawlos._runtime_threads.start(func, args, kwargs=kwargs, stop=evt)
         else:
             self.pollers.append((evt, func, args, kwargs))
 
@@ -928,10 +924,11 @@ class CRAWLOS:
         self._listening_queues: Optional[List[str]] = None
         self._queue_wake_events: Dict[str, threading.Event] = {}
         # Stop background threads (queue thread, pollers like the scheduler and Kafka, etc.)
-        self.background_thread_stop_events: List[threading.Event] = []
+        self._runtime_threads = RuntimeThreads()
+        self.background_thread_stop_events = self._runtime_threads.stop_events
         self._executor_field: Optional[ThreadPoolExecutor] = None
         self._shared_executor_field: Optional[_SharedExecutor] = None
-        self._background_threads: List[threading.Thread] = []
+        self._background_threads = self._runtime_threads.threads
         # Set after the shutdown drain, so timeouts and schedules still fire while workflows finish.
         self._background_jobs_stop_event = threading.Event()
         # Held while this process holds the background-jobs lock; the scheduler fires only then.
@@ -1245,46 +1242,16 @@ class CRAWLOS:
                     )
                 self._executor.submit(startup_recovery_thread, self, workflow_ids)
 
-            # Listen to notifications
-            crawlos_logger.debug("Starting notifications listener thread")
-            notification_listener_thread = threading.Thread(
-                target=self._sys_db.run_notification_listener,
-                daemon=True,
-            )
-            notification_listener_thread.start()
-            self._background_threads.append(notification_listener_thread)
-
-            # Push coalesced NOTIFY payloads off the write path (no-op unless Postgres + L/N).
-            crawlos_logger.debug("Starting notifier thread")
-            notifier_thread = threading.Thread(
-                target=self._sys_db.run_notifier,
-                daemon=True,
-            )
-            notifier_thread.start()
-            self._background_threads.append(notifier_thread)
-
-            # Create the internal queue if it has not yet been created
+            self._runtime_threads.start(self._sys_db.run_notification_listener)
+            self._runtime_threads.start(self._sys_db.run_notifier)
             self._registry.get_internal_queue()
-
-            # Start the queue thread
-            crawlos_logger.debug("Starting queue thread")
-            evt = threading.Event()
-            self.background_thread_stop_events.append(evt)
-            bg_queue_thread = threading.Thread(
-                target=queue_thread, args=(evt, self), daemon=True
-            )
-            bg_queue_thread.start()
-            self._background_threads.append(bg_queue_thread)
-
-            # Start the background jobs thread
-            jobs_thread = threading.Thread(
-                target=background_jobs_thread,
-                args=(self._background_jobs_stop_event, self),
+            queue_stop = threading.Event()
+            self._runtime_threads.start(queue_thread, (queue_stop, self), stop=queue_stop)
+            self._runtime_threads.start(
+                background_jobs_thread,
+                (self._background_jobs_stop_event, self),
                 name=BACKGROUND_JOBS_THREAD_NAME,
-                daemon=True,
             )
-            jobs_thread.start()
-            self._background_threads.append(jobs_thread)
 
             if self._archiver is not None:
                 crawlos_logger.debug("Starting workflow archiver")
@@ -1330,12 +1297,7 @@ class CRAWLOS:
             # Grab any pollers that were deferred and start them
             crawlos_logger.debug("Starting event receivers")
             for evt, func, args, kwargs in self._registry.pollers:
-                self.background_thread_stop_events.append(evt)
-                poller_thread = threading.Thread(
-                    target=func, args=args, kwargs=kwargs, daemon=True
-                )
-                poller_thread.start()
-                self._background_threads.append(poller_thread)
+                self._runtime_threads.start(func, args, kwargs=kwargs, stop=evt)
             self._registry.pollers = []
 
             # Start the auto-upgrade pass if any workflow takes part.
@@ -1383,18 +1345,15 @@ class CRAWLOS:
                 or 30.0
             )
             # Stopped with the background jobs, as a draining holder of their lock fires for everyone.
-            scheduler_thread = threading.Thread(
-                target=dynamic_scheduler_loop,
+            self._runtime_threads.start(
+                dynamic_scheduler_loop,
                 args=(
                     self._background_jobs_stop_event,
                     self._sys_db,
                     scheduler_polling_interval_sec,
                     self._background_lease.held,
                 ),
-                daemon=True,
             )
-            scheduler_thread.start()
-            self._background_threads.append(scheduler_thread)
 
             crawlos_logger.info("CRAWLOS launched!")
 
@@ -1471,8 +1430,7 @@ class CRAWLOS:
 
     def _destroy(self, *, workflow_completion_timeout_sec: int) -> None:
         self._initialized = False
-        for event in self.background_thread_stop_events:
-            event.set()
+        self._runtime_threads.stop_intake()
         # Queue workers wait on their wake events, so end those waits too; copied, as queue_thread may add one.
         for event in list(self._queue_wake_events.values()):
             event.set()
@@ -1504,12 +1462,7 @@ class CRAWLOS:
             self._executor_field = None
         if self._sys_db_field is not None:
             self._sys_db_field.stop_background_processes()
-        for bg_thread in self._background_threads:
-            bg_thread.join(timeout=10.0)
-            if bg_thread.is_alive():
-                crawlos_logger.warning(
-                    f"Background thread {bg_thread.name} did not exit within timeout"
-                )
+        self._runtime_threads.join()
         if self._sys_db_field is not None:
             self._sys_db_field.destroy()
             self._sys_db_field = None

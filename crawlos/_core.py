@@ -41,6 +41,11 @@ from typing import (
 from crawlos._outcome import DeferredResult, Immediate, NoResult, Outcome, Pending
 from crawlos._utils import GlobalParams
 
+from ._active_workflows import (
+    ActiveWorkflowById as ActiveWorkflowById,
+    ActiveWorkflowEntry as ActiveWorkflowEntry,
+    _ReleaseOnExit,
+)
 from ._context import (
     BUDGET_ATTRIBUTE,
     OTEL_CARRIER_ATTRIBUTE,
@@ -1062,139 +1067,6 @@ def _get_wf_invoke_func(
         return output
 
     return persist
-
-
-QueueBucket = Optional[Tuple[str, Optional[str]]]
-
-
-class ActiveWorkflowEntry:
-    """One execution's registration; release is idempotent, so it can run both before a park and in a finally."""
-
-    def __init__(
-        self, active: "ActiveWorkflowById", key: str, bucket: QueueBucket
-    ) -> None:
-        self._active = active
-        self._key = key
-        self._bucket = bucket
-        self._released = False
-
-    def release(self) -> None:
-        self._active._remove(self)
-
-
-class _ReleaseOnExit(AbstractContextManager[None, Literal[False]]):
-    """Releases the entries it registered on any exit, including an async cancellation."""
-
-    def __init__(self, active: "ActiveWorkflowById") -> None:
-        self._active = active
-        self._lock = threading.Lock()
-        self._closed = False
-        self._entries: List[ActiveWorkflowEntry] = []
-
-    def add(self, key: str) -> ActiveWorkflowEntry:
-        entry = self._active.add(key)
-        with self._lock:
-            if not self._closed:
-                self._entries.append(entry)
-                return entry
-        # Exited already: a cancelled async call's worker thread got here late.
-        entry.release()
-        return entry
-
-    def __exit__(
-        self,
-        exc_type: Optional[Type[BaseException]],
-        exc_value: Optional[BaseException],
-        traceback: Optional[TracebackType],
-    ) -> Literal[False]:
-        with self._lock:
-            self._closed = True
-            entries, self._entries = self._entries, []
-        for entry in entries:
-            entry.release()
-        return False
-
-
-class ActiveWorkflowById:
-    """Executions running in this process, by workflow ID.
-
-    A refcount, not a lock: a workflow re-dispatched here (a resume of one still running)
-    runs alongside the stale execution, which parks at its next write. A parked execution
-    releases its entry first, or it would hold a worker slot the re-dispatch needs.
-    """
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        # One queue bucket (queue_name, queue_partition_key) per running execution of the ID.
-        self._m: dict[str, List[QueueBucket]] = {}
-        # Called with an ID once its last execution here ends.
-        self.on_idle: Optional[Callable[[str], None]] = None
-
-    def add(
-        self,
-        key: str,
-        queue_name: Optional[str] = None,
-        queue_partition_key: Optional[str] = None,
-    ) -> ActiveWorkflowEntry:
-        bucket: QueueBucket = (
-            (queue_name, queue_partition_key) if queue_name is not None else None
-        )
-        with self._lock:
-            self._m.setdefault(key, []).append(bucket)
-        return ActiveWorkflowEntry(self, key, bucket)
-
-    def _remove(self, entry: ActiveWorkflowEntry) -> None:
-        key = entry._key
-        with self._lock:
-            # Checked under the lock, so releases racing on two threads remove the bucket once.
-            if entry._released:
-                return
-            entry._released = True
-            # The entry's own bucket: a resumed workflow's executions can sit in different queues.
-            buckets = self._m[key]
-            buckets.remove(entry._bucket)
-            idle = not buckets
-            if idle:
-                del self._m[key]
-        if idle and self.on_idle is not None:
-            self.on_idle(key)
-
-    def is_active(self, key: str) -> bool:
-        with self._lock:
-            return key in self._m
-
-    def activeList(self) -> List[str]:
-        with self._lock:
-            return list(self._m.keys())
-
-    def count_for_queue(self, queue_name: str) -> int:
-        """
-        Count the number of active workflows associated with a given queue,
-        across every partition of it.
-        """
-        with self._lock:
-            return sum(
-                1
-                for buckets in self._m.values()
-                for bucket in buckets
-                if bucket is not None and bucket[0] == queue_name
-            )
-
-    def count_for_partition(
-        self, queue_name: str, queue_partition_key: Optional[str]
-    ) -> int:
-        """
-        Count the number of active workflows associated with one partition of a
-        given queue.
-        """
-        target = (queue_name, queue_partition_key)
-        with self._lock:
-            return sum(
-                1
-                for buckets in self._m.values()
-                for bucket in buckets
-                if bucket == target
-            )
 
 
 def _check_required_roles_or_finalize_error(
