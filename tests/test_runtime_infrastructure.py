@@ -60,3 +60,26 @@ def test_thread_group_rejects_late_intake_and_joins_started_threads() -> None:
     assert not started.is_set()
     assert len(group.threads) == 1
     assert not group.threads[0].is_alive()
+
+
+def test_registration_snapshots_limits_before_async_handoff() -> None:
+    from crawlos._queue_registration import QueueRateLimit, QueueRegistration
+
+    queue_limit: QueueRateLimit = {"limit": 10, "period": 1.0}
+    partition_limit: QueueRateLimit = {"limit": 2, "period": 0.5}
+    registration = QueueRegistration(
+        name="jobs",
+        concurrency=5,
+        global_concurrency=None,
+        worker_concurrency=3,
+        partition_concurrency=2,
+        partition_worker_concurrency=1,
+        polling_interval_sec=0.5,
+        limiter=queue_limit,
+        partition_limiter=partition_limit,
+    )
+    queue_limit["limit"] = 99
+    partition_limit["period"] = 60.0
+    assert registration.global_concurrency == 5
+    assert registration.limiter == {"limit": 10, "period": 1.0}
+    assert registration.partition_limiter == {"limit": 2, "period": 0.5}

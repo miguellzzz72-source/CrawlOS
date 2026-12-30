@@ -55,6 +55,7 @@ from crawlos._queue import (
     QueueRateLimit,
     log_queue,
 )
+from crawlos._queue_registration import QueueRegistration
 from crawlos._shard_keys import bind_shard_keys
 from crawlos._sys_db import SystemDatabase
 from crawlos._utils import check_async, generate_uuid
@@ -894,7 +895,7 @@ class CRAWLOSClient:
         :returns: A :class:`Queue` bound to this client's system database.
         """
         check_async("CRAWLOSClient.register_queue", warn=True)
-        Queue._validate_queue(
+        registration = QueueRegistration(
             name=name,
             concurrency=concurrency,
             worker_concurrency=worker_concurrency,
@@ -905,40 +906,9 @@ class CRAWLOSClient:
             polling_interval_sec=polling_interval_sec,
             limiter=limiter,
         )
-        if on_conflict == "always_update":
-            update_existing = True
-        elif on_conflict == "never_update":
-            update_existing = False
-        else:
-            raise CRAWLOSException(
-                "CRAWLOSClient.register_queue does not support "
-                "on_conflict='update_if_latest_version' because clients are "
-                "not associated with an application version. Use "
-                "'always_update' or 'never_update'."
-            )
-
-        inserted = self._sys_db.upsert_queue(
-            name=name,
-            concurrency=(
-                concurrency if global_concurrency is None else global_concurrency
-            ),
-            worker_concurrency=worker_concurrency,
-            rate_limit_max=limiter["limit"] if limiter else None,
-            rate_limit_period_sec=limiter["period"] if limiter else None,
-            partition_concurrency=partition_concurrency,
-            partition_worker_concurrency=partition_worker_concurrency,
-            partition_rate_limit_max=(
-                partition_limiter["limit"] if partition_limiter else None
-            ),
-            partition_rate_limit_period_sec=(
-                partition_limiter["period"] if partition_limiter else None
-            ),
-            polling_interval_sec=polling_interval_sec,
-            update_existing=update_existing,
-            application_name=application_name,
+        inserted, queue = registration.persist(
+            self._sys_db, on_conflict, application_name=application_name
         )
-        queue = self._sys_db.get_queue(name, client_system_database=self._sys_db)
-        assert queue is not None, f"Queue {name} missing from database after upsert"
         if inserted:
             log_queue(queue)
         return queue

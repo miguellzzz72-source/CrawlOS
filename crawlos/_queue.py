@@ -6,14 +6,8 @@ from typing import (
     Any,
     Callable,
     Coroutine,
-    Literal,
     Optional,
-    TypedDict,
 )
-
-QueueConflictResolution = Literal[
-    "update_if_latest_version", "always_update", "never_update"
-]
 
 from crawlos._context import CRAWLOSContext, get_local_crawlos_context
 from crawlos._error import CRAWLOSException
@@ -23,6 +17,12 @@ from crawlos._utils import INTERNAL_QUEUE_NAME, GlobalParams, check_async
 
 from ._core import P, R, start_workflow, start_workflow_async
 from ._queue_poll import QueuePoll
+from ._queue_registration import (
+    RESERVED_QUEUE_NAME_PREFIX as RESERVED_QUEUE_NAME_PREFIX,
+    QueueConflictResolution as QueueConflictResolution,
+    QueueRateLimit as QueueRateLimit,
+    validate_queue,
+)
 
 if TYPE_CHECKING:
     from ._crawlos import CRAWLOS, WorkflowHandle, WorkflowHandleAsync
@@ -31,25 +31,10 @@ if TYPE_CHECKING:
 
 DEFAULT_QUEUE_POLLING_INTERVAL_SEC = 1.0
 
-# CRAWLOS's own queues are named under this prefix, so users may not claim it.
-RESERVED_QUEUE_NAME_PREFIX = "_crawlos_"
-
 # Presented by CRAWLOS when it builds a Queue. Module-private and unguessable, so
 # the exported Queue is usable as a type but not as a constructor: a queue can
 # only come from CRAWLOS.register_queue or CRAWLOS.retrieve_queue.
 _INTERNAL_QUEUE_CONSTRUCTION = object()
-
-
-class QueueRateLimit(TypedDict):
-    """
-    Limit the maximum number of workflows from this queue that can be started in a given period.
-
-    If the limit is 5 and the period is 10, no more than 5 functions can be
-    started per 10 seconds.
-    """
-
-    limit: int
-    period: float
 
 
 class Queue:
@@ -103,90 +88,7 @@ class Queue:
         self._partition_limiter = partition_limiter
         self._polling_interval_sec = polling_interval_sec
 
-    @staticmethod
-    def _validate_queue(
-        *,
-        name: str,
-        concurrency: Optional[int],
-        worker_concurrency: Optional[int],
-        polling_interval_sec: float,
-        limiter: Optional[QueueRateLimit],
-        global_concurrency: Optional[int] = None,
-        partition_concurrency: Optional[int] = None,
-        partition_worker_concurrency: Optional[int] = None,
-        partition_limiter: Optional[QueueRateLimit] = None,
-    ) -> None:
-        """Validate queue configuration parameters, raising ValueError on bad input."""
-        if name.startswith(RESERVED_QUEUE_NAME_PREFIX):
-            raise ValueError(
-                f"Queue name {name} is reserved: names starting with "
-                f"'{RESERVED_QUEUE_NAME_PREFIX}' belong to CRAWLOS's internal queues."
-            )
-        if concurrency is not None and global_concurrency is not None:
-            raise ValueError(
-                "concurrency is deprecated in favor of global_concurrency; set only one of them"
-            )
-        if partition_concurrency is not None and partition_concurrency < 1:
-            raise ValueError("partition_concurrency must be at least 1")
-        if (
-            partition_worker_concurrency is not None
-            and partition_worker_concurrency < 1
-        ):
-            raise ValueError("partition_worker_concurrency must be at least 1")
-        if partition_limiter is not None and (
-            partition_limiter.get("limit") is None
-            or partition_limiter.get("period") is None
-        ):
-            raise ValueError("partition_limiter must specify both 'limit' and 'period'")
-        if (
-            partition_worker_concurrency is not None
-            and partition_concurrency is not None
-            and partition_worker_concurrency > partition_concurrency
-        ):
-            raise ValueError(
-                "partition_concurrency must be greater than or equal to partition_worker_concurrency"
-            )
-        if (
-            partition_worker_concurrency is not None
-            and worker_concurrency is not None
-            and partition_worker_concurrency > worker_concurrency
-        ):
-            raise ValueError(
-                "worker_concurrency must be greater than or equal to partition_worker_concurrency"
-            )
-        queue_concurrency = (
-            concurrency if global_concurrency is None else global_concurrency
-        )
-        if (
-            worker_concurrency is not None
-            and queue_concurrency is not None
-            and worker_concurrency > queue_concurrency
-        ):
-            raise ValueError(
-                "concurrency must be greater than or equal to worker_concurrency"
-            )
-        if (
-            partition_concurrency is not None
-            and queue_concurrency is not None
-            and partition_concurrency > queue_concurrency
-        ):
-            raise ValueError(
-                "global_concurrency must be greater than or equal to partition_concurrency"
-            )
-        if (
-            partition_worker_concurrency is not None
-            and queue_concurrency is not None
-            and partition_worker_concurrency > queue_concurrency
-        ):
-            raise ValueError(
-                "concurrency must be greater than or equal to partition_worker_concurrency"
-            )
-        if polling_interval_sec <= 0.0:
-            raise ValueError("polling_interval_sec must be positive")
-        if limiter is not None and (
-            limiter.get("limit") is None or limiter.get("period") is None
-        ):
-            raise ValueError("limiter must specify both 'limit' and 'period'")
+    _validate_queue = staticmethod(validate_queue)
 
     def _has_partition_limits(self, **overrides: Any) -> bool:
         """True when any per-partition limit is set, with these fields taking these values."""

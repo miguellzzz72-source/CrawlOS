@@ -123,6 +123,7 @@ from ._registrations import (
     get_or_create_class_info,
 )
 from ._roles import default_required_roles, required_roles
+from ._queue_registration import QueueRegistration
 from ._runtime_threads import RuntimeThreads
 from ._scheduler import (
     ScheduledWorkflow,
@@ -1533,7 +1534,7 @@ class CRAWLOS:
         :returns: A :class:`Queue` reflecting the persisted configuration.
         """
         check_async("register_queue")
-        Queue._validate_queue(
+        registration = QueueRegistration(
             name=name,
             concurrency=concurrency,
             worker_concurrency=worker_concurrency,
@@ -1545,17 +1546,7 @@ class CRAWLOS:
             limiter=limiter,
         )
         return cls._register_queue(
-            snapshot_step_context(reserve_sleep_id=False),
-            name,
-            worker_concurrency=worker_concurrency,
-            global_concurrency=global_concurrency,
-            partition_concurrency=partition_concurrency,
-            partition_worker_concurrency=partition_worker_concurrency,
-            partition_limiter=partition_limiter,
-            limiter=limiter,
-            polling_interval_sec=polling_interval_sec,
-            on_conflict=on_conflict,
-            concurrency=concurrency,
+            snapshot_step_context(reserve_sleep_id=False), registration, on_conflict
         )
 
     @classmethod
@@ -1575,7 +1566,7 @@ class CRAWLOS:
         concurrency: Optional[int] = None,
     ) -> Queue:
         """Async version of :meth:`register_queue`."""
-        Queue._validate_queue(
+        registration = QueueRegistration(
             name=name,
             concurrency=concurrency,
             worker_concurrency=worker_concurrency,
@@ -1589,71 +1580,24 @@ class CRAWLOS:
         step_ctx = snapshot_step_context(reserve_sleep_id=False)
         await cls._configure_asyncio_thread_pool()
         return await asyncio.to_thread(
-            lambda: cls._register_queue(
-                step_ctx,
-                name,
-                worker_concurrency=worker_concurrency,
-                global_concurrency=global_concurrency,
-                partition_concurrency=partition_concurrency,
-                partition_worker_concurrency=partition_worker_concurrency,
-                partition_limiter=partition_limiter,
-                limiter=limiter,
-                polling_interval_sec=polling_interval_sec,
-                on_conflict=on_conflict,
-                concurrency=concurrency,
-            )
+            cls._register_queue, step_ctx, registration, on_conflict
         )
 
     @classmethod
     def _register_queue(
         cls,
         step_ctx: Optional[CRAWLOSContext],
-        name: str,
-        *,
-        worker_concurrency: Optional[int],
-        global_concurrency: Optional[int],
-        partition_concurrency: Optional[int],
-        partition_worker_concurrency: Optional[int],
-        partition_limiter: Optional[QueueRateLimit],
-        limiter: Optional[QueueRateLimit],
-        polling_interval_sec: float,
+        registration: QueueRegistration,
         on_conflict: QueueConflictResolution,
-        concurrency: Optional[int],
     ) -> Queue:
-        """Upsert a validated queue, as a step when called from a workflow."""
+        """Keep conflict resolution and the write inside the durable step."""
         crawlos = _get_crawlos_instance()
+        name = registration.name
 
         def fn(c: Optional[sa.Connection]) -> Dict[str, Any]:
-            if on_conflict == "always_update":
-                update_existing = True
-            elif on_conflict == "never_update":
-                update_existing = False
-            else:
-                latest = crawlos._sys_db.get_latest_application_version(conn=c)
-                update_existing = latest["version_name"] == GlobalParams.app_version
-
-            inserted = crawlos._sys_db.upsert_queue(
-                name=name,
-                concurrency=(
-                    concurrency if global_concurrency is None else global_concurrency
-                ),
-                worker_concurrency=worker_concurrency,
-                rate_limit_max=limiter["limit"] if limiter else None,
-                rate_limit_period_sec=limiter["period"] if limiter else None,
-                partition_concurrency=partition_concurrency,
-                partition_worker_concurrency=partition_worker_concurrency,
-                partition_rate_limit_max=(
-                    partition_limiter["limit"] if partition_limiter else None
-                ),
-                partition_rate_limit_period_sec=(
-                    partition_limiter["period"] if partition_limiter else None
-                ),
-                polling_interval_sec=polling_interval_sec,
-                update_existing=update_existing,
-                conn=c,
+            inserted, queue = registration.persist(
+                crawlos._sys_db, on_conflict, conn=c, app_version=GlobalParams.app_version
             )
-            queue = crawlos._sys_db.get_queue(name, conn=c)
-            assert queue is not None, f"Queue {name} missing from database after upsert"
             if inserted:
                 listening = (
                     crawlos._listening_queues is None or name in crawlos._listening_queues
