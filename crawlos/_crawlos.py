@@ -47,9 +47,9 @@ from crawlos._serialization import (
     Serializer,
     WorkflowSerializationFormat,
     deserialize_value,
-    safe_deserialize_schedule_context,
     serialize_value,
 )
+from crawlos._schedule_store import ScheduleStore, decode_schedule
 from crawlos._sys_db import SystemDatabase, WorkflowStatus
 from crawlos._utils import INTERNAL_QUEUE_NAME, GlobalParams, check_async, generate_uuid
 from crawlos._workflow_commands import (
@@ -4900,17 +4900,7 @@ class CRAWLOS:
             )
             crawlos._sys_db.create_schedule(sched, conn=c)
 
-        if step_ctx and step_ctx.is_workflow():
-            with EnterCRAWLOSStepCtx({"name": "createSchedule"}, step_ctx) as step:
-                crawlos._sys_db.call_txn_as_step(
-                    step.workflow_id,
-                    step.curr_step_function_id,
-                    "CRAWLOS.createSchedule",
-                    create,
-                )
-        else:
-            with crawlos._sys_db.engine.begin() as c:
-                create(c)
+        ScheduleStore(crawlos._sys_db, step_ctx).create(create)
 
     @classmethod
     def list_schedules(
@@ -4950,34 +4940,17 @@ class CRAWLOS:
         application_name: Optional[Union[str, List[str]]],
     ) -> List["WorkflowSchedule"]:
         crawlos = _get_crawlos_instance()
-        if step_ctx and step_ctx.is_workflow():
-            with EnterCRAWLOSStepCtx({"name": "listSchedules"}, step_ctx) as step:
-                schedules = crawlos._sys_db.call_txn_as_step(
-                    step.workflow_id,
-                    step.curr_step_function_id,
-                    "CRAWLOS.listSchedules",
-                    lambda c: crawlos._sys_db.list_schedules(
-                        status=status,
-                        workflow_name=workflow_name,
-                        schedule_name_prefix=schedule_name_prefix,
-                        application_name=application_name,
-                        conn=c,
-                    ),
-                )
-        else:
-            schedules = crawlos._sys_db.list_schedules(
+        schedules = ScheduleStore(crawlos._sys_db, step_ctx).execute(
+            "listSchedules",
+            lambda c: crawlos._sys_db.list_schedules(
                 status=status,
                 workflow_name=workflow_name,
                 schedule_name_prefix=schedule_name_prefix,
                 application_name=application_name,
-            )
-        for s in schedules:
-            s["context"] = safe_deserialize_schedule_context(
-                crawlos._sys_db.serializer,
-                s["schedule_name"],
-                serialized_context=s["context"],
-            )
-        return schedules
+                conn=c,
+            ),
+        )
+        return [decode_schedule(crawlos._sys_db.serializer, row) for row in schedules]
 
     @classmethod
     def get_schedule(cls, name: str) -> Optional["WorkflowSchedule"]:
@@ -4989,22 +4962,11 @@ class CRAWLOS:
         cls, step_ctx: Optional[CRAWLOSContext], name: str
     ) -> Optional["WorkflowSchedule"]:
         crawlos = _get_crawlos_instance()
-        if step_ctx and step_ctx.is_workflow():
-            with EnterCRAWLOSStepCtx({"name": "getSchedule"}, step_ctx) as step:
-                schedule = crawlos._sys_db.call_txn_as_step(
-                    step.workflow_id,
-                    step.curr_step_function_id,
-                    "CRAWLOS.getSchedule",
-                    lambda c: crawlos._sys_db.get_schedule(name, conn=c),
-                )
-        else:
-            schedule = crawlos._sys_db.get_schedule(name)
+        schedule = ScheduleStore(crawlos._sys_db, step_ctx).execute(
+            "getSchedule", lambda c: crawlos._sys_db.get_schedule(name, conn=c)
+        )
         if schedule is not None:
-            schedule["context"] = safe_deserialize_schedule_context(
-                crawlos._sys_db.serializer,
-                schedule["schedule_name"],
-                serialized_context=schedule["context"],
-            )
+            return decode_schedule(crawlos._sys_db.serializer, schedule)
         return schedule
 
     @classmethod
@@ -5015,16 +4977,9 @@ class CRAWLOS:
     @classmethod
     def _delete_schedule(cls, step_ctx: Optional[CRAWLOSContext], name: str) -> None:
         crawlos = _get_crawlos_instance()
-        if step_ctx and step_ctx.is_workflow():
-            with EnterCRAWLOSStepCtx({"name": "deleteSchedule"}, step_ctx) as step:
-                crawlos._sys_db.call_txn_as_step(
-                    step.workflow_id,
-                    step.curr_step_function_id,
-                    "CRAWLOS.deleteSchedule",
-                    lambda c: crawlos._sys_db.delete_schedule(name, conn=c),
-                )
-        else:
-            crawlos._sys_db.delete_schedule(name)
+        ScheduleStore(crawlos._sys_db, step_ctx).execute(
+            "deleteSchedule", lambda c: crawlos._sys_db.delete_schedule(name, conn=c)
+        )
 
     @classmethod
     async def create_schedule_async(
@@ -5108,16 +5063,9 @@ class CRAWLOS:
     @classmethod
     def _pause_schedule(cls, step_ctx: Optional[CRAWLOSContext], name: str) -> None:
         crawlos = _get_crawlos_instance()
-        if step_ctx and step_ctx.is_workflow():
-            with EnterCRAWLOSStepCtx({"name": "pauseSchedule"}, step_ctx) as step:
-                crawlos._sys_db.call_txn_as_step(
-                    step.workflow_id,
-                    step.curr_step_function_id,
-                    "CRAWLOS.pauseSchedule",
-                    lambda c: crawlos._sys_db.pause_schedule(name, conn=c),
-                )
-        else:
-            crawlos._sys_db.pause_schedule(name)
+        ScheduleStore(crawlos._sys_db, step_ctx).execute(
+            "pauseSchedule", lambda c: crawlos._sys_db.pause_schedule(name, conn=c)
+        )
 
     @classmethod
     def resume_schedule(cls, name: str) -> None:
@@ -5134,16 +5082,9 @@ class CRAWLOS:
     @classmethod
     def _resume_schedule(cls, step_ctx: Optional[CRAWLOSContext], name: str) -> None:
         crawlos = _get_crawlos_instance()
-        if step_ctx and step_ctx.is_workflow():
-            with EnterCRAWLOSStepCtx({"name": "resumeSchedule"}, step_ctx) as step:
-                crawlos._sys_db.call_txn_as_step(
-                    step.workflow_id,
-                    step.curr_step_function_id,
-                    "CRAWLOS.resumeSchedule",
-                    lambda c: crawlos._sys_db.resume_schedule(name, conn=c),
-                )
-        else:
-            crawlos._sys_db.resume_schedule(name)
+        ScheduleStore(crawlos._sys_db, step_ctx).execute(
+            "resumeSchedule", lambda c: crawlos._sys_db.resume_schedule(name, conn=c)
+        )
 
     @classmethod
     def apply_schedules(

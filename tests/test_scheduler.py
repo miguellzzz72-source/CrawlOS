@@ -185,6 +185,29 @@ def _load_flaky_context(region: str) -> _FlakyContext:
 register_unpickler_reconstructor(_load_flaky_context)
 
 
+def test_schedule_read_preserves_checkpoint(crawlos: CRAWLOS) -> None:
+    from crawlos._schedule_store import decode_schedule
+
+    @CRAWLOS.workflow()
+    def scheduled(scheduled_at: datetime, ctx: Any) -> None:
+        pass
+
+    CRAWLOS.create_schedule(
+        schedule_name="replay",
+        workflow_fn=scheduled,
+        schedule="* * * * *",
+        context={"v": 1},
+    )
+    db = crawlos._sys_db
+    row = db.get_schedule("replay")
+    assert row is not None
+    original = row.copy()
+    for _ in range(2):
+        decoded = decode_schedule(db.serializer, row)
+        assert decoded["context"] == {"v": 1}
+        assert row == original
+
+
 def test_list_schedules_undeserializable_context(
     crawlos: CRAWLOS, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -681,9 +704,9 @@ def test_dynamic_scheduler_fires(crawlos: CRAWLOS) -> None:
     last_fired_b = datetime.fromisoformat(sched_b["last_fired_at"])
     assert last_fired_a <= datetime.now(timezone.utc)
     assert last_fired_b <= datetime.now(timezone.utc)
-    # Schedule A has no timezone â€” last_fired_at should be in UTC
+    # Schedule A has no timezone — last_fired_at should be in UTC
     assert last_fired_a.utcoffset() == timedelta(0)
-    # Schedule B uses America/New_York â€” last_fired_at should carry that offset
+    # Schedule B uses America/New_York — last_fired_at should carry that offset
     from zoneinfo import ZoneInfo
 
     ny_tz = ZoneInfo("America/New_York")
@@ -730,7 +753,7 @@ def test_dynamic_scheduler_add_after_launch(crawlos: CRAWLOS) -> None:
         nonlocal wf_counter
         wf_counter += 1
 
-    # No schedules yet â€” wait and confirm nothing fires
+    # No schedules yet — wait and confirm nothing fires
     time.sleep(2)
     assert wf_counter == 0
 
@@ -756,7 +779,7 @@ def test_dynamic_scheduler_replace_schedule(crawlos: CRAWLOS) -> None:
     def scheduled_workflow(scheduled_at: datetime, ctx: Any) -> None:
         received_contexts.append(ctx)
 
-    # A daily schedule far from now â€” must not fire during this test
+    # A daily schedule far from now — must not fire during this test
     CRAWLOS.create_schedule(
         schedule_name="replaceable",
         workflow_fn=scheduled_workflow,
@@ -808,7 +831,7 @@ def test_long_schedule_shutdown(crawlos: CRAWLOS) -> None:
         nonlocal wf_counter
         wf_counter += 1
 
-    # A daily schedule far from now â€” must not fire during this test
+    # A daily schedule far from now — must not fire during this test
     CRAWLOS.create_schedule(
         schedule_name="replaceable",
         workflow_fn=scheduled_workflow,
@@ -835,7 +858,7 @@ def test_backfill_schedule(crawlos: CRAWLOS) -> None:
         context={"env": "backfill"},
     )
 
-    # Backfill from 00:30 to 03:30 â€” yields 01:00, 02:00, 03:00
+    # Backfill from 00:30 to 03:30 — yields 01:00, 02:00, 03:00
     start = datetime(2025, 1, 1, 0, 30, 0, tzinfo=timezone.utc)
     end = start + timedelta(hours=3)
     handles = CRAWLOS.backfill_schedule("backfill-test", start, end)
@@ -870,7 +893,7 @@ def test_backfill_schedule(crawlos: CRAWLOS) -> None:
 
 
 def test_backfill_naive_datetime(crawlos: CRAWLOS) -> None:
-    """Test timezone-naive datetimes for backfilling â€” they should be treated as UTC and not throw."""
+    """Test timezone-naive datetimes for backfilling — they should be treated as UTC and not throw."""
     received: list[datetime] = []
 
     @CRAWLOS.workflow()
@@ -883,7 +906,7 @@ def test_backfill_naive_datetime(crawlos: CRAWLOS) -> None:
         schedule="0 * * * *",  # every hour
     )
 
-    # Naive start and end â€” equivalent to 00:30..03:30 UTC, yields 01:00, 02:00, 03:00
+    # Naive start and end — equivalent to 00:30..03:30 UTC, yields 01:00, 02:00, 03:00
     naive_start = datetime(2025, 1, 1, 0, 30, 0)
     naive_end = datetime(2025, 1, 1, 3, 30, 0)
 
@@ -1786,7 +1809,7 @@ def test_automatic_backfill_on_restart(
 
     CRAWLOS.launch()
 
-    # Create a schedule with automatic_backfill enabled (hourly â€” won't fire naturally)
+    # Create a schedule with automatic_backfill enabled (hourly — won't fire naturally)
     CRAWLOS.create_schedule(
         schedule_name="backfill-restart",
         workflow_fn=hourly_workflow,
@@ -1808,7 +1831,7 @@ def test_automatic_backfill_on_restart(
     assert sched["last_fired_at"] is not None
     assert datetime.fromisoformat(sched["last_fired_at"]) == three_hours_ago
 
-    # Destroy and relaunch CRAWLOS â€” the scheduler should backfill on startup
+    # Destroy and relaunch CRAWLOS — the scheduler should backfill on startup
     CRAWLOS.destroy()
     crawlos = CRAWLOS(config=config)
     CRAWLOS.launch()

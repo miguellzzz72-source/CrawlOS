@@ -57,6 +57,7 @@ from crawlos._queue import (
 )
 from crawlos._queue_registration import QueueRegistration
 from crawlos._shard_keys import bind_shard_keys
+from crawlos._schedule_store import decode_schedule
 from crawlos._sys_db import SystemDatabase
 from crawlos._utils import check_async, generate_uuid
 
@@ -88,7 +89,6 @@ from crawlos._serialization import (
     DefaultSerializer,
     Serializer,
     WorkflowSerializationFormat,
-    safe_deserialize_schedule_context,
 )
 from crawlos._sys_db import (
     DEFAULT_RENAME_BATCH_SIZE,
@@ -2834,13 +2834,7 @@ class CRAWLOSClient:
                 application_name=application_name,
             ),
         )
-        for s in schedules:
-            s["context"] = safe_deserialize_schedule_context(
-                self._sys_db.serializer,
-                s["schedule_name"],
-                serialized_context=s["context"],
-            )
-        return schedules
+        return [decode_schedule(self._sys_db.serializer, row) for row in schedules]
 
     @_client_step("CRAWLOSClient.getSchedule")
     def get_schedule(self, name: str) -> Optional[WorkflowSchedule]:
@@ -2850,11 +2844,7 @@ class CRAWLOSClient:
             self._sys_db, lambda: self._sys_db.get_schedule(name)
         )
         if schedule is not None:
-            schedule["context"] = safe_deserialize_schedule_context(
-                self._sys_db.serializer,
-                schedule["schedule_name"],
-                serialized_context=schedule["context"],
-            )
+            return decode_schedule(self._sys_db.serializer, schedule)
         return schedule
 
     @_client_step("CRAWLOSClient.deleteSchedule")
